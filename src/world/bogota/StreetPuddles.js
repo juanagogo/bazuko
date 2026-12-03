@@ -6,6 +6,7 @@ import { StreetBatch, tint, unit } from './StreetBatch.js';
 import { inLakeTerrain, onLakeBridge } from './LakePark.js';
 import { chainSunField } from './SunFieldShader.js';
 import { asphaltPatches } from './StreetMarkings.js';
+import { d69GroundReflection, followD69Reflections, installD69Projection } from './D69Reflections.js';
 
 const T = TILE_SIZE;
 const ROADS = new Set(['road', 'busway']);
@@ -291,7 +292,11 @@ export function wetFloorEnvironment(material, mask = null) {
 #endif`);
   };
   material.customProgramCacheKey = () => `${key}|piso-mojado`;
-  material.onBeforeRender = (_renderer, scene) => followNight(scene);
+  const beforeRender = material.onBeforeRender;
+  material.onBeforeRender = function (renderer, scene, ...args) {
+    beforeRender.call(this, renderer, scene, ...args);
+    followNight(scene);
+  };
   return material;
 }
 
@@ -426,7 +431,9 @@ function puddleShader(shader) {
 material.specularColor = vec3( mix( .04, .075, puddleBody * smoothstep( puddleEdge, puddleEdge + .35, puddleDepth ) ) );
 material.specularColorBlended = material.specularColor;`)
     .replace('#include <aomap_fragment>', `#include <aomap_fragment>
-reflectedLight.indirectSpecular *= uWetFloorEnv;`);
+reflectedLight.indirectSpecular *= uWetFloorEnv;
+${d69GroundReflection('puddleBody')}`);
+  installD69Projection(shader);
 }
 
 /** Charcos y piso mojado. Los lotes van en su propio grupo, con sus sectores, y no en los de la calle (`group`). */
@@ -452,6 +459,7 @@ function buildPuddles(district, runs, glowMaterial) {
     const night = 1 - Math.min(1, Math.max(0, scene?.userData?.environmentDay ?? 1));
     uniforms.uWetFloorEnv.value = 1 - night * (1 - PUDDLE_ENV_NIGHT);
   };
+  followD69Reflections(material);
   puddleMaterial = material;
   lampGlow = glowMaterial;
   uniforms.uPuddleStepCount.value = 0;

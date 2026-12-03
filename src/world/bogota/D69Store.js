@@ -39,6 +39,12 @@ const DOOR = 161.8, DISPLAY = 166.9;
 const FRAME_X = PORCH + .02, FRAME_DEPTH = .126;
 const EAST_OPENINGS = [DOOR, DISPLAY].map(z => ({ z, glass: PORCH + .08, back: BAY + .019, width: 2.95,
   bottom: FLOOR + .245, top: FLOOR + .245 + 2.65, lining: FRAME_X - FRAME_DEPTH / 2 }));
+// Las cámaras que hornean los dos alzados y los rayos que caen sobre ellos usan el mismo encuadre en metros.
+export const D69_ELEVATIONS = Object.freeze({
+  east: { x: EAST_OPENINGS[0].glass, z: (D69_STORE.z0 + D69_STORE.z1) / 2 },
+  north: { x: (D69_STORE.x0 + D69_STORE.x1) / 2, z: D69_STORE.z0 - .1 },
+  width: 16, height: 8, bottom: -1, pixelsPerMeter: 32,
+});
 const ONLY = { px: 'nx py ny pz nz', nz: 'px nx py ny pz', py: 'px nx ny pz nz', ny: 'px nx py pz nz' };
 
 /** Fachada comercial propia; el acceso principal mira al andén oriental. */
@@ -57,7 +63,7 @@ export function buildD69Store({ createSign }) {
 
   // `face` describe un plano de fachada: origen, hacia dónde avanza un texto y hacia dónde mira.
   const EAST = (z, x = PORCH + .08) => ({ at: (u, y, out = 0) => [x + out, y, z - u], normal: [1, 0, 0] });
-  const NORTH = (x, z = 158.9) => ({ at: (u, y, out = 0) => [x - u, y, z - out], normal: [0, 0, -1] });
+  const NORTH = (x, z = D69_ELEVATIONS.north.z) => ({ at: (u, y, out = 0) => [x - u, y, z - out], normal: [0, 0, -1] });
   const panel = (face, u0, y0, w, h, color, out = 0) => kit.quad(face.at(u0, y0, out), face.at(u0 + w, y0, out),
     face.at(u0 + w, y0 + h, out), face.at(u0, y0 + h, out), color, { normal: face.normal, facing: face.normal });
   const quad = (face, a, b, c, d, color, out) => kit.quad(face.at(...a, out), face.at(...b, out), face.at(...c, out), face.at(...d, out),

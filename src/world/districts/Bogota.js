@@ -55,6 +55,7 @@ import { GAS_STATION, GAS_OBSTACLES, inGasStation, underGasCanopy, buildGasStati
 import { buildMetroBogota } from '../bogota/MetroBogota.js';
 import { agregarCulatas } from '../bogota/Culatas.js';
 import { buildD69Store } from '../bogota/D69Store.js';
+import { setD69ReflectionQuality } from '../bogota/D69Reflections.js';
 import { dressAsphalt, followAsphaltNight, setAsphaltWetness } from '../bogota/AsphaltDressing.js';
 import { buildColpatria, COLPATRIA, COLPATRIA_ANNEX, BUS_DETOUR, busPathX, southBusPathX } from '../bogota/Colpatria.js';
 import { vestirTorres } from '../bogota/fachadaTorres.js';
@@ -652,6 +653,7 @@ export class Bogota {
   /** Ajusta el acabado del asfalto y andenes según la lluvia o humedad ambiental */
   setWetness(amount = 0) {
     this.wetness = amount;
+    setD69ReflectionQuality(this.scene, this.graphicsQuality);
     this.signals?.setWetness(amount);
     Farol.setWetness(amount);
     this.isRaining = amount > 0.05;

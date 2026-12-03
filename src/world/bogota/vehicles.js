@@ -12,6 +12,7 @@ import { acabadoConEdad, edadDe, leerPolvo, mugreDe, polvoDeCalle, sinGastarAzar
 import { amarilloDe, conRinDeAcero, matizDe } from './carVariantes.js';
 import { chainSunField, fadeGlowInFog } from './SunFieldShader.js';
 import { streetWetness } from '../../character/streetMaterials.js';
+import { followD69Reflections, installD69Projection } from './D69Reflections.js';
 
 export { PUBLIC_PLATES, PRIVATE_PLATES } from './carAtlas.js';
 export { CAR_MODEL_IDS };
@@ -54,9 +55,10 @@ const neutralReflection = material => {
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', NEUTRAL_REFLECTION);
     leerPolvo(shader, material.userData.mugre ?? 1, material.userData.matiz ?? SIN_MATIZ);
+    installD69Projection(shader);
   };
   material.customProgramCacheKey = () => 'reflejo-calle-polvo-matiz';
-  return chainSunField(material);
+  return followD69Reflections(chainSunField(material));
 };
 // Ahumado oscuro: lo que le da cuerpo es el reflejo del cielo. El panorámico va más claro y deja ver a quien maneja.
 const GLASS_OPACITY = .8;
@@ -98,9 +100,10 @@ const glassWithShadow = material => {
         reflectedLight.indirectDiffuse *= tinte;`)
       .replace('#include <fog_fragment>', `if (vShade > .5) gl_FragColor = vec4(0., 0., 0., (vShade - 1.) * min(opacity / uVidrioBase, 1.));
         #include <fog_fragment>`);
+    installD69Projection(shader);
   };
   material.customProgramCacheKey = () => 'vidrio-con-sombra-reflejo-panoramico';
-  return chainSunField(material);
+  return followD69Reflections(chainSunField(material));
 };
 
 // Esmalte y vidrio se comparten por modelo y color: la flota entera usa unas pocas variantes y la GPU no rearma su

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { TILE_SIZE } from '../../utils/constants.js';
 import { chainSunField, sunFieldUniforms } from './SunField.js';
+import { d69GroundReflection, followD69Reflections, installD69Projection } from './D69Reflections.js';
 
 const PAVED = new Set(['road', 'busway']);
 /** Más ancho que esto en los dos sentidos ya no es una calle: es un cruce o una explanada. */
@@ -328,10 +329,12 @@ export function dressAsphalt(material, map, { slabs = false } = {}) {
       .replace('#include <map_fragment>', `#include <map_fragment>\n${COLOR_FRAGMENT}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${ROUGHNESS_FRAGMENT}`)
       .replace('#include <lights_fragment_maps>', NIGHT_LIGHTS_FRAGMENT)
-      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n${ENVIRONMENT_FRAGMENT}`);
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n${ENVIRONMENT_FRAGMENT}
+        ${d69GroundReflection('mix( .07, .76 + .18 * asphaltGrain, uAsphaltWet )')}`);
+    installD69Projection(shader);
   };
   material.customProgramCacheKey = () => 'asfalto-vivo';
-  return chainSunField(material);
+  return followD69Reflections(chainSunField(material));
 }
 
 const LAMP_DECLARATIONS = /* glsl */`uniform sampler2D uSunCloud;
