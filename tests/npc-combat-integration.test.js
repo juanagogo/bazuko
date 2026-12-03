@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import * as THREE from 'three';
 import { ITEMS } from '../src/data/items.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { PoopSystem } from '../src/systems/PoopSystem.js';
 import { StatsSystem } from '../src/systems/StatsSystem.js';
@@ -337,6 +338,26 @@ test('la defensa falla si el atacante se aleja, salta, entra en agua o se oculta
     npc.update(NPC_HIT_REACTION_DURATION); escape(attacker);
     tick(npc, 1);
     assert.equal(attacker.stats.salud, 100);
+    npc.dispose();
+  }
+});
+
+test('el civil comprueba el tronco en el instante de su contraataque', async () => {
+  const collisions = new CollisionSystem();
+  collisions.addFallObstacle(-.25, -.25, .25, .25, 0, 3, .25);
+  for (const [x, y, blocked] of [[0, 0, true], [.45, 0, false], [0, 4, false]]) {
+    const { npc, attacker } = await fixture({ look: { real: { edad: 'adulto' } }, groundHeight: () => y });
+    attacker.stats = { salud: 100 };
+    attacker._lastCollisions = collisions;
+    npc.position.set(.45, y, .62);
+    attacker.position.set(.45, y, -.62);
+    npc.takeHit({ damage: 1, knockback: 0, attacker, attackId: 1 });
+    npc.update(NPC_HIT_REACTION_DURATION);
+    npc.position.x = x;
+    attacker.position.x = x;
+    tick(npc, 1);
+    if (blocked) assert.equal(attacker.stats.salud, 100);
+    else assert.ok(attacker.stats.salud < 100);
     npc.dispose();
   }
 });

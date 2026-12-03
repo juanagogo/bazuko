@@ -963,7 +963,7 @@ export class PoliceOfficer extends Npc {
     const off = wrap(Math.atan2(target.x + v.x * ahead - this.position.x, target.z + v.z * ahead - this.position.z) - this.root.rotation.y);
     const ready = sees && !(this._stumble > 0) && near <= POLICE_GRAB.warn && this._pointClock >= POLICE_GRAB.pointClear
       && (Math.abs(off) <= POLICE_GRAB.warnAim || this._nearClock >= POLICE_GRAB.warnWait);
-    const clear = ready && canReachCombatTarget({ from: this.position, to: target, maxDistance: POLICE_GRAB.warn,
+    const clear = ready && canReachCombatTarget({ from: this.position, to: target, maxDistance: POLICE_GRAB.warn, physicalContact: true,
       collisions: this.collisions, getWaterInfo: this.getWaterInfo });
     if (ready && !clear && this._nearClock >= POLICE_GRAB.warnWait && !(this._sidestep > 0)) {
       // Lo tiene encima pero con algo en medio (un poste, una caneca): no se queda mirándolo. Paso de lado, y por ahí.
@@ -1041,7 +1041,7 @@ export class PoliceOfficer extends Npc {
       const dx = target.x - this.position.x, dz = target.z - this.position.z, distance = Math.hypot(dx, dz);
       const bearing = Math.atan2(target.x - g.fromX, target.z - g.fromZ);
       const hit = distance <= G.reach && (g.sure || Math.abs(wrap(bearing - g.yaw)) <= G.cone)
-        && canReachCombatTarget({ from: this.position, to: target, maxDistance: G.reach,
+        && canReachCombatTarget({ from: this.position, to: target, maxDistance: G.reach, physicalContact: true,
           collisions: this.collisions, getWaterInfo: this.getWaterInfo });
       if (hit) {
         g.phase = 'agarre';
@@ -1367,7 +1367,7 @@ export class PoliceOfficer extends Npc {
   /** El uniforme conserva su resistencia. Cada contacto aceptado cuesta salud y nunca da dinero. */
   takeHit({ damage = 10, dir = null, knockback = 0, attacker = null, weapon = 'punos', attackId = null, id = null } = {}) {
     if (this._disposed || this.isDead || !this.onFoot || !Number.isFinite(damage) || damage <= 0) return false;
-    if (attacker?.position && !canReachCombatTarget({ from: attacker.position, to: this.position,
+    if (attacker?.position && !canReachCombatTarget({ from: attacker.position, to: this.position, physicalContact: true,
       collisions: this.collisions ?? attacker._lastCollisions, getWaterInfo: this.getWaterInfo,
       fromInWater: !!attacker.isSwimming })) return false;
     const contact = attackId ?? id;

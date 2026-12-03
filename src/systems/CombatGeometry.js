@@ -4,6 +4,7 @@ const EPSILON = 1e-7;
 const _localFrom = new THREE.Vector3();
 const _localTo = new THREE.Vector3();
 const _inverse = new THREE.Quaternion();
+const _furniture = [];
 
 const finitePosition = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z);
 
@@ -34,9 +35,9 @@ function inside(box, point) {
     && point.y > box.min.y && point.y < box.max.y;
 }
 
-function blocksLine(entry, from, to, ignoreVehicle) {
+function blocksLine(entry, from, to, ignoreVehicle, physicalContact) {
   if (ignoreVehicle && (entry.vehicle === ignoreVehicle || entry.vehicle?.car === ignoreVehicle || entry.mesh === ignoreVehicle)) return false;
-  if (entry.vehicle?.driven && entry.box?.min && inside(entry.box, to)) return false;
+  if (!physicalContact && entry.vehicle?.driven && entry.box?.min && inside(entry.box, to)) return false;
   const { obb } = entry;
   if (obb) {
     const inverse = obb.inverse ?? _inverse.copy(obb.quaternion).invert();
@@ -49,17 +50,44 @@ function blocksLine(entry, from, to, ignoreVehicle) {
   return !!(box.min && box.max && crossesBox(from, to, box.min, box.max));
 }
 
-/** Puntos de los pies; el segmento se traza a la altura del pecho de ambos. */
-export function hasClearCombatLine({ from, to, collisions = null, chestHeight = 1.05, ignoreVehicle = null }) {
+// Recorta el segmento entre las tapas. En ese intervalo, su punto más próximo
+// al eje decide si entró en el tronco o pasó por una esquina de su caja.
+function crossesPost(from, to, box, radius) {
+  const dy = to.y - from.y;
+  let enter = 0, leave = 1;
+  if (Math.abs(dy) < EPSILON) {
+    // La base pertenece al tramo que comienza ahí. Dos tramos consecutivos no dejan una rendija.
+    if (from.y < box.min.y - EPSILON || from.y >= box.max.y - EPSILON) return false;
+  } else {
+    const low = (box.min.y - from.y) / dy, high = (box.max.y - from.y) / dy;
+    enter = Math.max(0, Math.min(low, high));
+    leave = Math.min(1, Math.max(low, high));
+    if (enter >= leave - EPSILON) return false;
+  }
+  const x = from.x - (box.min.x + box.max.x) * .5, z = from.z - (box.min.z + box.max.z) * .5;
+  const dx = to.x - from.x, dz = to.z - from.z, lengthSq = dx * dx + dz * dz;
+  const t = lengthSq > EPSILON * EPSILON ? THREE.MathUtils.clamp(-(x * dx + z * dz) / lengthSq, enter, leave) : enter;
+  return (x + dx * t) ** 2 + (z + dz * t) ** 2 < Math.max(0, radius - EPSILON) ** 2;
+}
+
+/** Traza el segmento al pecho. Para tocar también cuentan los postes y la carrocería del conductor. */
+export function hasClearCombatLine({ from, to, collisions = null, chestHeight = 1.05, ignoreVehicle = null, physicalContact = false }) {
   if (!finitePosition(from) || !finitePosition(to)) return false;
   if (!collisions) return true;
   const a = { x: from.x, y: from.y + chestHeight, z: from.z };
   const b = { x: to.x, y: to.y + chestHeight, z: to.z };
+  const minX = Math.min(a.x, b.x), minZ = Math.min(a.z, b.z);
+  const maxX = Math.max(a.x, b.x), maxZ = Math.max(a.z, b.z);
   const statics = Array.isArray(collisions) ? collisions : collisions.queryStatic
-    ? collisions.queryStatic(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), [])
+    ? collisions.queryStatic(minX, minZ, maxX, maxZ, [])
     : collisions.colliders ?? [];
-  for (const entry of statics) if (blocksLine(entry, a, b, ignoreVehicle)) return false;
-  for (const entry of collisions.dynamicColliders ?? []) if (blocksLine(entry, a, b, ignoreVehicle)) return false;
+  for (const entry of statics) if (blocksLine(entry, a, b, ignoreVehicle, physicalContact)) return false;
+  for (const entry of collisions.dynamicColliders ?? []) if (blocksLine(entry, a, b, ignoreVehicle, physicalContact)) return false;
+  if (physicalContact && collisions.queryFallObstacles) {
+    for (const { box, contactRadius } of collisions.queryFallObstacles(minX, minZ, maxX, maxZ, _furniture)) {
+      if (contactRadius > 0 && crossesPost(a, b, box, contactRadius)) return false;
+    }
+  }
   return true;
 }
 
@@ -71,12 +99,12 @@ export function isCombatInWater(position, getWaterInfo) {
 
 export function canReachCombatTarget({ from, to, collisions = null, maxDistance = Infinity,
   maxHeightDifference = .85, chestHeight = 1.05, getWaterInfo = null,
-  fromInWater = false, toInWater = false, ignoreVehicle = null }) {
+  fromInWater = false, toInWater = false, ignoreVehicle = null, physicalContact = false }) {
   if (!finitePosition(from) || !finitePosition(to)) return false;
   if (Math.abs(from.y - to.y) > maxHeightDifference) return false;
   if (Math.hypot(to.x - from.x, to.z - from.z) > maxDistance) return false;
   if (fromInWater || toInWater || isCombatInWater(from, getWaterInfo) || isCombatInWater(to, getWaterInfo)) return false;
-  return hasClearCombatLine({ from, to, collisions, chestHeight, ignoreVehicle });
+  return hasClearCombatLine({ from, to, collisions, chestHeight, ignoreVehicle, physicalContact });
 }
 
 /** Avance a pie con barrido de sólidos y muestreo corto del suelo y la ribera. */

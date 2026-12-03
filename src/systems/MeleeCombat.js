@@ -126,7 +126,8 @@ export class MeleeCombat {
   }
 
   _clearLine(attacker, target) {
-    return hasClearCombatLine({ from: attacker.position, to: target.position, collisions: attacker._lastCollisions });
+    return hasClearCombatLine({ from: attacker.position, to: target.position,
+      collisions: attacker._lastCollisions ?? target.collisions, physicalContact: true });
   }
 
   _targets(attacker, npcs, attack) {

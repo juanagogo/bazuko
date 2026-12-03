@@ -180,7 +180,11 @@ test('lo que ocupa sitio sin detener a nadie está anotado para quien cae, y no 
   for (const bench of city.benchSpots) assert.ok(room(bench.x, bench.z).length, `banca en ${bench.x}, ${bench.z}`);
   for (const { position } of [...city.vendors, ...city.fireBarrels]) assert.ok(room(position.x, position.z).length, `puesto o caneca en ${position.x}, ${position.z}`);
   for (const tree of city.treePlan) assert.ok(room(tree.x, tree.z).length, `árbol en ${tree.x}, ${tree.z}`);
-  for (const pole of city.signals.poles) assert.ok(room(pole.x, pole.z).length, `semáforo en ${pole.x}, ${pole.z}`);
+  for (const pole of city.signals.poles) {
+    const shaft = room(pole.x, pole.z).find(({ contactRadius, box }) => contactRadius > 0
+      && Math.abs((box.min.x + box.max.x) / 2 - pole.x) < .001 && Math.abs((box.min.z + box.max.z) / 2 - pole.z) < .001);
+    assert.equal(!!shaft, !pole.onRoadway, `semáforo visible en ${pole.x}, ${pole.z}`);
+  }
   const all = [];
   for (const bucket of collisions._fallGrid.cells.values()) for (const entry of bucket) all.push(entry);
   const unique = [...new Set(all)], size = ({ box }) => box.max.x - box.min.x;

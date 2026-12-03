@@ -357,7 +357,7 @@ export class LimpiezaSocialSystem {
     if (!this.stats || this.stats.salud <= 0 || this.outcome) return;
     if (this.player.isRagdollActive) return; // ya está en el piso: el siguiente golpe es cuando se pare
     if (!member?.active || member.isAttacking === false || !canReachCombatTarget({ from: member.position, to: this.player.position,
-      maxDistance: SQUAD.attackRange + .4, collisions: this.collisions, getWaterInfo: this.getWaterInfo,
+      maxDistance: SQUAD.attackRange + .4, collisions: this.collisions, getWaterInfo: this.getWaterInfo, physicalContact: true,
       toInWater: !!this.player.isSwimming })) return;
     const [min, max] = SQUAD.damage;
     const previousHealth = this.stats.salud;

@@ -404,6 +404,26 @@ function leafCard(data, center, width, height, yaw, tilt, roll, profile, phase, 
   data.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
 }
 
+function trunkForm(profile, seed) {
+  const r = random(seed), h = profile.height * (.94 + r() * .12);
+  const phase = r() * Math.PI * 2, frequency = 1.05 + r() * .45, lean = (r() - .5) * .3;
+  const trunk = [new THREE.Vector3(), new THREE.Vector3(lean * .3, h * .28, 0),
+    new THREE.Vector3(lean, h * .55, .07), new THREE.Vector3(lean * .6, h * .8, .12), new THREE.Vector3(lean * .4, h * .97, .08)];
+  const girths = [profile.trunk * 1.3, profile.trunk, profile.trunk * .7, profile.trunk * .35, .025];
+  return { r, h, phase, frequency, lean, trunk, girths };
+}
+
+/** Cilindros cortos sobre el eje de madera. Comparten con la malla especie, semilla e inclinación. */
+export function visitTrunkSections({ x, z, y = 0, seed = 1, species = 'urapan', rotation = 0, scale = 1 }, visit) {
+  const { trunk, girths } = trunkForm(SHAPES[species] ?? SHAPES.urapan, seed);
+  const c = Math.cos(rotation), s = Math.sin(rotation);
+  for (let i = 1; i < trunk.length; i++) {
+    const a = trunk[i - 1], b = trunk[i], localX = (a.x + b.x) * .5 * scale, localZ = (a.z + b.z) * .5 * scale;
+    const radius = (girths[i - 1] + girths[i]) * .5 * scale;
+    visit(x + localX * c + localZ * s, z - localX * s + localZ * c, radius, y + a.y * scale, y + b.y * scale);
+  }
+}
+
 /**
  * Dos mallas agrupables por árbol: corteza y hojas recortadas sin transparencia mezclada.
  * `seed` controla toda la forma; `species` admite urapan, eucalipto o arrayan.
@@ -412,12 +432,8 @@ function leafCard(data, center, width, height, yaw, tilt, roll, profile, phase, 
 export function createUrbanTree(scale = 1, { seed = 1, species = 'urapan' } = {}) {
   species = URBAN_TREE_SPECIES.includes(species) ? species : 'urapan';
   scale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  const profile = SHAPES[species], r = random(seed), h = profile.height * (.94 + r() * .12);
+  const profile = SHAPES[species], { r, h, phase, frequency, lean, trunk, girths } = trunkForm(profile, seed);
   const trunkData = buffers(), leafData = buffers(true), barkColor = new THREE.Color(profile.bark);
-  const phase = r() * Math.PI * 2, frequency = 1.05 + r() * .45, lean = (r() - .5) * .3;
-  const trunk = [new THREE.Vector3(), new THREE.Vector3(lean * .3, h * .28, 0),
-    new THREE.Vector3(lean, h * .55, .07), new THREE.Vector3(lean * .6, h * .8, .12), new THREE.Vector3(lean * .4, h * .97, .08)];
-  const girths = [profile.trunk * 1.3, profile.trunk, profile.trunk * .7, profile.trunk * .35, .025];
   // La corteza de cada árbol sale de un azar aparte: más clara o más oscura, más gris o más parda, y girada.
   const skin = random((seed ^ 0x3d9a1c57) >>> 0), turn = skin() * Math.PI * 2, lift = skin();
   barkColor.lerp(new THREE.Color(skin() < .5 ? '#77766f' : '#7c6248'), skin() * .3).multiplyScalar(1.04 + skin() * .3);

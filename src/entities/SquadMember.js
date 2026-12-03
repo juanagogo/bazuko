@@ -127,7 +127,7 @@ export class SquadMember extends Npc {
   /** Cada contacto válido del combate conserva su daño y devuelve cero de botín. */
   takeHit({ damage = 10, attacker = null, dir = null, knockback = 0, weapon = 'punos', attackId = null, id = null } = {}) {
     if (!this.isAttacking || this._disposed || !Number.isFinite(damage) || damage <= 0) return false;
-    if (attacker?.position && !canReachCombatTarget({ from: attacker.position, to: this.position,
+    if (attacker?.position && !canReachCombatTarget({ from: attacker.position, to: this.position, physicalContact: true,
       collisions: this.collisions ?? attacker._lastCollisions, getWaterInfo: this.getWaterInfo,
       fromInWater: !!attacker.isSwimming })) return false;
     if (!this._acceptAttackId(attacker, attackId ?? id)) return false;
@@ -179,7 +179,7 @@ export class SquadMember extends Npc {
       const yaw = this.root.rotation.y;
       if (distance > .001 && (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / distance < .3) return false;
     }
-    return canReachCombatTarget({ from: this.position, to: player, maxDistance: range,
+    return canReachCombatTarget({ from: this.position, to: player, maxDistance: range, physicalContact: true,
       collisions: this.collisions, getWaterInfo: this.getWaterInfo });
   }
 

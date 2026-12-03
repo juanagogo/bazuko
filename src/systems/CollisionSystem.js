@@ -49,10 +49,11 @@ export class CollisionSystem {
     return () => this.cameraOccluders.delete(cover);
   }
 
-  /** Lo que ocupa sitio sin detener a nadie (una banca, un bolardo, una zorra). No cuenta para caminar ni para la cámara. */
-  addFallObstacle(minX, minZ, maxX, maxZ, minY, maxY) {
+  /** Volumen de caída del mobiliario. Un radio positivo identifica su cilindro de contacto. */
+  addFallObstacle(minX, minZ, maxX, maxZ, minY, maxY, contactRadius = 0) {
     const box = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
-    this._fallGrid.insert({ box }, minX, minZ, maxX, maxZ);
+    // Bancas y toldos también reservan espacio de caída, con huecos que dejan pasar la mano.
+    this._fallGrid.insert(contactRadius > 0 ? { box, contactRadius } : { box }, minX, minZ, maxX, maxZ);
   }
 
   queryFallObstacles(minX, minZ, maxX, maxZ, result = []) { return this._fallGrid.query(minX, minZ, maxX, maxZ, result); }

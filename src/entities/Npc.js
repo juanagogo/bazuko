@@ -1402,7 +1402,7 @@ export class Npc {
     const dx = player.position.x - this.position.x, dz = player.position.z - this.position.z;
     const distance = Math.hypot(dx, dz), yaw = this.root.rotation.y;
     if (distance > 1e-6 && (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / distance < WEAPONS[weapon].arc) return;
-    if (!canReachCombatTarget({ from: this.position, to: player.position,
+    if (!canReachCombatTarget({ from: this.position, to: player.position, physicalContact: true,
       collisions: this.collisions ?? player._lastCollisions, getWaterInfo: this.getWaterInfo,
       maxDistance: WEAPONS[weapon].range, toInWater: !!player.isSwimming || !!player.inWater })) return;
     const previousHealth = player.stats.salud;

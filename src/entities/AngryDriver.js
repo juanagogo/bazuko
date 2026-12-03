@@ -114,7 +114,7 @@ export class AngryDriver extends Npc {
   }
 
   canReach(player, range = ROAD_RAGE.attackRange) {
-    return canReachCombatTarget({ from: this.position, to: player, maxDistance: range,
+    return canReachCombatTarget({ from: this.position, to: player, maxDistance: range, physicalContact: true,
       collisions: this.collisions, getWaterInfo: this.getWaterInfo });
   }
 

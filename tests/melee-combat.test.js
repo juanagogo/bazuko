@@ -119,6 +119,19 @@ test('las paredes y vehiculos bloquean el golpe, pero un suelo o tablero encima 
   assert.equal(contact(new MeleeCombat(), player, [npc]), null, 'un vehiculo interpuesto bloquea el contacto');
 });
 
+test('el golpe del jugador solo conecta si el brazo pasa al lado o por encima del tronco', () => {
+  const collisions = new CollisionSystem();
+  collisions.addFallObstacle(-.25, -.25, .25, .25, 0, 3, .25);
+  for (const [x, y, hits] of [[0, 0, 0], [.45, 0, 1], [0, 4, 1]]) {
+    const player = attacker(), npc = target(x, y, .62);
+    player._lastCollisions = collisions;
+    player.position.set(x, y, -.62);
+    contact(new MeleeCombat(), player, [npc]);
+    assert.equal(npc.hits, hits);
+    assert.equal(player.audio.hits, hits);
+  }
+});
+
 test('el obstaculo de un bus usa su caja orientada y no toda la envolvente diagonal', () => {
   const player = attacker(), npc = target();
   const center = new THREE.Vector3(2, 1.05, .5);

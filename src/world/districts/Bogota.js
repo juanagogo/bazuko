@@ -10,6 +10,7 @@ import { parkingExclusions, planStreetSigns } from '../bogota/StreetCorners.js';
 import { buildStreetMarkings } from '../bogota/StreetMarkings.js';
 import { setFloorWetness, wetsWithRain } from '../bogota/StreetPuddles.js';
 import { planUrbanTrees } from '../bogota/UrbanPlanting.js';
+import { visitTrunkSections } from '../bogota/UrbanTrees.js';
 import { planParkVegetation, buildParkVegetation } from '../bogota/ParkVegetation.js';
 import { buildTeusaquilloGarden } from '../bogota/TeusaquilloGarden.js';
 import { buildSmallBuilding, SMALL_BUILDING } from '../bogota/SmallBuilding.js';
@@ -34,6 +35,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { TILE_SIZE } from '../../utils/constants.js';
 import { Farol } from '../props/Farol.js';
 import { TrafficSignals } from '../bogota/TrafficSignals.js';
+import { SIGNAL_POLE } from '../bogota/SignalModel.js';
 import { signTexture } from '../../utils/signs.js';
 import { signTextAtlas, atlasPlane, SignTextMaterial } from '../../utils/signAtlas.js';
 import { localDelSolar, AVISOS_GRANDES } from '../bogota/Locales.js';
@@ -73,7 +75,7 @@ import { geometryChunk, mergeByChunk, freezeStaticTransforms, createRenderSector
 import { withVisualRandom } from '../bogota/VisualRandom.js';
 import { buildCalle72Landing, onCalle72Landing } from '../bogota/Calle72Landing.js';
 import { calle72DestinationBarrier } from '../bogota/Calle72Approach.js';
-import { setStreetLampTwilight, updateFarStreetLamps } from '../bogota/StreetLampModel.js';
+import { STREET_LAMP, setStreetLampTwilight, updateFarStreetLamps } from '../bogota/StreetLampModel.js';
 import { CITY_WIDTH, CITY_HEIGHT, CITY_AREA_MULTIPLIER, CITY_CARRERAS as CARRERAS,
   CITY_CALLES as CALLES, ORIGINAL_CITY_WIDTH, ORIGINAL_CITY_HEIGHT, EXTENSION_PARKS,
   expandCity, inUrbanPark, parkBenchBays } from '../bogota/CityLayout.js';
@@ -1452,12 +1454,11 @@ export class Bogota {
   /** Mide el objeto ya: al fundir la geometría estática se queda sin mallas. */
   _takesRoom(object) { this._roomBoxes.push(new THREE.Box3().setFromObject(object)); }
 
-  /** Lo que un cuerpo que cae no debe atravesar y a nadie detiene. El mobiliario de la calle lo anota `addStreetDetails`. */
+  /** Registra el espacio de caída y los troncos y postes macizos del distrito. */
   _noteFallRoom(collisions) {
     if (!collisions?.addFallObstacle) return;
-    const round = (x, z, r, height = 3) => {
-      const y = this.getGroundHeight(x, z);
-      collisions.addFallObstacle(x - r, z - r, x + r, z + r, y, y + height);
+    const round = (x, z, r, minY, maxY) => {
+      collisions.addFallObstacle(x - r, z - r, x + r, z + r, minY, maxY, r);
     };
     for (const spot of this.benchSpots) {
       const { minX, minZ, maxX, maxZ } = benchFootprint(spot);
@@ -1465,9 +1466,16 @@ export class Bogota {
     }
     for (const { min, max } of this._roomBoxes) collisions.addFallObstacle(min.x, min.z, max.x, max.z, min.y, max.y);
     this._roomBoxes = [];
-    for (const tree of this.treePlan ?? []) round(tree.x, tree.z, .25);
-    for (const prop of this.props) if (prop.instance instanceof Farol) round(prop.instance.group.position.x, prop.instance.group.position.z, .12);
-    for (const pole of this.signals?.poles ?? []) round(pole.x, pole.z, .12);
+    for (const tree of this.treePlan ?? []) visitTrunkSections(tree, round);
+    for (const { instance } of this.props) if (instance instanceof Farol) {
+      const { x, y, z } = instance.group.position;
+      const { radiusBase, radiusTop, top } = STREET_LAMP;
+      round(x, z, radiusBase, y, y + top / 2);
+      round(x, z, (radiusBase + radiusTop) / 2, y + top / 2, y + top);
+    }
+    for (const pole of this.signals?.poles ?? []) {
+      if (!pole.onRoadway) round(pole.x, pole.z, SIGNAL_POLE.radius, SIGNAL_POLE.baseY, SIGNAL_POLE.top);
+    }
   }
 
   _buildPark() {
@@ -1553,11 +1561,12 @@ export class Bogota {
       const seed = (Math.imul(Math.round(x * 10) + 7, 73856093) ^ Math.imul(Math.round(z * 10) + 3, 19349663)) >>> 0;
       const inPark = tile(Math.round(x), Math.round(z)) === 'grass';
       const scale = inPark ? 1.5 + (seed % 6) * .08 : 1.25 + (seed % 5) * .09;
-      const object = P.tree(scale, { seed, species: ['urapan', 'eucalipto', 'urapan'][i % 3] });
+      const species = ['urapan', 'eucalipto', 'urapan'][i % 3], rotation = (seed % 628) / 100;
+      const object = P.tree(scale, { seed, species });
       object.position.set(W(x), this.getGroundHeight(W(Math.round(x)), W(Math.round(z))), W(z));
       // En el plan: también dan sombra en el campo de sol y el mobiliario de la calle los esquiva.
-      this.treePlan.push({ x: W(x), z: W(z), scale });
-      object.rotation.y = (seed % 628) / 100;
+      this.treePlan.push({ x: W(x), y: object.position.y, z: W(z), scale, seed, species, rotation });
+      object.rotation.y = rotation;
       this.group.add(object);
     });
     this.eastTrees = trees;

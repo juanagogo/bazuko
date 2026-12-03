@@ -215,7 +215,7 @@ export class RoadRageSystem {
   _hitPlayer() {
     if (!this.stats || this.stats.salud <= 0 || this.player.isStunned) return;
     if (!this.driver?.active || this.driver.isDead || !canReachCombatTarget({ from: this.driver.position, to: this.player.position,
-      maxDistance: ROAD_RAGE.attackRange + .35, collisions: this.collisions, getWaterInfo: this.getWaterInfo,
+      maxDistance: ROAD_RAGE.attackRange + .35, collisions: this.collisions, getWaterInfo: this.getWaterInfo, physicalContact: true,
       toInWater: !!this.player.isSwimming })) return;
     const [min, max] = ROAD_RAGE.damage;
     const damage = Math.round(min + this.random() * (max - min));

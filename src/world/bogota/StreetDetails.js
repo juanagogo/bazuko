@@ -185,8 +185,10 @@ function createObstacles(district, collisions, ramps) {
   const scratch = [];
   return {
     add,
-    /** Lo puesto ahí no detiene a nadie, pero un cuerpo que cae no debe atravesarlo. */
-    takesRoom(x, z, half, y, height) { collisions?.addFallObstacle?.(x - half, z - half, x + half, z + half, y, y + height); },
+    /** Reserva el hueco de caída. Un radio identifica el cuerpo cilíndrico de un poste. */
+    takesRoom(x, z, half, y, height, contactRadius = 0) {
+      collisions?.addFallObstacle?.(x - half, z - half, x + half, z + half, y, y + height, contactRadius);
+    },
     free(x, z, radius = .6) {
       if (near(x, z, radius) || district.isNearReserved?.(x, z, 6)) return false;
       if (inGasStation(x, z) || inTerminal(x, z) || inLakeTerrain(x, z) || onLakeBridge(x, z)) return false;
@@ -545,13 +547,13 @@ function addClutter(street, map, UV, obstacles) {
         const px = cx + sx * .36, pz = cz + sz * (.5 + i * 1.05);
         if (map[Math.round(pz / T)]?.[Math.round(px / T)] !== 'sidewalk' || !obstacles.free(px, pz, .3)) continue;
         addBollard(street, px, .12, pz, UV, fx + i);
-        obstacles.takesRoom(px, pz, .08, .12, .86);
+        obstacles.takesRoom(px, pz, .08, .12, .86, .07);
       }
       for (let i = 0; i < 4; i++) {
         const px = cx + sx * (.5 + i * 1.05), pz = cz + sz * .36;
         if (map[Math.round(pz / T)]?.[Math.round(px / T)] !== 'sidewalk' || !obstacles.free(px, pz, .3)) continue;
         addBollard(street, px, .12, pz, UV, fz + i);
-        obstacles.takesRoom(px, pz, .08, .12, .86);
+        obstacles.takesRoom(px, pz, .08, .12, .86, .07);
       }
     }
   }
@@ -694,7 +696,7 @@ export function addStreetDetails(district, collisions = null) {
   for (const pole of poles) {
     pole.topY = addPole(street, pole, UV).top;
     obstacles.add(pole.x, pole.z, .5);
-    obstacles.takesRoom(pole.x, pole.z, .14, district.getGroundHeight?.(pole.x, pole.z) ?? .12, 6);
+    obstacles.takesRoom(pole.x, pole.z, .14, .12, pole.topY - .12, .14);
   }
   addWires(wires, street, poles, map, UV);
   addClutter(street, map, UV, obstacles);
