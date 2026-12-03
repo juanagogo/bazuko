@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { Bogota, TrafficSystem } from './helpers/traffic-world.js';
+import { Bogota, CollisionSystem, TrafficSystem } from './helpers/traffic-world.js';
+import { PLAYER_RADIUS } from '../src/utils/constants.js';
 import { viaductSurface } from '../src/world/bogota/ColpatriaViaduct.js';
 
 const calle9 = () => new Bogota().getTrafficRoutes().alternatives.find(route => route.key === '22:124:82:146:3.2');
@@ -71,6 +72,26 @@ test('en pendiente mira la cota de la ruta delante del capó y conserva los avis
   assert.ok(Number.isFinite(traffic._clearance(vehicle, null, [])), 'carro en la pendiente');
   parked.position.y -= 7.82;
   assert.equal(traffic._clearance(vehicle, null, []), Infinity, 'carro bajo la pendiente');
+  traffic.dispose();
+});
+
+test('el SUV que acelera a 14 m de un jugador quieto en la Calle 9 frena sin herirlo ni empujarlo', () => {
+  const { traffic, vehicle } = trafficOn(calle9());
+  vehicle.speed = 3.1;
+  const initial = new THREE.Vector3(75.2, 0, 82), player = initial.clone();
+  const collisions = new CollisionSystem(), zero = new THREE.Vector3();
+  let hits = 0, minGap = Infinity;
+  for (let frame = 0; frame < 9 * 60; frame++) {
+    traffic.update(1 / 60, { player, onPlayerHit: () => { hits++; } });
+    const bumper = vehicle.car.position.x + vehicle.car.length / 2;
+    minGap = Math.min(minGap, player.x - PLAYER_RADIUS - bumper);
+    collisions.setVehicles([vehicle.car]);
+    collisions.resolveMove(player, zero, PLAYER_RADIUS, player);
+  }
+  assert.equal(hits, 0);
+  assert.ok(minGap > 0, `separación mínima con el paragolpes: ${minGap} m`);
+  assert.ok(player.distanceTo(initial) < 1e-6, 'la carrocería no desplaza al jugador');
+  assert.equal(vehicle.speed, 0);
   traffic.dispose();
 });
 

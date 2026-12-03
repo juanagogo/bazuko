@@ -23,6 +23,7 @@ const VERTICAL_MARGIN = .2; // tolerancia de la suspensión y del sardinel
 const VEHICLE_LEVEL_GAP = 3; // gálibo conservador que ya usa el tráfico entre carros y buses
 const ACCELERATION = 1.8;
 const BRAKING = 2;
+const MAX_JERK = 3; // m/s³: variación máxima de la aceleración del conductor
 const CHASE_ACCELERATION = 3.2;
 const PROBE_STEP = 0.5;
 const ROUTE_SAMPLE_STEP = 2;
@@ -76,6 +77,14 @@ function personAtCarHeight(position, roadY, car, pedestrian) {
 
 function differentVehicleLevels(a, b) {
   return a.y != null && b.y != null && Math.abs(a.y - b.y) > VEHICLE_LEVEL_GAP;
+}
+
+function playerBrakingMargin(vehicle) {
+  // Al soltar el acelerador todavía gana velocidad hasta que la aceleración llega a cero.
+  const acceleration = Math.max(0, vehicle.acceleration ?? 0);
+  const releaseTime = acceleration / MAX_JERK;
+  const coastingSpeed = vehicle.speed + acceleration * releaseTime / 2;
+  return coastingSpeed * (releaseTime + 1); // incluye el segundo de respuesta al frenar
 }
 
 // Los stops acompañan la desaceleración real o la espera; acelerar despacio no es frenar.
@@ -988,10 +997,12 @@ export class TrafficSystem {
       clearance = Math.min(clearance, Math.max(0, gap - (car.length + other.car.length) / 2 - GAP));
     }
     // Mira también alrededor de los giros; no solo en línea recta frente al carro.
-    const lookAhead = Math.max(7, speed * speed / (2 * (vehicle.braking ?? BRAKING)) + speed * .8 + 2);
+    const brakingDistance = speed * speed / (2 * (vehicle.braking ?? BRAKING));
+    const lookAhead = Math.max(7, brakingDistance + speed * .8 + 2);
     // Descarte amplio y conservador una vez por carro, no por cada muestra de su ruta.
     // Incluye toda la diagonal de la carrocería y el trayecto hasta el punto de frenado.
-    const radius = lookAhead + Math.hypot(car.length / 2 + 0.8, car.width / 2 + 0.55);
+    const bodyRadius = Math.hypot(car.length / 2 + 0.8, car.width / 2 + 0.55);
+    const radius = lookAhead + bodyRadius;
     const nearby = this._nearbyPedestrians;
     const nearbyCars = this._nearbyCars ??= [];
     nearby.length = 0;
@@ -1015,13 +1026,18 @@ export class TrafficSystem {
     // La señal corresponde al acceso actual, no al rumbo futuro tras doblar.
     const signalDirection = this._signalDirection ??= new THREE.Vector3();
     if (this.signals) route.sample(distance, this._probePosition, signalDirection);
-    for (let ahead = 0; ahead <= Math.min(lookAhead, clearance); ahead += PROBE_STEP) {
+    // El jugador puede irrumpir y recibir un impacto físico. Para quien ya se ve hace falta anticipar también la suelta del acelerador.
+    const playerLookAhead = player ? Math.max(lookAhead, brakingDistance + playerBrakingMargin(vehicle) + 2) : 0;
+    const nearPlayer = player && (player.x - car.position.x) ** 2 + (player.z - car.position.z) ** 2 <= (playerLookAhead + bodyRadius) ** 2;
+    const probeLimit = Math.min(nearPlayer ? playerLookAhead : lookAhead, clearance);
+    for (let ahead = 0; ahead <= probeLimit; ahead += PROBE_STEP) {
       route.sample(distance + ahead, this._probePosition, this._probeDirection);
-      if (this.signals?.blocks(this._probePosition, signalDirection, car.position, car.length, vehicle)) return finish(Math.max(0, ahead - PROBE_STEP));
-      if (player && vehicle.playerClearance === Infinity && this._personInCar(player, car)) {
+      if (ahead <= lookAhead && this.signals?.blocks(this._probePosition, signalDirection, car.position, car.length, vehicle)) return finish(Math.max(0, ahead - PROBE_STEP));
+      if (nearPlayer && vehicle.playerClearance === Infinity && this._personInCar(player, car)) {
         vehicle.personBlocked ||= ahead <= 10;
         vehicle.playerClearance = Math.max(0, ahead - PROBE_STEP);
       }
+      if (ahead > lookAhead) continue;
       for (const other of nearbyCars) if (this._carInPath(other, car)) return finish(Math.max(0, ahead - PROBE_STEP));
       for (const pedestrian of nearby) {
         if (this._personInCar(pedestrian.position, car, pedestrian)) {
@@ -1293,7 +1309,8 @@ export class TrafficSystem {
           const braking = vehicle.braking ?? BRAKING;
           // Anticipa la respuesta gradual del conductor; el peatón no es una pared
           // capaz de eliminar la velocidad restante en un solo subpaso.
-          const brakingClearance = Math.min(clearance, Math.max(0, vehicle.playerClearance - vehicle.speed));
+          const brakingClearance = Number.isFinite(vehicle.playerClearance)
+            ? Math.min(clearance, Math.max(0, vehicle.playerClearance - playerBrakingMargin(vehicle))) : clearance;
           let desiredSpeed = Math.min(vehicle.cruiseSpeed, Math.sqrt(2 * braking * brakingClearance));
           const response = this.emergencyResponse;
           if (response?.vehicle === vehicle) {
@@ -1327,7 +1344,7 @@ export class TrafficSystem {
           }
           if (vehicle.resumeDelay > 0) { vehicle.resumeDelay -= stepTime; desiredSpeed = 0; }
           const targetAcceleration = THREE.MathUtils.clamp((desiredSpeed - vehicle.speed) / .65, -braking, vehicle.accelerationLimit ?? ACCELERATION);
-          vehicle.acceleration = THREE.MathUtils.clamp(targetAcceleration, vehicle.acceleration - 3 * stepTime, vehicle.acceleration + 3 * stepTime);
+          vehicle.acceleration = THREE.MathUtils.clamp(targetAcceleration, vehicle.acceleration - MAX_JERK * stepTime, vehicle.acceleration + MAX_JERK * stepTime);
           const candidateSpeed = THREE.MathUtils.clamp(vehicle.speed + vehicle.acceleration * stepTime, 0, vehicle.cruiseSpeed);
           const speed = desiredSpeed === 0 && candidateSpeed < .01 ? 0 : candidateSpeed;
           const travel = Math.min(Math.max(0, speed * stepTime), vehicle.hardClearance);
