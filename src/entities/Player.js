@@ -894,9 +894,26 @@ export class Player {
       this._launchSpeed = 0;
       this._airPeak = before.y;
     }
+    const v = this._vertical;
+    let y = this.position.y, vy = this.jumpVelocity, left = dt;
+    // Soltar antes del ápice recorta la subida, pero nunca antes de una subida mínima. El corte entra en
+    // su instante dentro del cuadro (`minHold` después de despegar): el toque sube lo mismo a cualquier FPS.
+    if (!this.isGrounded && !this._jumpCut && this._launchSpeed > 0 && vy > 0 && !this._jumpHeld()) {
+      const until = Math.max(0, JUMP.minHold - this.airTime);
+      if (until <= left) {
+        stepVertical(v, y, vy, until, true);
+        y = v.y; vy = v.vy; left -= until;
+        if (vy > 0) {
+          vy *= JUMP.cutFactor;
+          // El impulso de referencia se recorta igual: la pose (vy / impulso) sigue sin saltar.
+          this._launchSpeed *= JUMP.cutFactor;
+        }
+        this._jumpCut = true;
+      }
+    }
     const water = typeof waterInfo === 'function' ? waterInfo(this.position.x, this.position.z) : null;
     this.waterFrame = this.waterMovement.update(dt, {
-      water, feetY: this.position.y, verticalVelocity: this.jumpVelocity, grounded: this.isGrounded, floaty: this._launchSpeed > 0,
+      water, feetY: y, verticalVelocity: vy, airborneSeconds: left, grounded: this.isGrounded, floaty: this._launchSpeed > 0,
       groundY, surfaceLayer: surface?.layer, moving, running, energy: this.stats?.energia ?? 100, speed: this.speed
     });
     this.isSwimming = this.waterFrame.swimming;
@@ -919,23 +936,6 @@ export class Player {
       this._airPeak = this.position.y;
     } else if (!this.isGrounded) {
       if (wasGrounded) this._airPeak = this.position.y;
-      const v = this._vertical;
-      let y = this.position.y, vy = this.jumpVelocity, left = dt;
-      // Soltar antes del ápice recorta la subida, pero nunca antes de una subida mínima. El corte entra en
-      // su instante dentro del cuadro (`minHold` después de despegar): el toque sube lo mismo a cualquier FPS.
-      if (!this._jumpCut && this._launchSpeed > 0 && vy > 0 && !this._jumpHeld()) {
-        const until = Math.max(0, JUMP.minHold - this.airTime);
-        if (until <= left) {
-          stepVertical(v, y, vy, until, true);
-          y = v.y; vy = v.vy; left -= until;
-          if (vy > 0) {
-            vy *= JUMP.cutFactor;
-            // El impulso de referencia se recorta igual: la pose (vy / impulso) sigue sin saltar.
-            this._launchSpeed *= JUMP.cutFactor;
-          }
-          this._jumpCut = true;
-        }
-      }
       const floaty = this._launchSpeed > 0;
       stepVertical(v, y, vy, left, floaty);
       this.position.y = v.y;

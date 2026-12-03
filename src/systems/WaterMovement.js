@@ -1,4 +1,4 @@
-import { stepVertical, timeToGround } from '../character/jumpMotion.js';
+import { JUMP, jumpGravity, stepVertical, timeToGround } from '../character/jumpMotion.js';
 
 /** Metros del mundo: position.y representa los pies de un personaje de 1,8 m. */
 export const WATER_MOVEMENT = Object.freeze({
@@ -57,7 +57,7 @@ export class WaterMovement {
   update(dt, {
     water = null, feetY = 0, verticalVelocity = 0, grounded = false,
     groundY = feetY, surfaceLayer = 'ground', moving = false, running = false,
-    energy = 100, speed = 0, floaty = false
+    energy = 100, speed = 0, floaty = false, airborneSeconds = dt
   } = {}) {
     dt = clamp(finite(dt, 0), 0, .1);
     feetY = finite(feetY, 0);
@@ -70,20 +70,32 @@ export class WaterMovement {
     const bottomY = validWater ? water.bottomY : null;
     const supportedAbove = validWater && surfaceLayer !== 'ground' &&
       groundY > surfaceY + .1 && feetY >= groundY - .2;
-    const fallsIntoWater = validWater && !supportedAbove && !grounded && verticalVelocity <= 0 && dt > 0;
+    const flying = validWater && !supportedAbove && !grounded && previous !== 'swimming' && dt > 0;
+    const flightTime = clamp(airborneSeconds, 0, dt);
     // El chapuzón y la flotación comienzan a distintas profundidades del mismo arco de caída.
     let endY = grounded ? groundY : feetY;
-    if (fallsIntoWater) endY = stepVertical(this._air, feetY, verticalVelocity, dt, floaty).y;
+    let highY = feetY, highTime = 0, highSpeed = verticalVelocity;
+    if (flying) {
+      endY = stepVertical(this._air, feetY, verticalVelocity, flightTime, floaty).y;
+      // En un solo cuadro lento el pie puede salir del agua, pasar el ápice y volver a entrar.
+      if (verticalVelocity > 0 && this._air.vy <= 0) {
+        const band = Math.min(verticalVelocity, JUMP.apexBand);
+        highTime = (verticalVelocity - band) / JUMP.riseGravity + band / jumpGravity(band, floaty);
+        highY = stepVertical(this._air, feetY, verticalVelocity, highTime, floaty).y;
+        highSpeed = 0;
+      }
+    }
     const entryY = surfaceY - WATER_MOVEMENT.walkContactDepth;
-    const contact = validWater && !supportedAbove && (grounded ? endY : Math.min(feetY, endY)) <= entryY;
+    const contact = validWater && !supportedAbove && endY <= entryY;
     const enoughDepth = depth >= (previous === 'swimming' ? WATER_MOVEMENT.swimExitDepth : WATER_MOVEMENT.swimEnterDepth);
     const contactY = surfaceY - WATER_MOVEMENT.swimContactDepth;
     const swimming = contact && enoughDepth && (previous === 'swimming' || endY <= contactY);
-    const entered = previous === 'dry' && contact;
+    const reentry = previous === 'wading' && contact && highTime > 0 && highY > entryY;
+    const entered = contact && (previous === 'dry' || reentry);
     let entryVelocity = verticalVelocity;
-    if (entered && fallsIntoWater && feetY > entryY) {
-      const atSurface = timeToGround(feetY - entryY, verticalVelocity, floaty);
-      entryVelocity = stepVertical(this._air, feetY, verticalVelocity, atSurface, floaty).vy;
+    if (entered && flying && highY > entryY) {
+      const atSurface = timeToGround(highY - entryY, highSpeed, floaty);
+      entryVelocity = stepVertical(this._air, highY, highSpeed, atSurface, floaty).vy;
     }
     this.state = swimming ? 'swimming' : contact ? 'wading' : 'dry';
     this.depth = this.inWater ? depth : 0;
@@ -91,11 +103,11 @@ export class WaterMovement {
 
     if (swimming) {
       let waterTime = dt;
-      if (fallsIntoWater && feetY > contactY && previous !== 'swimming') {
-        const untilContact = Math.min(dt, timeToGround(feetY - contactY, verticalVelocity, floaty));
+      if (flying && highY > contactY) {
+        const untilContact = timeToGround(highY - contactY, highSpeed, floaty);
         resultY = contactY;
-        resultVelocity = stepVertical(this._air, feetY, verticalVelocity, untilContact, floaty).vy;
-        waterTime -= untilContact;
+        resultVelocity = stepVertical(this._air, highY, highSpeed, untilContact, floaty).vy;
+        waterTime = Math.max(0, flightTime - highTime - untilContact);
       }
       resultVelocity = clamp(resultVelocity, -WATER_MOVEMENT.maxEntryFallSpeed, WATER_MOVEMENT.maxRiseSpeed);
       const target = Math.max(bottomY, surfaceY - WATER_MOVEMENT.floatDepth);
@@ -117,7 +129,7 @@ export class WaterMovement {
     this.swimBlend += ((swimming ? 1 : 0) - this.swimBlend) * (1 - Math.exp(-8 * dt));
     Object.assign(this.frame, {
       state: this.state, inWater, swimming, wading: this.state === 'wading',
-      entered, exited: previous !== 'dry' && !inWater,
+      entered, exited: reentry || (previous !== 'dry' && !inWater),
       startedSwimming: swimming && previous !== 'swimming', stoppedSwimming: !swimming && previous === 'swimming',
       entryIntensity: entered ? clamp(Math.abs(entryVelocity) / 9 + .15, .15, 1) : 0,
       intensity: inWater ? clamp(Math.abs(finite(speed, 0)) / WATER_MOVEMENT.fastSwimSpeed, 0, 1) : 0,

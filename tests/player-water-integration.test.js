@@ -136,3 +136,26 @@ test('el chapuzón y la flotación empiezan en el cuadro de contacto a 10, 30, 6
   }
   assert.ok(Math.max(...alturasFinales) - Math.min(...alturasFinales) < .001);
 });
+
+test('saltar desde el vadeo y volver a mojar los pies sigue el arco, incluso si el ápice cae entre cuadros', () => {
+  for (const [hz, x, sostener] of [[10, 31.75, true], [20, 31.95, true], [10, 30.05, false], [20, 30.30, false]]) {
+    const water = city.getWaterInfo(x, 262);
+    const { player, input, tick } = fixture(x, water.bottomY, 262);
+    const dt = 1 / hz;
+    tick(dt);
+    assert.equal(player.waterFrame.wading, true);
+    input.jump = true;
+    input.isDown = () => sostener;
+    let salidas = 0, entradas = 0;
+    for (let i = 0; i < hz; i++) {
+      tick(dt);
+      assert.equal(player.inWater, player.position.y <= water.surfaceY - WATER_MOVEMENT.walkContactDepth);
+      if (player.waterFrame.exited) salidas++;
+      if (player.waterFrame.entered) entradas++;
+    }
+    assert.equal(salidas, 1);
+    assert.equal(entradas, 1);
+    assert.equal(player.isGrounded, true);
+    player.dispose();
+  }
+});
