@@ -206,28 +206,32 @@ class PuddleFootsteps {
     geometry.setAttribute('aPuddleSurface', new THREE.BufferAttribute(attribute, 1));
   }
 
-  /** Solo revisa los pozos que cruzan la celda de la suela. La película húmeda queda fuera. */
-  step(x, y, z) {
-    if (puddleMaterial !== this.material || !this.material.visible || !Number.isFinite(x + y + z)) return false;
+  /** Identifica el agua que alcanza una suela o una llanta en su celda y a su altura. */
+  surfaceAt(x, y, z) {
+    if (puddleMaterial !== this.material || !this.material.visible || !Number.isFinite(x + y + z)) return 0;
     const nearby = this.buckets.get(bucketKey(Math.floor(x / T), Math.floor(z / T)));
-    if (!nearby) return false;
+    if (!nearby) return 0;
     const edge = THREE.MathUtils.lerp(.62, .14, uniforms.uPuddleLevel.value) +
       Math.sin(x * 5.3 + z * 2.1) * Math.sin(z * 4.7 - x * 1.9) * .07;
     const { opacity, map } = this.material;
     for (const { positions, uv, a, id } of nearby) {
-      if (!onWater(positions, uv, a, a + 1, a + 2, x, y, z, edge, opacity, map.image.data) &&
-          !onWater(positions, uv, a, a + 2, a + 3, x, y, z, edge, opacity, map.image.data)) continue;
-      const count = uniforms.uPuddleStepCount;
-      if (count.value === STEP_WAVES) STEP_SLOTS.copyWithin(0, 4);
-      else count.value++;
-      const slot = (count.value - 1) * 4;
-      STEP_SLOTS[slot] = x;
-      STEP_SLOTS[slot + 1] = z;
-      STEP_SLOTS[slot + 2] = 0;
-      STEP_SLOTS[slot + 3] = id;
-      return true;
+      if (onWater(positions, uv, a, a + 1, a + 2, x, y, z, edge, opacity, map.image.data) ||
+          onWater(positions, uv, a, a + 2, a + 3, x, y, z, edge, opacity, map.image.data)) return id;
     }
-    return false;
+    return 0;
+  }
+
+  step(x, y, z, id = this.surfaceAt(x, y, z)) {
+    if (!id) return false;
+    const count = uniforms.uPuddleStepCount;
+    if (count.value === STEP_WAVES) STEP_SLOTS.copyWithin(0, 4);
+    else count.value++;
+    const slot = (count.value - 1) * 4;
+    STEP_SLOTS[slot] = x;
+    STEP_SLOTS[slot + 1] = z;
+    STEP_SLOTS[slot + 2] = 0;
+    STEP_SLOTS[slot + 3] = id;
+    return true;
   }
 
   updateFootfalls(player, wasGrounded) {

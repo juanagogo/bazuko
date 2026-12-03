@@ -1695,10 +1695,10 @@ export class Game {
     const driving = this._updateCarjack(dt);
     if (!driving) this._updatePlayerMovement(dt);
     else if (this.player.melee?.active) this.player.melee.cancel();
-    this.waterEffects?.update(dt, this.player);
-    if (this.player.waterFrame?.entered) this.audio.playWaterSplash?.(this.player.waterFrame.entryIntensity);
+    this.waterEffects?.update(dt, this.player, driving ? null : this.player.waterFrame);
+    if (!driving && this.player.waterFrame?.entered) this.audio.playWaterSplash?.(this.player.waterFrame.entryIntensity);
     this._swimSoundTimer = Math.max(0, (this._swimSoundTimer ?? 0) - dt);
-    if (this.player.inWater && this.player.speed > .3 && this._swimSoundTimer === 0) {
+    if (!driving && this.player.inWater && this.player.speed > .3 && this._swimSoundTimer === 0) {
       this.audio.playWaterSplash?.(.16);
       this._swimSoundTimer = this.input.isRunning ? .65 : .95;
     }

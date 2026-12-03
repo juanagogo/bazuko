@@ -77,6 +77,8 @@ El detalle del bus y de la estación está en [TransMilenio: el bus y el Portal 
 
 ## Recursos y compatibilidad
 
+La humedad del pavimento modifica el agarre al conducir. Con el mismo carro y velocidad, frenar sobre una calzada empapada lleva más distancia y la dirección responde menos. El pavimento cubierto conserva el agarre seco salvo donde haya un charco. Al cruzarlo, cada rueda levanta agua en su punto de entrada y el cruce tiene un solo sonido. Esto funciona tanto con la conducción habitual como al abrir la ciudad con `?carro=fisica`.
+
 Las carrocerías animadas conservan sus piezas durante la precarga. Los GLB anteriores siguen en el repositorio con sus créditos y pruebas de dimensiones; sus ruedas forman parte de una malla indivisible y no sustituyen a la flota animada nueva.
 
 Al tomar el volante, tanto en la conducción habitual como con Rapier, se separan las cuatro ruedas y las plumillas. El apoyo se mide sobre la banda y los hombros del neumático. Así también cuenta la llanta cuyo borde alcanza el andén mientras su centro sigue sobre la calzada. Al parquear se vuelven a unir las piezas y se apagan los stops. Los faros del jugador usan la hora de encendido de la ciudad, la lluvia y la niebla. Su haz conserva la textura de la flota y adapta una malla propia a la altura del pavimento, incluida la arista de los sardineles y los dos niveles del viaducto.

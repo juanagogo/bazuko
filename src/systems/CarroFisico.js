@@ -103,6 +103,8 @@ class CarroFisico {
       this.vehiculo.setWheelMaxSuspensionForce(i, 14500);
       this.vehiculo.setWheelFrictionSlip(i, AGARRE);
       this.vehiculo.setWheelSideFrictionStiffness(i, 1);
+      this.ruedas[i].agarre = 1;
+      this.ruedas[i].bloqueada = false;
     }
   }
 
@@ -139,13 +141,18 @@ class CarroFisico {
     const freno = invierte ? CARJACK.braking * Math.abs(acelerador) : acelerador ? 0 : CARJACK.drag;
     const impulso = MASA * PASO_FISICO / 4;
     for (let i = 0; i < 4; i++) {
-      const delante = i < 2;
+      const delante = i < 2, bloqueada = !delante && frenoMano;
+      const rueda = this.ruedas[i], pista = this.entorno.pistas[i] ?? this.pie;
+      const agarre = this.sistema._agarrePiso(pista.x, pista.y, pista.z);
       if (delante) this.vehiculo.setWheelSteering(i, this.giro);
       this.vehiculo.setWheelEngineForce(i, motor);
-      this.vehiculo.setWheelBrake(i, impulso * (frenoMano && !delante ? CARJACK.handbrake * 2 : freno));
-      if (!delante) {
-        this.vehiculo.setWheelSideFrictionStiffness(i, frenoMano ? .30 : 1);
-        this.vehiculo.setWheelFrictionSlip(i, frenoMano ? 1.65 : AGARRE);
+      const esfuerzo = bloqueada ? CARJACK.handbrake * 2 : freno;
+      this.vehiculo.setWheelBrake(i, impulso * esfuerzo * (bloqueada || invierte ? agarre : 1));
+      if (agarre !== rueda.agarre || bloqueada !== rueda.bloqueada) {
+        this.vehiculo.setWheelSideFrictionStiffness(i, (bloqueada ? .30 : 1) * agarre);
+        this.vehiculo.setWheelFrictionSlip(i, (bloqueada ? 1.65 : AGARRE) * agarre);
+        rueda.agarre = agarre;
+        rueda.bloqueada = bloqueada;
       }
     }
     // El controlador por rayos carece de fricción estática longitudinal en una pendiente.

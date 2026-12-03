@@ -5,6 +5,7 @@ import { modoEntrada } from '../core/modoEntrada.js';
 import { CURB_HEIGHT } from '../world/bogota/parkedCars.js';
 import { proyectarHazJugador } from '../world/bogota/carBeam.js';
 import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
+import { LlantasEnCharcos } from './LlantasEnCharcos.js';
 
 export const CARJACK = {
   key: 'KeyY',
@@ -16,6 +17,7 @@ export const CARJACK = {
   braking: 13,
   handbrake: 18,
   drag: 1.4,
+  wetGrip: .66,          // fracción del agarre en seco sobre pavimento empapado
   steerRate: 1.9,        // rad/s a plena dirección
   alarmChance: 0.55,
   cameraDistance: 8.5,
@@ -91,6 +93,7 @@ export class CarjackSystem {
     this._homeTimer = 0;
     this._sueloCarro = (x, z, y) => this._ground(x, z, y);
     this._poseApoyo = { rotacion: new THREE.Quaternion() };
+    this._llantasEnCharcos = new LlantasEnCharcos(this, CARJACK.maxSpeed);
     this._buildUI();
   }
 
@@ -504,6 +507,16 @@ export class CarjackSystem {
     return district?.getMovementGroundHeight?.(x, z, y) ?? district?.getGroundHeight?.(x, z);
   }
 
+  /** La cubierta protege la calzada de abajo. En el tablero y en el agua acumulada cuenta la humedad. */
+  _agarrePiso(x, y, z) {
+    const humedad = this.game.weather?.wetness ?? 0;
+    if (!(humedad > 0)) return 1;
+    const barrio = this.game.world?.active;
+    const techo = barrio?.rainCover?.heightAt(x, z) ?? -Infinity;
+    if (techo > y + .4 && !barrio.streetPuddles?.surfaceAt(x, y, z)) return 1;
+    return 1 - (1 - CARJACK.wetGrip) * Math.min(humedad, 1);
+  }
+
   _actualizarLuces(carro) {
     const { clock, weather } = this.game;
     carro.setNight?.(clock?.lightsOn ?? clock?.isNight ?? false, weather?.isRaining ?? false, weather?.weather === 'niebla');
@@ -597,15 +610,17 @@ export class CarjackSystem {
     }
 
     // Aceleración, freno al invertir el sentido, roce y freno de mano.
-    if (throttle > 0) this.speed += (this.speed < 0 ? CARJACK.braking : CARJACK.acceleration) * dt;
-    else if (throttle < 0) this.speed -= (this.speed > 0 ? CARJACK.braking : CARJACK.acceleration * .7) * dt;
+    const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
+    const frenado = CARJACK.braking * adherencia;
+    if (throttle > 0) this.speed += (this.speed < 0 ? frenado : CARJACK.acceleration) * dt;
+    else if (throttle < 0) this.speed -= (this.speed > 0 ? frenado : CARJACK.acceleration * .7) * dt;
     else this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.drag * dt);
-    if (handbrake) this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.handbrake * dt);
+    if (handbrake) this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.handbrake * adherencia * dt);
     this.speed = THREE.MathUtils.clamp(this.speed, -CARJACK.reverseSpeed, CARJACK.maxSpeed);
 
     // La dirección solo gira el carro si avanza; en reversa se invierte.
     const grip = THREE.MathUtils.clamp(Math.abs(this.speed) / 4, 0, 1);
-    const yawRate = steer * CARJACK.steerRate * grip * Math.sign(this.speed);
+    const yawRate = steer * CARJACK.steerRate * grip * Math.sign(this.speed) * adherencia;
     const h = car.group.rotation.y + yawRate * dt;
     const step = this.speed * dt;
     const nx = car.position.x + Math.cos(h) * step;
@@ -628,6 +643,7 @@ export class CarjackSystem {
       car.position.set(nx, ny, nz);
       car.animateDrive?.(step, (throttle < 0 && this.speed > 0) || handbrake, { dt, speed: this.speed, steering: steer * .34 });
       if (step || steer) this._apoyarModelo();
+      this._llantasEnCharcos.actualizar(step);
     }
     this._seguirCarro(dt, input);
   }
@@ -647,6 +663,7 @@ export class CarjackSystem {
     }
     const frenando = frenoMano || acelerador * velocidad < 0;
     this.car.animateDrive?.(distancia, frenando, { dt, speed: velocidad, steering: giro });
+    this._llantasEnCharcos.actualizar(distancia);
   }
 
   _seguirCarro(dt, input) {
