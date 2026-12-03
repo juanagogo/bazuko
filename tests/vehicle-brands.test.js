@@ -82,7 +82,7 @@ test('la búsqueda de emblemas reconoce uno cuando lo hay, y no confunde placas 
 });
 
 test('ningún modelo lleva un emblema en la nariz ni en la cola', () => {
-  const KINDS = { citadino: ['carro', 'taxi'], sedanPopular: ['carro', 'taxi', 'police'], suv: ['carro', 'police'], buseta: ['buseta'] };
+  const KINDS = { citadino: ['carro', 'taxi'], sedanPopular: ['carro', 'taxi', 'police'], suv: ['carro', 'police'], todoterrenoPatrulla: ['police'], buseta: ['buseta'] };
   for (const [id, spec] of Object.entries(CAR_MODELS)) {
     for (const kind of KINDS[id] ?? ['carro']) {
       const v = makeVehicle(kind, 3, { beams: false, model: id });

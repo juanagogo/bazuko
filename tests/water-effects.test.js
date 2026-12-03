@@ -53,3 +53,19 @@ test('pausa conserva el fotograma, reset borra los efectos y dispose libera recu
   effects.dispose(); effects.dispose();
   assert.equal(disposed, 4); assert.equal(scene.children.length, 0);
 });
+
+test('el salto que sale y vuelve al agua dentro de un cuadro genera un segundo chapuzón', () => {
+  const effects = new WaterEffects(new THREE.Scene()), player = swimmer();
+  player.speed = 0;
+  effects.update(.1, player);
+  player.waterFrame.entered = false;
+  effects.update(.1, player);
+  assert.equal(effects.rings.count, 2);
+  Object.assign(player.waterFrame, { entered: true, exited: true, entryIntensity: .2 });
+  effects.update(.1, player);
+  assert.equal(effects.rings.count, 4);
+  Object.assign(player.waterFrame, { entered: false, exited: false });
+  effects.update(.1, player);
+  assert.equal(effects.rings.count, 4);
+  effects.dispose();
+});

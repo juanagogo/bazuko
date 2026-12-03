@@ -78,6 +78,27 @@ export function stepVertical(out, y, vy, dt, floaty = true) {
   return out;
 }
 
+/** Primer contacto al subir hacia un techo `gap` metros por encima. Al avanzar bajo una rampa,
+ * su cara inferior cambia de altura a `rate` m/s en la trayectoria del jugador. */
+export function timeToCeiling(gap, vy, floaty, rate = 0) {
+  let elapsed = 0;
+  while (vy > rate) {
+    if (gap <= 0) return elapsed;
+    const relative = vy - rate, gravity = jumpGravity(vy, floaty);
+    const edge = phaseEnd(vy, floaty), phaseTime = (vy - edge) / gravity;
+    const discriminant = relative * relative - 2 * gravity * gap;
+    if (discriminant >= 0) {
+      const hit = 2 * gap / (relative + Math.sqrt(discriminant));
+      if (hit <= phaseTime) return elapsed + hit;
+    }
+    if (edge <= rate) break;
+    gap -= (relative - .5 * gravity * phaseTime) * phaseTime;
+    elapsed += phaseTime;
+    vy = edge;
+  }
+  return Infinity;
+}
+
 /** Tiempo hasta bajar `height` metros con velocidad `v` (hacia arriba positiva) y gravedad `g`. */
 const descent = (height, v, g) => (v + Math.sqrt(Math.max(0, v * v + 2 * g * height))) / g;
 

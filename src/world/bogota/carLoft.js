@@ -35,6 +35,24 @@ const NR = 24;
 // Fracción del ancho del techo en las filas superiores (1 en el borde, 0 en el centro).
 const TOP_F = [1, .91, .86, .56, 0, 0];
 
+// El estampado del capó se extingue antes de la junta y del parabrisas. La arista se angosta hacia la nariz.
+function hoodSection(spec, x) {
+  if (!spec.hoodPress) return null;
+  const start = spec.windshield[1] + .025, end = spec.gaps.hood - .02;
+  if (x <= start || x >= end) return null;
+  const t = (x - start) / (end - start), { root, tip, depth } = spec.hoodPress;
+  return { ridge: lerp(root, tip, t), depth: depth * smooth(0, .16, t) * smooth(0, .17, 1 - t) };
+}
+
+function hoodOffset(section, f) {
+  if (!section) return 0;
+  const { ridge, depth } = section;
+  // Una meseta de chapa, un canto convexo y el canal que la devuelve a la altura del guardabarros.
+  const center = .5 * smooth(0, ridge - .065, f);
+  const fold = smooth(ridge, ridge + .068, f);
+  return depth * (center - fold + .5 * smooth(ridge + .068, .91, f));
+}
+
 export const CELL = Object.freeze({ SKIP: 0, PAINT: 1, GLASS: 2, TRIM: 3, CHROME: 4, DARK: 5 });
 
 // Estaciones de cierre de nariz y cola: muy juntas donde la planta cierra más rápido.
@@ -51,6 +69,7 @@ export class CarBody {
     this.plan = spec.plan ? curve(spec.plan) : () => 1;
     this.edgeZ = curve(spec.edgeZ);
     this.bow = spec.bow ? curve(spec.bow) : () => 0;
+    this.pillarSweep = spec.pillarSweep ? curve(spec.pillarSweep) : null;
     // Pliegue bajo de las puertas, que en los extremos se vuelve la costura del parachoques. Solo si el modelo lo pide.
     this.lowLine = spec.lowLine ? curve(spec.lowLine) : null;
     this.halfW = W / 2;
@@ -83,10 +102,10 @@ export class CarBody {
   }
 
   flare(x) {
-    const { axleF, axleR, archR, flare = 0 } = this.spec;
-    if (!flare) return 0;
+    const { axleF, axleR, archR, flare = 0, rearFlare = flare } = this.spec;
+    if (!flare && !rearFlare) return 0;
     const f = (x - axleF) / (archR * 1.25), r = (x - axleR) / (archR * 1.25);
-    return flare * Math.max(Math.exp(-f * f * f * f), Math.exp(-r * r * r * r));
+    return Math.max(flare * Math.exp(-f * f * f * f), rearFlare * Math.exp(-r * r * r * r));
   }
 
   _stations() {
@@ -129,11 +148,12 @@ export class CarBody {
     const put = (si, r, x, y, z) => { const i = (si * NR + r) * 3; P[i] = x; P[i + 1] = y; P[i + 2] = z; };
     for (let si = 0; si < ns; si++) {
       const x = X[si], hw = this.hw(x), yB = this.yBottom(x), b0 = this.bottom0(x), fl = this.flare(x) * clamp01(hw / this.halfW * 1.3);
-      const bow = this.bow(x), tc = this.top(x + bow);
-      const e = Math.max(yB, Math.min(this.edge(x), tc));
+      // La base del pilar sigue en la junta de la puerta. Su extremo alto puede caer en otra sección del techo.
+      const roofX = x + (this.pillarSweep?.(x) ?? 0), bow = this.bow(roofX), tc = this.top(roofX + bow);
+      const e = Math.max(yB, Math.min(this.edge(roofX), tc));
       const belt = Math.max(yB, Math.min(this.belt(x), e));
       const s = Math.max(Math.min(yB + .03, belt), Math.min(this.shoulder(x), belt - .001));
-      const ze = Math.min(this.edgeZ(x), hw * .985);
+      const ze = Math.min(this.edgeZ(roofX), hw * .985);
       const shelfF = lerp(1, shelf, smooth(0, 1, Math.min((this.xNose - x) / (spec.noseLen * 1.25), (x - this.xTail) / (spec.tailLen * 1.25))));
       const zb = lerp(ze, Math.max(ze, hw * shelfF), smooth(0, .09, e - belt));
       const hf = hw + fl;
@@ -168,9 +188,10 @@ export class CarBody {
       }
       yy = Math.min(Math.max(yy, s - .011), s);
       put(si, ROW.CU, x, yy, rowZ(.999) + fl * .4);
-      put(si, ROW.C, x, s, hw + crease * endF * clamp01(hw * 4));
+      const fender = fl * (spec.flareShoulder ?? 0);
+      put(si, ROW.C, x, s, hw + crease * endF * clamp01(hw * 4) + fender);
       const co = Math.min(s + .011, belt);
-      const zOver = u => lerp(rowZ(.992), zb, u * u);
+      const zOver = u => lerp(rowZ(.992) + fender, zb, u * u);
       const span = Math.max(belt - s, 1e-4);
       put(si, ROW.CO, x, co, Math.max(zOver((co - s) / span), ze));
       const bu = Math.max(co, belt - .011);
@@ -178,16 +199,20 @@ export class CarBody {
       put(si, ROW.BELT, x, belt, zb);
       const gspan = Math.max(e - belt, 1e-4), zg = t => lerp(zb, ze, t);
       const gl = Math.min(belt + .017, e), gh = Math.max(belt, e - .022), el = Math.max(belt, e - .007);
-      const lo = Math.min(gl, gh), hi = Math.max(gl, gh);
-      put(si, ROW.GL, x, lo, zg((lo - belt) / gspan));
+      // Cuando ya no hay altura para una ventana (capó o baúl), ninguna fila puede volver por debajo de la anterior.
+      const lo = Math.min(gl, gh), hi = Math.min(el, Math.max(gl, gh));
+      const pillarX = y => lerp(x, roofX, (y - belt) / gspan);
+      put(si, ROW.GL, pillarX(lo), lo, zg((lo - belt) / gspan));
       // El vidrio es plano en la sección: GM coincide con GL.
-      put(si, ROW.GM, x, lo, zg((lo - belt) / gspan));
-      put(si, ROW.GH, x, hi, zg((hi - belt) / gspan));
-      put(si, ROW.EL, x, el, ze + (e - belt > .03 ? .002 : 0));
-      put(si, ROW.E, x, e, ze);
-      for (let k = 0; k < TOP_F.length; k++) {
-        const f = TOP_F[k], xr = x + bow * (1 - f * f), tr = Math.max(this.top(xr), e);
-        put(si, ROW.E2 + k, xr, tr - (tr - e) * Math.pow(f, p), ze * f);
+      put(si, ROW.GM, pillarX(lo), lo, zg((lo - belt) / gspan));
+      put(si, ROW.GH, pillarX(hi), hi, zg((hi - belt) / gspan));
+      put(si, ROW.EL, pillarX(el), el, ze + (e - belt > .03 ? .002 : 0));
+      put(si, ROW.E, roofX, e, ze);
+      const press = hoodSection(spec, x);
+      const topRows = press ? [1, .91, press.ridge + .068, press.ridge, press.ridge - .065, 0] : TOP_F;
+      for (let k = 0; k < topRows.length; k++) {
+        const f = topRows[k], xr = roofX + bow * (1 - f * f), tr = Math.max(this.top(xr), e);
+        put(si, ROW.E2 + k, xr, tr - (tr - e) * Math.pow(f, p) + hoodOffset(press, f), ze * f);
       }
     }
     this._rake();
@@ -345,8 +370,21 @@ export class CarBody {
     const X = this.X;
     let a = 0, b = X.length - 1;
     while (b - a > 1) { const m = (a + b) >> 1; if (X[m] > x) b = m; else a = m; }
-    const t = clamp01((x - X[a]) / Math.max(X[b] - X[a], 1e-5)), p = {}, q = {};
-    const hasA = this._sectionAt(a, y, p), hasB = this._sectionAt(b, y, q);
+    const p = {}, q = {};
+    let hasA = this._sectionAt(a, y, p), hasB = this._sectionAt(b, y, q);
+    // Por encima de la cintura los parales inclinados ya no pasan por la X de su pie.
+    if (this.pillarSweep?.(x) && y > this.belt(x)) {
+      while (hasA && p.x > x && a > 0) {
+        b = a; hasB = true; Object.assign(q, p);
+        hasA = this._sectionAt(--a, y, p);
+      }
+      while (hasB && q.x < x && b < X.length - 1) {
+        a = b; hasA = true; Object.assign(p, q);
+        hasB = this._sectionAt(++b, y, q);
+      }
+      if (hasA && hasB) return lerp(p.z, q.z, clamp01((x - p.x) / Math.max(q.x - p.x, 1e-5)));
+    }
+    const t = clamp01((x - X[a]) / Math.max(X[b] - X[a], 1e-5));
     if (hasA && hasB) return lerp(p.z, q.z, t);
     if (hasA) return p.z;
     if (hasB) return q.z;
@@ -401,13 +439,14 @@ export class CarBody {
     // La normal sale del tramo real: junto al eje, `a` puede medir más que la distancia entre sus puntos.
     const chord = Math.max(Math.hypot(q.x - p.x, q.z - p.z), 1e-5), tx = (q.x - p.x) / chord, tz = (q.z - p.z) / chord;
     const nx = end === 'nose' ? tz : -tz, nz = end === 'nose' ? -tx : tx;
-    return [p.x + (q.x - p.x) * t + nx * off, y, Math.max(0, p.z + (q.z - p.z) * t) + nz * off];
+    const z = a === 0 ? 0 : Math.max(0, p.z + (q.z - p.z) * t) + nz * off;
+    return [p.x + (q.x - p.x) * t + nx * off, y, z];
   }
 
   /** Superficie superior analítica: techo, capó y baúl para piezas proyectadas desde arriba. */
   topY(x, z) {
     const f = clamp01(Math.abs(z) / Math.max(this.edgeZ(x), 1e-3)), t = this.top(x + this.bow(x) * (1 - f * f)), e = Math.min(this.edge(x), t);
-    return t - (t - e) * Math.pow(f, this.spec.crown ?? 2.4);
+    return t - (t - e) * Math.pow(f, this.spec.crown ?? 2.4) + hoodOffset(hoodSection(this.spec, x), f);
   }
 
   /** Clasificación de cada celda de la media rejilla en esmalte, vidrio o moldura. */

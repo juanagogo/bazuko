@@ -19,7 +19,7 @@ export function seededRandom(randomSeed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const seed = () => { state = Math.imul(randomSeed + 1, 2654435761) >>> 0; };
-  return { next, seed };
+  return { next, seed, get state() { return state; } };
 }
 
 /** Carga los módulos reales de `root` con las sustituciones de las pruebas. */
@@ -28,7 +28,7 @@ export async function loadTree(root) {
   // El mismo THREE que importan los módulos del árbol (la entrada `import` del paquete).
   const THREE = await import(url('node_modules/three/build/three.module.js'));
   const textures = await import(url('src/world/bogota/textures.js'));
-  const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
+  const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), roughnessMap: null, emissiveMap: new THREE.Texture() });
   const replacements = { ...textures };
   for (const name of ['asphalt', 'sidewalk', 'brick', 'facade', 'roofTiles', 'slab', 'cardboard', 'trashBag', 'dirt', 'concrete']) replacements[name] = textureSet;
   for (const name of ['radialSprite', 'lightbox', 'neon']) replacements[name] = () => new THREE.Texture();

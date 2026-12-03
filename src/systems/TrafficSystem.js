@@ -11,6 +11,7 @@ import {
   POLICE_CHASE_TIMEOUT,
 } from '../utils/constants.js';
 import { SpatialGrid } from '../core/SpatialGrid.js';
+import { pedestrianHeight, STANDING_HEIGHT } from '../entities/npc/bodyContact.js';
 import { canReachCombatTarget, hasClearCombatLine } from './CombatGeometry.js';
 import { trafficTargetVehicles } from './trafficDensity.js';
 
@@ -18,8 +19,11 @@ import { trafficTargetVehicles } from './trafficDensity.js';
 export const POLICE_SIGHT_PER_WANTED = .25;
 
 const GAP = 1.8;
+const VERTICAL_MARGIN = .2; // tolerancia de la suspensión y del sardinel
+const VEHICLE_LEVEL_GAP = 3; // gálibo conservador que ya usa el tráfico entre carros y buses
 const ACCELERATION = 1.8;
 const BRAKING = 2;
+const MAX_JERK = 3; // m/s³: variación máxima de la aceleración del conductor
 const CHASE_ACCELERATION = 3.2;
 const PROBE_STEP = 0.5;
 const ROUTE_SAMPLE_STEP = 2;
@@ -33,6 +37,14 @@ const REJOIN_PERSON_RADIUS = 4;
 // A la vista del jugador el salto se nota: aguanta más, sin quedarse trancando la vía para siempre.
 const REJOIN_SEEN_RADIUS = 40;
 const REJOIN_SEEN_TIMEOUT = 30;
+const REJOIN_TAKEN_TIME = 1.5; // s sin avanzar para mirar si otro carro le tapa el punto de su carril al que vuelve
+const REJOIN_ADVANCE = 30; // m de carril, adelante, en los que busca otro punto libre
+const REJOIN_BEHIND = 25; // m que se le suman a un punto de carril que le queda detrás o en sentido contrario
+const REJOIN_STILL = .5; // m: menos que esto desde donde se trabó es seguir trabada
+const AID_ROUTE_RANGE = 96; // metros de su circuito que puede recorrer para atender una llamada
+const AID_SIGHT_RANGE = 10; // desde la parada tiene que verse el lugar a pie de calle
+const AID_TIMEOUT = 40;
+const AID_WAIT = 6;
 // Más acá del alcance de la niebla nadie ve un carro: se apaga entero y solo avanza por su ruta.
 const HIDE_MIN_DISTANCE = 70, HIDE_FOG_MARGIN = 12;
 // A qué distancia de la vista aparece y desaparece un carro del montaje diario.
@@ -55,10 +67,33 @@ function emit(type, detail) {
 
 function emitHonk(x, z) { emit('car-honk', { x, z }); }
 
+function personAtCarHeight(position, roadY, car, pedestrian) {
+  // Las consultas en planta (x,z) no indican piso. Conservan la detección horizontal.
+  if (position.y == null || roadY == null) return true;
+  const dy = position.y - roadY;
+  return dy >= 0 ? dy <= (car?.vehicle?.height ?? STANDING_HEIGHT) + VERTICAL_MARGIN
+    : -dy <= pedestrianHeight(pedestrian) + VERTICAL_MARGIN;
+}
+
+function differentVehicleLevels(a, b) {
+  return a.y != null && b.y != null && Math.abs(a.y - b.y) > VEHICLE_LEVEL_GAP;
+}
+
+function playerBrakingMargin(vehicle) {
+  // Al soltar el acelerador todavía gana velocidad hasta que la aceleración llega a cero.
+  const acceleration = Math.max(0, vehicle.acceleration ?? 0);
+  const releaseTime = acceleration / MAX_JERK;
+  const coastingSpeed = vehicle.speed + acceleration * releaseTime / 2;
+  return coastingSpeed * (releaseTime + 1); // incluye el segundo de respuesta al frenar
+}
+
 // Los stops acompañan la desaceleración real o la espera; acelerar despacio no es frenar.
 function brakeEngaged(before, after, dt) {
   return after < before - .08 * dt || (after <= .05 && after <= before + 1e-8);
 }
+
+// Una patrulla sin conductor permanece en su posición real, que puede estar fuera del carril.
+const offRoute = vehicle => vehicle.state === 'chase' || vehicle.state === 'uncrewed' || !!vehicle.rejoinTarget;
 
 export class TrafficSystem {
   constructor(scene, routes, { carsPerRoute = 4, policeCount = 0, random = Math.random } = {}) {
@@ -73,12 +108,13 @@ export class TrafficSystem {
     this._viewPosition = new THREE.Vector3();
     this._routeLength = null;
     this._byRoom = (a, b) => b.room - a.room;
-    this._pursuitInfo = { distance: 0, dx: 0, dz: 0, closeness: 0, x: 0, z: 0 };
+    this._pursuitInfo = { distance: 0, dx: 0, dz: 0, closeness: 0, x: 0, z: 0, onFoot: false };
     this.random = random;
     // Los circuitos de partida: sobre ellos se reparte la flota diaria; las alternativas solo reciben a quien cambia de ruta.
     this.startRoutes = routes;
     this.routes = routes.alternatives ?? routes;
     this._arrestDispatched = false;
+    this.emergencyResponse = null;
     this._position = new THREE.Vector3();
     this._direction = new THREE.Vector3();
     this._probePosition = new THREE.Vector3();
@@ -96,6 +132,7 @@ export class TrafficSystem {
     this._routeVehicles = new Map();
     this._chaseColliders = [];
     this._chaseBox = new THREE.Box3();
+    this._hereBox = new THREE.Box3();
     for (const route of routes) {
       // Evita una población inicial mayor que el espacio disponible en el circuito.
       const count = Math.min(carsPerRoute, Math.floor(route.length / 12));
@@ -122,8 +159,9 @@ export class TrafficSystem {
     const kind = police ? 'police' : buseta ? 'buseta' : count * 7 % 10 < 3 ? 'taxi' : 'carro';
     const car = new Car(scene, this._position, Math.atan2(-this._direction.z, this._direction.x),
       { traffic: true, kind, variant: count * 37 });
+    car.driverId = `conductor:${count}`;
     const cruiseSpeed = (10 + random() * 4) * (buseta ? .8 : 1);
-    const vehicle = { car, route, distance, speed: 0, cruiseSpeed, patrolSpeed: cruiseSpeed, nextDistance: distance, nextSpeed: 0,
+    const vehicle = { car, route, spawnOrdinal: count, distance, speed: 0, cruiseSpeed, patrolSpeed: cruiseSpeed, nextDistance: distance, nextSpeed: 0,
       acceleration: 0, accelerationLimit: 1.8 + random() * .7, braking: 2.2 + random() * .6,
       reactionTime: .18 + random() * .35, resumeDelay: 0, stopped: false,
       routeTimer: 3 + random() * 5, recentRoutes: [route.key], routeChanges: 0,
@@ -233,8 +271,8 @@ export class TrafficSystem {
       // Nacer dentro de un cruce es pedir la reserva a la fuerza; fuera de él entra como cualquier otro.
       if (this._nearNode(this._position)) continue;
       // Un carro puede compartir el carril con otro de una ruta distinta: se mira el mundo, no la distancia en la ruta.
-      const crowded = this.vehicles.some(other => Math.hypot(other.car.position.x - this._position.x,
-        other.car.position.z - this._position.z) < other.car.length / 2 + RESIZE_GAP);
+      const crowded = this.vehicles.some(({ car }) => !differentVehicleLevels(car.position, this._position)
+        && Math.hypot(car.position.x - this._position.x, car.position.z - this._position.z) < car.length / 2 + RESIZE_GAP);
       if (crowded) continue;
       return distance;
     }
@@ -279,6 +317,7 @@ export class TrafficSystem {
   _clearStuck(dt) {
     const view = this._viewPosition, safeSq = this._resizeDistance() ** 2;
     for (const vehicle of this.vehicles) {
+      if (this.emergencyResponse?.vehicle === vehicle) { vehicle.stoppedFor = 0; continue; }
       vehicle.stoppedFor = vehicle.speed < .05 ? (vehicle.stoppedFor ?? 0) + dt : 0;
       if (vehicle.stoppedFor < STUCK_LIMIT) continue;
       const patrol = vehicle.police && vehicle.state === 'patrol' && !vehicle.rejoinTarget && !vehicle.hold;
@@ -345,7 +384,8 @@ export class TrafficSystem {
   /** ¿Alguna patrulla tiene al jugador a la vista (cerca o de frente)? */
   witnessesTheft(playerPosition) {
     if (!playerPosition) return false;
-    return this.vehicles.some(vehicle => vehicle.police && vehicle.state === 'patrol' && this._canWitness(vehicle, playerPosition));
+    return this.vehicles.some(vehicle => vehicle.police && ((vehicle.state === 'patrol' && this._canWitness(vehicle, playerPosition))
+      || !!vehicle.crew?.witnesses?.(playerPosition)));
   }
 
   /** Pasa a persecución a las patrullas que ven el robo. */
@@ -353,7 +393,10 @@ export class TrafficSystem {
     if (!playerPosition) return false;
     let alerted = false;
     for (const vehicle of this.vehicles) {
-      if (!vehicle.police || vehicle.state !== 'patrol' || !this._canWitness(vehicle, playerPosition)) continue;
+      if (!vehicle.police) continue;
+      // Los agentes que volvían al carro y lo ven robar retoman la persecución desde donde están (ver PoliceFootSystem).
+      if (vehicle.crew?.witnesses?.(playerPosition)) { vehicle.crew.resume(playerPosition); alerted = true; continue; }
+      if (vehicle.state !== 'patrol' || !this._canWitness(vehicle, playerPosition)) continue;
       this._startChase(vehicle);
       alerted = true;
     }
@@ -366,7 +409,7 @@ export class TrafficSystem {
    * ahora): si no, desistiría al cuadro siguiente por una persecución que nunca empezó. Con una persecución en curso
    * no cambia nada: ya lo están buscando.
    */
-  dispatchTo(position, player = position) {
+  dispatchTo(position, player = position, motivo = null) {
     if (!position || this.inPursuit) return false;
     const rangeSq = POLICE_GIVE_UP_RANGE * POLICE_GIVE_UP_RANGE;
     const sq = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
@@ -378,10 +421,66 @@ export class TrafficSystem {
     }
     if (!best) return false;
     this._startChase(best);
+    // Solo para que se oiga la radio de esa patrulla (voces/VocesDelMundo.js): no cambia nada de la persecución.
+    // `motivo` es por qué llamaron ('robo', 'pelea'), para que la operadora no anuncie un robo que no hubo.
+    emit('police-radio', { x: best.car.position.x, z: best.car.position.z, reason: 'llamada', motivo });
     return true;
   }
 
+  _availableForAid(vehicle) {
+    return vehicle.police && vehicle.state === 'patrol' && !vehicle.rejoinTarget && !vehicle.hold
+      && !vehicle.crew?.anyoneOut && !vehicle.crew?.awaitingDriver && !vehicle.crew?.dead;
+  }
+
+  _canSeeEmergency(vehicle, from, position) {
+    return canReachCombatTarget({ from, to: position, maxDistance: AID_SIGHT_RANGE,
+      maxHeightDifference: CHASE_HEIGHT_TOLERANCE, collisions: this.environment?.collisions,
+      getWaterInfo: this.environment?.getWaterInfo, ignoreVehicle: vehicle.car });
+  }
+
+  /** Una llamada sin acusación puede detener una patrulla en su propio carril, cerca y a la vista del incidente. */
+  respondToEmergency(report) {
+    if (report?.accusedPlayer !== false || this.emergencyResponse || this.inPursuit) return false;
+    const { position, victim } = report;
+    if (!position || ![position.x, position.y, position.z].every(Number.isFinite) || victim?._disposed || victim?.bodyReleased) return false;
+    const point = this._probePosition, direction = this._probeDirection;
+    let best = null, bestScore = Infinity, bestAhead = 0;
+    for (const vehicle of this.vehicles) {
+      if (!this._availableForAid(vehicle) || vehicle.car.position.distanceTo(position) > AID_ROUTE_RANGE + AID_SIGHT_RANGE) continue;
+      const { route, car, speed } = vehicle;
+      route.sample(vehicle.distance, point, direction);
+      if (car.position.distanceToSquared(point) > .25) continue;
+      const stoppingDistance = speed * speed / (2 * (vehicle.braking ?? BRAKING)) + speed;
+      for (let ahead = 0; ahead <= AID_ROUTE_RANGE && ahead < route.length; ahead += ROUTE_SAMPLE_STEP) {
+        route.sample(vehicle.distance + ahead, point, direction);
+        // Los sólidos y el suelo deben permitir el trayecto completo. Los vehículos móviles los resuelve el tráfico.
+        if (this.environment && this._chaseFootprint(vehicle, point.x, point.z, point.y, direction.x, direction.z, false) === null) break;
+        const dx = position.x - point.x, dz = position.z - point.z;
+        const along = dx * direction.x + dz * direction.z, across = -dx * direction.z + dz * direction.x;
+        if (Math.abs(along) < car.length / 2 + 1.5 && Math.abs(across) < car.width / 2 + 1
+          && personAtCarHeight(position, point.y, car, victim)) break;
+        const separation = Math.hypot(dx, dz);
+        const score = ahead + 3 * separation;
+        if (separation > AID_SIGHT_RANGE || score >= bestScore || ahead < stoppingDistance || this._nearNode(point)
+          || !this._canSeeEmergency(vehicle, point, position)) continue;
+        best = vehicle; bestAhead = ahead; bestScore = score;
+      }
+    }
+    if (!best) return false;
+    this.emergencyResponse = { vehicle: best, position: new THREE.Vector3().copy(position), victim,
+      remaining: bestAhead, onScene: false, until: this._time + AID_TIMEOUT };
+    return true;
+  }
+
+  _endEmergency() {
+    const response = this.emergencyResponse;
+    this.emergencyResponse = null;
+    // Al pasar a persecución o quedar sin conductor ya no avanzará por la rutina que anima las direccionales del carril.
+    if (response?.onScene) response.vehicle.car.animateDrive(0, true, { dt: .001, speed: 0 });
+  }
+
   _startChase(vehicle) {
+    this._endEmergency();
     vehicle.state = 'chase';
     vehicle.chaseTime = 0;
     vehicle.cruiseSpeed = POLICE_CHASE_SPEED;
@@ -399,13 +498,21 @@ export class TrafficSystem {
   /** Tras una captura o al escapar, todas las patrullas vuelven a rondar. */
   endPursuit() {
     this._arrestDispatched = false;
+    this._endEmergency();
     for (const vehicle of this.vehicles) {
+      // Los agentes que anden a pie se suben antes de que la patrulla arranque (ver PoliceFootSystem).
+      vehicle.crew?.recall();
       if (vehicle.police && vehicle.state !== 'patrol') this._returnToPatrol(vehicle);
     }
   }
 
+  /** ¿Sigue persiguiendo? Una patrulla cuyos agentes ya desistieron y vuelven al carro no cuenta. */
+  _pursuing(vehicle) {
+    return vehicle.police && vehicle.state === 'chase' && vehicle.crew?.pursuing !== false;
+  }
+
   get inPursuit() {
-    return this.vehicles.some(vehicle => vehicle.police && vehicle.state === 'chase');
+    return this.vehicles.some(vehicle => this._pursuing(vehicle));
   }
 
   /**
@@ -416,8 +523,9 @@ export class TrafficSystem {
   get pursuitInfo() {
     let nearest = null, distance = Infinity;
     for (const vehicle of this.vehicles) {
-      if (!vehicle.police || vehicle.state !== 'chase') continue;
-      const d = vehicle._chaseDist ?? POLICE_GIVE_UP_RANGE;
+      if (!this._pursuing(vehicle)) continue;
+      // A pie cuenta el agente más cercano, no el carro parqueado.
+      const d = vehicle.crew?.pursuitDistance ?? vehicle._chaseDist ?? POLICE_GIVE_UP_RANGE;
       if (d < distance) { distance = d; nearest = vehicle; }
     }
     if (!nearest) return null;
@@ -428,11 +536,13 @@ export class TrafficSystem {
     info.closeness = Math.max(0, Math.min(1, (POLICE_GIVE_UP_RANGE - distance) / (POLICE_GIVE_UP_RANGE - POLICE_CATCH_RANGE)));
     info.x = nearest.car.position.x;
     info.z = nearest.car.position.z;
+    info.onFoot = !!nearest.crew?.pursuitOnFoot;
     return info;
   }
 
   _returnToPatrol(vehicle) {
-    vehicle.state = 'patrol';
+    const awaitingDriver = vehicle.crew?.awaitingDriver ?? (vehicle.state === 'uncrewed');
+    vehicle.state = awaitingDriver ? 'uncrewed' : 'patrol';
     vehicle.chaseTime = 0;
     vehicle.speed = vehicle.nextSpeed = vehicle.acceleration = 0;
     vehicle.cruiseSpeed = vehicle.patrolSpeed;
@@ -440,11 +550,18 @@ export class TrafficSystem {
     vehicle.resumeDelay = vehicle.reactionTime;
     vehicle.car.pursuit = false;
     vehicle._chaseSteerTime = 0;
-    this._snapToNearestRoute(vehicle);
+    if (vehicle.state === 'uncrewed') vehicle.rejoinTarget = null;
+    else this._snapToNearestRoute(vehicle);
   }
 
-  _snapToNearestRoute(vehicle) {
+  /**
+   * El punto de carril más cercano, fuera de los cruces. Con `ahead`, el que le queda adelante y en su mismo sentido: uno
+   * detrás de ella o de la calzada contraria vale como si estuviera `REJOIN_BEHIND` m más lejos, porque para llegar tendría
+   * que dar la vuelta en el sitio.
+   */
+  _snapToNearestRoute(vehicle, ahead = false) {
     if (!this.routes.length) return;
+    const yaw = vehicle.car.group.rotation.y, fx = Math.cos(yaw), fz = -Math.sin(yaw);
     let bestRoute = this.routes[0], bestDistance = 0, bestScore = Infinity;
     for (const route of this.routes) {
       for (let d = 0; d < route.length; d += ROUTE_SAMPLE_STEP) {
@@ -452,7 +569,10 @@ export class TrafficSystem {
         const dx = this._probePosition.x - vehicle.car.position.x;
         const dz = this._probePosition.z - vehicle.car.position.z;
         const dy = this._probePosition.y - vehicle.car.position.y;
-        const score = dx * dx + dz * dz + dy * dy * 25;
+        let score = dx * dx + dz * dz + dy * dy * 25;
+        if (ahead && (dx * fx + dz * fz < 0 || this._probeDirection.x * fx + this._probeDirection.z * fz < .3)) {
+          score = (Math.sqrt(score) + REJOIN_BEHIND) ** 2;
+        }
         if (score < bestScore) { bestScore = score; bestRoute = route; bestDistance = d; }
       }
     }
@@ -469,7 +589,9 @@ export class TrafficSystem {
     if (this.environment && vehicle.car.position.distanceTo(this._position) > .2) {
       // Regresar al carril también es movimiento físico; no saltar una manzana ni cambiar de planta.
       vehicle.rejoinTarget = this._position.clone();
-      vehicle._rejoinStuck = 0;
+      // Si sigue donde se había trabado (una persecución corta que no la movió), el tope de `_forceRejoin` sigue contando.
+      const stuck = vehicle._rejoinStuckAt;
+      if (!(vehicle._rejoinStuck > 0 && stuck && vehicle.car.position.distanceTo(stuck) < REJOIN_STILL)) vehicle._rejoinStuck = 0;
       return;
     }
     vehicle.rejoinTarget = null;
@@ -490,7 +612,8 @@ export class TrafficSystem {
   _vehicleNear(point, vehicle, list) {
     if (!list) return false;
     for (const other of list) {
-      if (other !== vehicle && other.car.position.distanceToSquared(point) < REJOIN_CLEAR_RADIUS ** 2) return true;
+      if (other !== vehicle && !differentVehicleLevels(other.car.position, point)
+        && other.car.position.distanceToSquared(point) < REJOIN_CLEAR_RADIUS ** 2) return true;
     }
     return false;
   }
@@ -501,19 +624,41 @@ export class TrafficSystem {
     return (player.x - point.x) ** 2 + (player.z - point.z) ** 2 < radius ** 2;
   }
 
-  _personNear(point) {
-    if (this._playerWithin(point, REJOIN_PERSON_RADIUS)) return true;
+  _personNear(point, car) {
+    if (this._playerWithin(point, REJOIN_PERSON_RADIUS) && personAtCarHeight(this._playerPosition, point.y, car)) return true;
     if (!this._personGrid) return false;
     const r = REJOIN_PERSON_RADIUS;
     this._personGrid.query(point.x - r, point.z - r, point.x + r, point.z + r, this._personCandidates);
-    return this._personCandidates.some(({ position }) => (position.x - point.x) ** 2 + (position.z - point.z) ** 2 < r * r);
+    return this._personCandidates.some(person => (person.position.x - point.x) ** 2 + (person.position.z - point.z) ** 2 < r * r
+      && personAtCarHeight(person.position, point.y, car, person));
   }
 
   /** Con un bus parado al lado no aguanta los 30 s: el bus no sale de ahí mientras la patrulla siga contra su costado. */
   _blocksBus(vehicle) {
     const { position } = vehicle.car;
-    return (this.busVehicles ?? []).some(({ car }) => car.speed < .1 && Math.abs(car.position.y - position.y) < 3 &&
+    return (this.busVehicles ?? []).some(({ car }) => car.speed < .1 && Math.abs(car.position.y - position.y) < VEHICLE_LEVEL_GAP &&
       Math.hypot(car.position.x - position.x, car.position.z - position.z) < car.length / 2 + 6);
+  }
+
+  /**
+   * El punto de su carril al que vuelve lo tapa otro carro, el que espera a que ella se quite de adelante: ninguno de los
+   * dos se movería. Toma el siguiente punto del carril en el que quepa, fuera de los cruces: entra adelante de él.
+   */
+  _advanceRejoin(vehicle) {
+    if (!this.environment) return false;
+    const { route, car } = vehicle, point = this._probePosition, direction = this._probeDirection;
+    const fits = () => this._chaseFootprint(vehicle, point.x, point.z, point.y, direction.x, direction.z) !== null;
+    route.sample(vehicle.distance, point, direction);
+    if (fits()) return false;
+    for (let walked = 3; walked <= REJOIN_ADVANCE; walked += 3) {
+      const distance = (vehicle.distance + walked) % route.length;
+      route.sample(distance, point, direction);
+      if (this._nearNode(point) || Math.abs(point.y - car.position.y) > CHASE_HEIGHT_TOLERANCE || !fits()) continue;
+      vehicle.distance = vehicle.nextDistance = distance;
+      vehicle.rejoinTarget.copy(point);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -528,7 +673,7 @@ export class TrafficSystem {
     let distance = vehicle.distance;
     for (let walked = 0; walked < route.length; walked += 3, distance = (distance + 3) % route.length) {
       route.sample(distance, point, this._direction);
-      if ((!overdue && this._playerWithin(point, REJOIN_SEEN_RADIUS)) || this._nearNode(point) || this._personNear(point) ||
+      if ((!overdue && this._playerWithin(point, REJOIN_SEEN_RADIUS)) || this._nearNode(point) || this._personNear(point, vehicle.car) ||
         this._vehicleNear(point, vehicle, this.vehicles) || this._vehicleNear(point, vehicle, this.parkedCars) ||
         this._vehicleNear(point, vehicle, this.busVehicles)) continue;
       vehicle.distance = vehicle.nextDistance = distance;
@@ -556,26 +701,28 @@ export class TrafficSystem {
     const turn = Math.atan2(Math.sin(ahead - yaw), Math.cos(ahead - yaw));
     context.turnSignal = Math.abs(turn) > .12 ? (turn > 0 ? 'left' : 'right')
       : Math.abs(context.steering) > .08 ? (context.steering > 0 ? 'left' : 'right') : null;
+    if (this.emergencyResponse?.onScene && this.emergencyResponse.vehicle === vehicle) context.turnSignal = 'hazard';
     context.dt = dt;
     context.speed = speed;
     context.acceleration = (speed - previousSpeed) / dt;
     car.animateDrive(distance, brakeEngaged(previousSpeed, speed, dt), context);
   }
 
-  _personInCar(position, car) {
+  _personInCar(position, car, pedestrian) {
     const dx = position.x - this._probePosition.x, dz = position.z - this._probePosition.z;
     const forward = dx * this._probeDirection.x + dz * this._probeDirection.z;
     const sideways = dx * -this._probeDirection.z + dz * this._probeDirection.x;
     // Incluye el radio del peatón y un margen de frenado alrededor de la carrocería.
-    return Math.abs(forward) < car.length / 2 + 0.8 && Math.abs(sideways) < car.width / 2 + 0.55;
+    return Math.abs(forward) < car.length / 2 + 0.8 && Math.abs(sideways) < car.width / 2 + 0.55
+      && personAtCarHeight(position, this._probePosition.y, car, pedestrian);
   }
 
-  _personAtNose(position, car) {
+  _personAtNose(position, car, pedestrian) {
     const dx = position.x - car.position.x, dz = position.z - car.position.z;
     const hx = Math.cos(car.group.rotation.y), hz = -Math.sin(car.group.rotation.y);
     const forward = dx * hx + dz * hz, sideways = -dx * hz + dz * hx;
     return forward > car.length / 2 - .75 && forward < car.length / 2 + 2.5 &&
-      Math.abs(sideways) < car.width / 2 + .55;
+      Math.abs(sideways) < car.width / 2 + .55 && personAtCarHeight(position, car.position.y, car, pedestrian);
   }
 
   setBus(bus) {
@@ -649,7 +796,7 @@ export class TrafficSystem {
   }
 
   _carInPath(other, car) {
-    if (Math.abs(other.car.position.y - car.position.y) > 3) return false;
+    if (differentVehicleLevels(other.car.position, this._probePosition)) return false;
     // Quien viene detrás no estorba, tampoco en una curva, donde ya no van paralelos: avanzar solo aleja de él.
     // Sin esto, el que dobla y el que lo sigue se esperan mutuamente sin límite.
     const yaw = car.group.rotation.y;
@@ -693,7 +840,7 @@ export class TrafficSystem {
       }
       const candidates = [];
       for (const vehicle of this.vehicles) {
-        if (vehicle.state === 'chase' || vehicle.rejoinTarget) continue;
+        if (offRoute(vehicle)) continue;
         if (this._overlapsNode(vehicle.car, node)) { candidates.push(vehicle); continue; }
         // Fuera de este radio no puede solicitar el cruce en los próximos metros.
         const dx = Math.max(node.x0 - vehicle.car.position.x, 0, vehicle.car.position.x - node.x1);
@@ -850,10 +997,12 @@ export class TrafficSystem {
       clearance = Math.min(clearance, Math.max(0, gap - (car.length + other.car.length) / 2 - GAP));
     }
     // Mira también alrededor de los giros; no solo en línea recta frente al carro.
-    const lookAhead = Math.max(7, speed * speed / (2 * (vehicle.braking ?? BRAKING)) + speed * .8 + 2);
+    const brakingDistance = speed * speed / (2 * (vehicle.braking ?? BRAKING));
+    const lookAhead = Math.max(7, brakingDistance + speed * .8 + 2);
     // Descarte amplio y conservador una vez por carro, no por cada muestra de su ruta.
     // Incluye toda la diagonal de la carrocería y el trayecto hasta el punto de frenado.
-    const radius = lookAhead + Math.hypot(car.length / 2 + 0.8, car.width / 2 + 0.55);
+    const bodyRadius = Math.hypot(car.length / 2 + 0.8, car.width / 2 + 0.55);
+    const radius = lookAhead + bodyRadius;
     const nearby = this._nearbyPedestrians;
     const nearbyCars = this._nearbyCars ??= [];
     nearby.length = 0;
@@ -862,7 +1011,7 @@ export class TrafficSystem {
     const minZ = car.position.z - radius, maxZ = car.position.z + radius;
     this._carGrid.query(minX, minZ, maxX, maxZ, this._carCandidates);
     for (const other of this._carCandidates) {
-      if (other === vehicle || (other.route === route && other.state !== 'chase' && !other.rejoinTarget)) continue;
+      if (other === vehicle || (other.route === route && !offRoute(other))) continue;
       if (other.car.position.distanceToSquared(car.position) <= (radius + other.car.length) ** 2) nearbyCars.push(other);
     }
     this._personGrid.query(minX, minZ, maxX, maxZ, this._personCandidates);
@@ -873,20 +1022,25 @@ export class TrafficSystem {
     // Estar junto al frente también obstruye a un conductor detenido por rojo
     // o por otro carro: no depender del primer motivo de frenado encontrado.
     vehicle.personBlocked = (!!player && this._personAtNose(player, car)) ||
-      nearby.some(pedestrian => this._personAtNose(pedestrian.position, car));
+      nearby.some(pedestrian => this._personAtNose(pedestrian.position, car, pedestrian));
     // La señal corresponde al acceso actual, no al rumbo futuro tras doblar.
     const signalDirection = this._signalDirection ??= new THREE.Vector3();
     if (this.signals) route.sample(distance, this._probePosition, signalDirection);
-    for (let ahead = 0; ahead <= Math.min(lookAhead, clearance); ahead += PROBE_STEP) {
+    // El jugador puede irrumpir y recibir un impacto físico. Para quien ya se ve hace falta anticipar también la suelta del acelerador.
+    const playerLookAhead = player ? Math.max(lookAhead, brakingDistance + playerBrakingMargin(vehicle) + 2) : 0;
+    const nearPlayer = player && (player.x - car.position.x) ** 2 + (player.z - car.position.z) ** 2 <= (playerLookAhead + bodyRadius) ** 2;
+    const probeLimit = Math.min(nearPlayer ? playerLookAhead : lookAhead, clearance);
+    for (let ahead = 0; ahead <= probeLimit; ahead += PROBE_STEP) {
       route.sample(distance + ahead, this._probePosition, this._probeDirection);
-      if (this.signals?.blocks(this._probePosition, signalDirection, car.position, car.length, vehicle)) return finish(Math.max(0, ahead - PROBE_STEP));
-      if (player && vehicle.playerClearance === Infinity && this._personInCar(player, car)) {
+      if (ahead <= lookAhead && this.signals?.blocks(this._probePosition, signalDirection, car.position, car.length, vehicle)) return finish(Math.max(0, ahead - PROBE_STEP));
+      if (nearPlayer && vehicle.playerClearance === Infinity && this._personInCar(player, car)) {
         vehicle.personBlocked ||= ahead <= 10;
         vehicle.playerClearance = Math.max(0, ahead - PROBE_STEP);
       }
+      if (ahead > lookAhead) continue;
       for (const other of nearbyCars) if (this._carInPath(other, car)) return finish(Math.max(0, ahead - PROBE_STEP));
       for (const pedestrian of nearby) {
-        if (this._personInCar(pedestrian.position, car)) {
+        if (this._personInCar(pedestrian.position, car, pedestrian)) {
           vehicle.personBlocked ||= ahead <= 10;
           return finish(Math.max(0, ahead - PROBE_STEP));
         }
@@ -906,7 +1060,7 @@ export class TrafficSystem {
     };
     for (const vehicle of this.vehicles) {
       insert(vehicle);
-      if (vehicle.state === 'chase' || vehicle.rejoinTarget) continue;
+      if (offRoute(vehicle)) continue;
       let list = this._routeVehicles.get(vehicle.route);
       if (!list) this._routeVehicles.set(vehicle.route, list = []);
       list.push(vehicle);
@@ -923,7 +1077,7 @@ export class TrafficSystem {
       const samples = Math.max(1, Math.ceil(travel / .2));
       for (let index = 0; index <= samples; index++) {
         vehicle.route.sample(startDistance + travel * index / samples, this._probePosition, this._probeDirection);
-        if (Math.abs(player.y - this._probePosition.y) > 1.8) continue;
+        if (!personAtCarHeight(player, this._probePosition.y, vehicle.car)) continue;
         const dx = player.x - this._probePosition.x, dz = player.z - this._probePosition.z;
         const front = dx * this._probeDirection.x + dz * this._probeDirection.z;
         const side = -dx * this._probeDirection.z + dz * this._probeDirection.x;
@@ -943,7 +1097,7 @@ export class TrafficSystem {
 
   _planChase(vehicle, stepTime, player, returning = false) {
     vehicle._chaseCaught = vehicle._chaseGiveUp = false;
-    if (!player) {
+    if (!player || vehicle.state === 'uncrewed') {
       vehicle.nextSpeed = Math.max(0, vehicle.speed - BRAKING * stepTime);
       vehicle._chaseDist = 0;
       return;
@@ -981,7 +1135,7 @@ export class TrafficSystem {
     vehicle._chaseSteerTime = Math.max(0, (vehicle._chaseSteerTime ?? 0) - stepTime);
   }
 
-  _chaseFootprint(vehicle, x, z, y, nx, nz) {
+  _chaseFootprint(vehicle, x, z, y, nx, nz, checkTraffic = true) {
     const { getGroundHeight, getWaterInfo, collisions } = this.environment;
     const ground = getGroundHeight?.(x, z, y) ?? y;
     if (!Number.isFinite(ground) || Math.abs(ground - y) > .3) return null;
@@ -999,11 +1153,27 @@ export class TrafficSystem {
     const box = this._chaseBox;
     box.min.set(x - halfX, ground + .25, z - halfZ);
     box.max.set(x + halfX, ground + 1.65, z + halfZ);
-    const blocked = entry => entry?.box && entry.vehicle !== vehicle.car && box.intersectsBox(entry.box);
+    const blocked = entry => entry?.box && entry.vehicle !== vehicle.car && box.intersectsBox(entry.box)
+      && !this._leaving(vehicle, entry, x, z);
     const obstacles = collisions?.queryStatic?.(box.min.x, box.min.z, box.max.x, box.max.z, this._chaseColliders)
       ?? collisions?.colliders ?? [];
-    if (obstacles.some(blocked) || collisions?.dynamicColliders?.some(blocked)) return null;
+    if (obstacles.some(blocked) || (checkTraffic && collisions?.dynamicColliders?.some(blocked))) return null;
     return ground;
+  }
+
+  /**
+   * ¿El carro de `entry` ya está trabado con `vehicle` donde está (las cajas ya se tocan) y (x, z) no lo acerca a él? Ese
+   * no lo ataja: sin esto, una patrulla y el carro que se le metió encima no se vuelven a mover.
+   */
+  _leaving(vehicle, entry, x, z) {
+    const other = entry.vehicle?.position, car = vehicle.car;
+    if (!other) return false;
+    const yaw = car.group.rotation.y, c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
+    const halfLength = car.length / 2 + .12, halfWidth = car.width / 2 + .12, here = this._hereBox;
+    here.min.set(car.position.x - c * halfLength - s * halfWidth, car.position.y + .25, car.position.z - s * halfLength - c * halfWidth);
+    here.max.set(car.position.x + c * halfLength + s * halfWidth, car.position.y + 1.65, car.position.z + s * halfLength + c * halfWidth);
+    if (!here.intersectsBox(entry.box)) return false;
+    return (x - other.x) ** 2 + (z - other.z) ** 2 >= (car.position.x - other.x) ** 2 + (car.position.z - other.z) ** 2;
   }
 
   _chaseClearance(vehicle, nx, nz, travel) {
@@ -1075,7 +1245,13 @@ export class TrafficSystem {
         if (vehicle._chaseCanMove) vehicle.car.position.y = this._chaseSweepY;
       }
       if (vehicle.rejoinTarget) {
-        vehicle._rejoinStuck = travel > 1e-3 ? 0 : (vehicle._rejoinStuck ?? 0) + stepTime;
+        if (travel > 1e-3) vehicle._rejoinStuck = 0;
+        else {
+          // Dónde se trabó: una persecución que no la saque de ahí no le reinicia el tope (ver `_snapToNearestRoute`).
+          if (!(vehicle._rejoinStuck > 0)) (vehicle._rejoinStuckAt ??= new THREE.Vector3()).copy(vehicle.car.position);
+          vehicle._rejoinStuck = (vehicle._rejoinStuck ?? 0) + stepTime;
+        }
+        if (vehicle._rejoinStuck > REJOIN_TAKEN_TIME) this._advanceRejoin(vehicle);
         if (vehicle._rejoinStuck > REJOIN_TIMEOUT && this._forceRejoin(vehicle)) return false;
       }
       vehicle.car.position.x += nx * travel;
@@ -1090,6 +1266,9 @@ export class TrafficSystem {
   update(dt, { player = null, pedestrians = [], onPlayerHit = null, camera = null, hour = null } = {}) {
     if (dt <= 0) return;
     let caught = false;
+    const aid = this.emergencyResponse;
+    if (aid && (this._time >= aid.until || !this._availableForAid(aid.vehicle) || this.inPursuit
+      || aid.victim?._disposed || aid.victim?.bodyReleased)) this._endEmergency();
     this._playerPosition = player;
     // La vista manda: detalle, niebla y a quién se deja entrar o salir sin que se vea.
     const view = this._viewPosition;
@@ -1100,7 +1279,8 @@ export class TrafficSystem {
     this._clearStuck(dt);
     this._coordinateIntersections();
     for (const vehicle of this.vehicles) {
-      if (vehicle.state === 'chase' || vehicle.rejoinTarget) continue;
+      if (offRoute(vehicle)) continue;
+      if (this.emergencyResponse?.vehicle === vehicle) continue;
       vehicle.routeTimer -= Math.min(dt, .5);
       if (vehicle.routeTimer <= 0) {
         const changed = this._chooseRoute(vehicle);
@@ -1116,17 +1296,28 @@ export class TrafficSystem {
       this._updating = true;
       try {
         for (const vehicle of this.vehicles) {
-          if (vehicle.state === 'chase' || vehicle.rejoinTarget) {
+          if (offRoute(vehicle)) {
             vehicle._offRouteStep = true;
+            // Con agentes a bordo, ellos deciden cuándo frenar, orillar o esperar (ver PoliceFootSystem).
+            if (!vehicle.rejoinTarget && vehicle.crew?.planCar(vehicle, stepTime, player, this)) continue;
             this._planChase(vehicle, stepTime, vehicle.rejoinTarget ?? player, !!vehicle.rejoinTarget);
+            // De vuelta a su carril la maneja la misma tripulación: por la calzada y con reversa si quedó pegada a algo.
+            if (vehicle.rejoinTarget) vehicle.crew?.planReturn?.(vehicle, stepTime, this);
             continue;
           }
           const clearance = this._clearance(vehicle, player, pedestrians);
           const braking = vehicle.braking ?? BRAKING;
           // Anticipa la respuesta gradual del conductor; el peatón no es una pared
           // capaz de eliminar la velocidad restante en un solo subpaso.
-          const brakingClearance = Math.min(clearance, Math.max(0, vehicle.playerClearance - vehicle.speed));
+          const brakingClearance = Number.isFinite(vehicle.playerClearance)
+            ? Math.min(clearance, Math.max(0, vehicle.playerClearance - playerBrakingMargin(vehicle))) : clearance;
           let desiredSpeed = Math.min(vehicle.cruiseSpeed, Math.sqrt(2 * braking * brakingClearance));
+          const response = this.emergencyResponse;
+          if (response?.vehicle === vehicle) {
+            const gap = response.remaining;
+            vehicle.hardClearance = Math.min(vehicle.hardClearance, gap);
+            desiredSpeed = Math.min(desiredSpeed, gap, Math.sqrt(2 * braking * Math.max(0, gap - vehicle.speed)));
+          }
           if (vehicle.impactStop) {
             desiredSpeed = 0;
             if (vehicle.speed < .1) {
@@ -1153,7 +1344,7 @@ export class TrafficSystem {
           }
           if (vehicle.resumeDelay > 0) { vehicle.resumeDelay -= stepTime; desiredSpeed = 0; }
           const targetAcceleration = THREE.MathUtils.clamp((desiredSpeed - vehicle.speed) / .65, -braking, vehicle.accelerationLimit ?? ACCELERATION);
-          vehicle.acceleration = THREE.MathUtils.clamp(targetAcceleration, vehicle.acceleration - 3 * stepTime, vehicle.acceleration + 3 * stepTime);
+          vehicle.acceleration = THREE.MathUtils.clamp(targetAcceleration, vehicle.acceleration - MAX_JERK * stepTime, vehicle.acceleration + MAX_JERK * stepTime);
           const candidateSpeed = THREE.MathUtils.clamp(vehicle.speed + vehicle.acceleration * stepTime, 0, vehicle.cruiseSpeed);
           const speed = desiredSpeed === 0 && candidateSpeed < .01 ? 0 : candidateSpeed;
           const travel = Math.min(Math.max(0, speed * stepTime), vehicle.hardClearance);
@@ -1188,6 +1379,17 @@ export class TrafficSystem {
         vehicle.route.sample(vehicle.distance, this._position, this._direction);
         vehicle.car.position.copy(this._position);
         vehicle.car.group.rotation.y = Math.atan2(-this._direction.z, this._direction.x);
+        const response = this.emergencyResponse;
+        if (response?.vehicle === vehicle && !response.onScene) {
+          response.remaining = Math.max(0, response.remaining - travel);
+          if (response.remaining < .08 && vehicle.speed < .15) response.remaining = 0;
+          if (response.remaining === 0 && vehicle.speed === 0) {
+            if (this._canSeeEmergency(vehicle, vehicle.car.position, response.victim?.position ?? response.position)) {
+              response.onScene = true;
+              response.until = this._time + AID_WAIT;
+            } else this._endEmergency();
+          }
+        }
         this._animateRoute(vehicle, travel, stepTime, previousSpeed);
       }
       remaining -= stepTime;
@@ -1199,6 +1401,7 @@ export class TrafficSystem {
   }
 
   dispose() {
+    this.emergencyResponse = null;
     this.signals?.reservations?.clear();
     for (const { car } of this.vehicles) car.dispose();
     this.vehicles.length = 0;
