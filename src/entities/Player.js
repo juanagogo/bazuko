@@ -8,6 +8,7 @@ import {
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
 import { HitLean } from '../character/HitLean.js';
+import { CollisionSystem } from '../systems/CollisionSystem.js';
 import { BasketHandling } from '../character/BasketHandling.js';
 import { createRealisticCharacter, REALISTIC_SCALE } from '../character/RealisticCharacter.js';
 import { PlayerRagdoll } from '../systems/PlayerRagdoll.js';
@@ -849,9 +850,11 @@ export class Player {
     this.root.rotation.z = this._impactHeavy ? .85 * this._impactTime : 0;
 
     const before = this._before.copy(this.position);
-    if (collisions) {
+    const people = npcs?.length && !this.ridingBike && !this.atWheel && !this.isSwimming && !stunned && (delta.x || delta.z) ? npcs : null;
+    if (collisions || people) {
+      const space = collisions ?? (this._openStreet ??= new CollisionSystem());
       this.position.copy(
-        collisions.resolveMove(this.position, delta, this.radius, this.position)
+        space.resolveMove(this.position, delta, this.radius, this.position, people)
       );
     } else {
       this.position.add(delta);

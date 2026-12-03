@@ -6,6 +6,7 @@
 // Cada mente tiene su propio azar sembrado por su número: lo que decide no gasta el `Math.random` del juego. Aun
 // así, una prueba de tráfico que siembra el juego no sale igual de cada semilla que sin las mentes: los peatones
 // esperan, cruzan y piden ruta en otros momentos, y eso cambia cuándo frena cada carro.
+import { Vector3 } from 'three';
 import { CrowdGrid } from './crowd.js';
 import { AVOID, approach, avoid, dropNeck, easeSide, runnerThreat, sideStepRoom } from './steering.js';
 import { CROSS, acceptGap, crossingTemper, firstArrival, signalAllows, signalFor } from './crossing.js';
@@ -15,6 +16,7 @@ import { sightRange } from './perception.js';
 import { Awareness, plannerFor } from './awareness.js';
 import { refusalFor } from './memory.js';
 import { pathClear, solidAt } from './room.js';
+import { atBodyHeight, pedestrianHeight } from './bodyContact.js';
 import { DAY_CYCLE_SECONDS } from '../../core/Clock.js';
 import { hypot } from './hypot.js';
 
@@ -36,7 +38,7 @@ export const MIND = {
   tick: .22,      // s entre dos vistazos de quien está cerca (4,5 por segundo), repartidos entre todos
   farTick: 1,     // s entre dos vistazos de quien está lejos
   perFrame: 16,   // mentes que piensan como mucho en un cuadro; las demás, en el siguiente
-  push: .62,      // m entre centros: el jugador se le mete encima
+  push: .7,       // m entre centros: el jugador alcanza el hombro (los radios suman 0,67 m)
   pushSpeed: 1,   // m/s del jugador para que cuente como empujón
   pushBack: .22,  // m que lo corre un empujón
   pushCooldown: 5 // s antes de quejarse otra vez
@@ -57,6 +59,7 @@ const TOUCH = .45;    // m: corrido de su línea, con algo sólido así de cerca
 const _escape = { x: 0, z: 0, need: 0 };
 const _lane = { x: 0, z: 0 }, _line = { x: 0, z: 0 };
 const _curb = new Int32Array(16), _at = { x: 0, z: 0 };
+const _reactionStep = new Vector3(), _reactionEnd = new Vector3();
 
 /** Corta la frase que tenga en pantalla (la de la conversación): se acaba ya, como al cumplir su tiempo. */
 function hush(npc) {
@@ -349,10 +352,33 @@ export class NpcMind {
     return true;
   }
 
+  /** Un paso de reacción solo ocupa espacio libre y conserva el piso que está pisando. */
+  _moveAside(dx, dz) {
+    const npc = this.npc, p = npc.position;
+    const part = sideStepRoom(this.system.grid, npc, dx, dz);
+    if (part <= 0) return false;
+    dx *= part; dz *= part;
+    if (npc.collisions?.resolveMove) {
+      _reactionStep.set(dx, 0, dz);
+      const end = npc.collisions.resolveMove(p, _reactionStep, AVOID.body, _reactionEnd, this.system.district.npcs);
+      dx = end.x - p.x; dz = end.z - p.z;
+      // Un carro que ya lo cubre puede tener su propia respuesta. Este gesto solo da el paso pedido.
+      if (dx * dx + dz * dz > _reactionStep.lengthSq() + 1e-6) return false;
+    }
+    if (dx * dx + dz * dz < 1e-10 || !pathClear(npc, p.x, p.z, dx, dz)) return false;
+    _at.x = p.x + dx; _at.z = p.z + dz;
+    const nav = npc.navigation;
+    if (nav?.isSidewalkAt?.(p) && !nav.isSidewalkAt(_at)) return false;
+    const y = npc.groundHeight?.(_at.x, _at.z, p.y) ?? p.y;
+    if (!Number.isFinite(y) || Math.abs(y - p.y) > .45) return false;
+    p.x = _at.x; p.y = y; p.z = _at.z;
+    return true;
+  }
+
   /** El jugador se le metió encima andando o corriendo: se corre un poco y se queja. */
   _pushed(dt) {
     const npc = this.npc, sys = this.system, player = sys.player;
-    if ((this.pushCooldown -= dt) > 0 || !player || !(npc._playerDist < MIND.push) || npc.koState) return false;
+    if ((this.pushCooldown -= dt) > 0 || !player || !(npc._playerDist < MIND.push) || npc.koState || !atBodyHeight(npc, player.y)) return false;
     const pvx = sys.grid.velocityX(sys._playerAgent), pvz = sys.grid.velocityZ(sys._playerAgent);
     const dx = npc.position.x - player.x, dz = npc.position.z - player.z;
     // Cuenta si el jugador va hacia él, no si es él quien pasa rozando a alguien quieto.
@@ -360,12 +386,8 @@ export class NpcMind {
     this.pushCooldown = MIND.pushCooldown;
     const still = npc.fijo && !npc.fijo.out;
     if (!still) {
-      const len = hypot(dx, dz) || 1, nx = npc.position.x + dx / len * MIND.pushBack, nz = npc.position.z + dz / len * MIND.pushBack;
-      _at.x = nx; _at.z = nz;
-      if (npc.isWalkable(nx, nz) && (!npc.talk || npc.navigation?.isSidewalkAt?.(_at) !== false)
-        && !solidAt(npc.collisions, nx, npc.position.y, nz)) {
-        npc.position.x = nx; npc.position.z = nz;
-      }
+      const scale = MIND.pushBack / (hypot(dx, dz) || 1);
+      this._moveAside(dx * scale, dz * scale);
     }
     this.lookAtPlayer = 1.6; // se voltea a mirarlo
     if (this.random() < .7 && !(npc._bubbleTimer > 0)) npc.say(PUSH_PHRASES[Math.floor(this.random() * PUSH_PHRASES.length)]);
@@ -377,11 +399,9 @@ export class NpcMind {
   _stepAside(dt) {
     const npc = this.npc;
     if (this.asideLeft > 0) {
-      this.asideLeft -= dt;
-      const step = this.asideRate * dt;
-      const nx = npc.position.x + this.asideX * step, nz = npc.position.z + this.asideZ * step;
-      if (npc.isWalkable(nx, nz) && !solidAt(npc.collisions, nx, npc.position.y, nz)) {
-        npc.position.x = nx; npc.position.z = nz;
+      const step = this.asideRate * Math.min(dt, this.asideLeft);
+      this.asideLeft = Math.max(0, this.asideLeft - dt);
+      if (this._moveAside(this.asideX * step, this.asideZ * step)) {
         npc.moving = true;
         return true;
       }
@@ -393,7 +413,7 @@ export class NpcMind {
     const n = grid.query(npc.position.x, npc.position.z, AVOID.runnerQuery, out);
     for (let k = 0; k < n; k++) {
       const i = out[k], agent = grid.agents[i];
-      if (agent === npc || grid.speed[i] < AVOID.runner) continue;
+      if (agent === npc || grid.speed[i] < AVOID.runner || !atBodyHeight(npc, agent.position.y, pedestrianHeight(agent))) continue;
       if (!runnerThreat(npc.position.x, npc.position.z, agent.position.x, agent.position.z, grid.vx[i], grid.vz[i], _escape)) continue;
       this.asideX = _escape.x; this.asideZ = _escape.z; this.asideRate = AVOID.dodgeRate;
       this.asideLeft = Math.min(.8, _escape.need / AVOID.dodgeRate);

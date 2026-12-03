@@ -1625,11 +1625,14 @@ export class Bogota {
   createGpsNavigation() {
     const rules = this._pedestrianRules();
     const caracas = this._navigationCollisions?.queryStatic && caracasNavigation(this.map, this._navigationCollisions);
+    const postBlocks = (ax, az, bx = ax, bz = az) =>
+      this._navigationCollisions?.postBlocksGroundPath?.(ax, az, bx, bz, this._pedestrianGround(ax, az));
     return new GpsNavigation({
       width: this.map[0].length, zMin: Math.ceil(TERMINAL.z0 / T), zMax: this.map.length - 1, tileSize: T,
       destinationBarrier: calle72DestinationBarrier(this._navigationCollisions),
       // La isla de la estación solo se pisa por sus rampas: muros, barandas y postes no caben en la grilla.
-      barrier: (ax, az, bx, bz) => crossesIslandEdge(ax, az, bx, bz) || !!caracas?.blocked(ax, az, bx, bz), aisleX: islandAisleX,
+      barrier: (ax, az, bx, bz) => crossesIslandEdge(ax, az, bx, bz) || !!caracas?.blocked(ax, az, bx, bz) ||
+        !!postBlocks(ax, az, bx, bz), aisleX: islandAisleX,
       cost: (tx, tz) => {
         const type = this.tileTypeAt(tx, tz);
         if (!type || !WALKABLE.has(type)) return Infinity;
@@ -1638,7 +1641,8 @@ export class Bogota {
           if (crowdsIslandPole(tx * T, tz * T)) return Infinity;
           return type !== 'road' ? 1 : tz === -29 || tz === -1 ? 1.3 : 8;
         }
-        if (rules.isBlocked(tx, tz) || caracas?.blocked(tx * T, tz * T) || this.getGroundHeight(tx * T, tz * T) > 1.2) return Infinity;
+        if (rules.isBlocked(tx, tz) || caracas?.blocked(tx * T, tz * T) || this.getGroundHeight(tx * T, tz * T) > 1.2 ||
+          postBlocks(tx * T, tz * T)) return Infinity;
         if (type === 'road' || type === 'busway') return (caracas?.marked(tx, tz) ?? rules.isCrossing(tx, tz)) ? 1.3 : 8;
         return type === 'grass' && inUrbanPark(tx, tz) ? 1.2 : 1;
       }

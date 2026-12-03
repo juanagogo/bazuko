@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { SpatialGrid } from '../core/SpatialGrid.js';
 import { OrientedBox } from '../utils/OrientedBox.js';
+import { pedestrianContact } from './pedestrianContact.js';
+import { firstResidentContact } from '../entities/npc/bodyContact.js';
+import { PLAYER_RADIUS } from '../utils/constants.js';
 
 export class CollisionSystem {
   constructor() {
@@ -13,6 +16,10 @@ export class CollisionSystem {
     this._staticOrder = new Map();
     this._fallGrid = new SpatialGrid();
     this._moveCandidates = [];
+    this._postCandidates = [];
+    this._gpsStart = new THREE.Vector3();
+    this._footContact = {};
+    this._firstContact = {};
     this._cameraCandidates = [];
     this._occlusionCandidates = [];
   }
@@ -57,6 +64,18 @@ export class CollisionSystem {
   }
 
   queryFallObstacles(minX, minZ, maxX, maxZ, result = []) { return this._fallGrid.query(minX, minZ, maxX, maxZ, result); }
+
+  /** A nivel de calle el GPS necesita tanto el centro libre del tile como el paso entre dos centros. */
+  postBlocksGroundPath(ax, az, bx, bz, groundY) {
+    const r = PLAYER_RADIUS;
+    const nearby = this.queryFallObstacles(Math.min(ax, bx) - r, Math.min(az, bz) - r,
+      Math.max(ax, bx) + r, Math.max(az, bz) + r, this._postCandidates);
+    const start = this._gpsStart.set(ax, groundY, az);
+    for (const entry of nearby) {
+      if (entry.contactRadius && pedestrianContact(start, bx - ax, bz - az, r, entry, this._footContact)) return true;
+    }
+    return false;
+  }
 
   /** Dónde no cabe un cuerpo que cae: lo sólido, lo que solo ocupa sitio y los carros que estén ahí. Se pregunta al caer, no por cuadro. */
   queryFallRoom(minX, minZ, maxX, maxZ, result = []) {
@@ -128,119 +147,72 @@ export class CollisionSystem {
     }
   }
 
-  /**
-   * Resuelve el movimiento del player (radio `radius`).
-   * Devuelve nueva posición válida.
-   */
-  resolveMove(currentPos, delta, radius = 0.4, result = new THREE.Vector3()) {
+  /** Desplaza el círculo de los pies y conserva la componente tangencial al rozar un sólido. */
+  resolveMove(currentPos, delta, radius = PLAYER_RADIUS, result = new THREE.Vector3(), people = null) {
     const pos = result.copy(currentPos);
-    // Un vehículo que avanza lentamente empuja hacia la cara más próxima.
+    const dx = delta.x, dz = delta.z;
     for (const entry of this.dynamicColliders) {
-      const { box, obb } = entry;
-      if (pos.y > box.max.y || pos.y + 1.6 < box.min.y) continue;
-      if (pos.x <= box.min.x - radius || pos.x >= box.max.x + radius ||
-          pos.z <= box.min.z - radius || pos.z >= box.max.z + radius) continue;
-      // A pie se conserva el deslizamiento por los costados del tráfico. La dirección
-      // al volante sí prueba ambas carrocerías en sus propios ejes.
-      if (obb && entry.isBus !== false) { this._pushFromOriented(pos, radius, obb); continue; }
-      const x0 = box.min.x - radius, x1 = box.max.x + radius;
-      const z0 = box.min.z - radius, z1 = box.max.z + radius;
-      if (pos.x <= x0 || pos.x >= x1 || pos.z <= z0 || pos.z >= z1) continue;
-      const distances = [pos.x - x0, x1 - pos.x, pos.z - z0, z1 - pos.z];
-      const face = distances.indexOf(Math.min(...distances));
-      if (face === 0) pos.x = x0; else if (face === 1) pos.x = x1;
-      else if (face === 2) pos.z = z0; else pos.z = z1;
+      const hit = this._footContact;
+      if (!pedestrianContact(pos, 0, 0, radius, entry, hit) || hit.depth <= 1e-8) continue;
+      // Un vehículo puede haber avanzado sobre la persona. También el empujón se barre:
+      // si una pared impide salir por ese lado, podrá caminar a lo largo de ella hasta quedar libre.
+      this._slide(pos, hit.nx * hit.depth, hit.nz * hit.depth, radius, entry, people);
     }
-
-    this._moveAxis(pos, radius, 'x', 'z', delta.x);
-    this._moveAxis(pos, radius, 'z', 'x', delta.z);
-
+    this._slide(pos, dx, dz, radius, null, people);
     return pos;
   }
 
-  _moveAxis(pos, radius, axis, other, delta) {
-    if (delta === 0) return;
-    const epsilon = 1e-7;
-    const start = pos[axis];
-    let end = start + delta;
-    for (const { box, vehicle, isBus, layered, obb } of this._movementColliders(pos, radius, axis, delta)) {
-      if ((vehicle || layered) && (pos.y > box.max.y || pos.y + 1.6 < box.min.y)) continue;
-      // El contacto tangencial no es penetración (incluye error de coma flotante).
-      if (pos[other] <= box.min[other] - radius + epsilon ||
-          pos[other] >= box.max[other] + radius - epsilon) continue;
-      const min = box.min[axis] - radius;
-      const max = box.max[axis] + radius;
-      if (obb && isBus !== false) {
-        if (Math.max(start, end) < min || Math.min(start, end) > max) continue;
-        const movement = new THREE.Vector3(); movement[axis] = end - start;
-        const t = this._orientedSweep(pos, movement, radius, obb);
-        if (t !== null) end = start + (end - start) * Math.max(0, t - epsilon);
-        continue;
+  _slide(pos, dx, dz, radius, ignore, people) {
+    // En dos dimensiones dos normales distintas pueden cerrar una esquina. El tercer contacto
+    // cubre el paso desde una esquina redonda hasta la cara del objeto contiguo.
+    for (let i = 0; i < 3 && Math.abs(dx) + Math.abs(dz) > 1e-10; i++) {
+      const first = this._firstContact;
+      first.time = Infinity;
+      const minX = Math.min(pos.x, pos.x + dx) - radius, maxX = Math.max(pos.x, pos.x + dx) + radius;
+      const minZ = Math.min(pos.z, pos.z + dz) - radius, maxZ = Math.max(pos.z, pos.z + dz) + radius;
+      const nearby = this.queryStatic(minX, minZ, maxX, maxZ, this._moveCandidates);
+      // Si apareció encajado entre mobiliario (p. ej. torniquete y taquilla), no cabe el
+      // radio habitual. Recupera el espacio disponible conforme camina hacia el pasillo.
+      let clearance = radius;
+      if (!ignore) for (const entry of nearby) {
+        if (entry.layered && pedestrianContact(pos, 0, 0, clearance, entry, this._footContact)) {
+          clearance = Math.max(0, clearance - this._footContact.depth);
+        }
       }
-      if (delta > 0 && start <= min + epsilon && end > min) {
-        end = Math.max(start, min);
-      } else if (delta < 0 && start >= max - epsilon && end < max) {
-        end = Math.min(start, max);
-      } else if (start > min + epsilon && start < max - epsilon) {
-        // Una posición ya solapada puede salir por el lado más cercano,
-        // pero nunca se corrige saltando al otro extremo de una manzana.
-        // Entre cajas por capas muy juntas (bancas contra muro) dos cajas pueden prohibirse
-        // las salidas: cada una solo limita el eje por donde se sale de ella.
-        if (layered && Math.min(pos[other] - box.min[other] + radius, box.max[other] + radius - pos[other]) < Math.min(start - min, max - start)) continue;
-        if ((delta > 0 && start < (min + max) / 2) ||
-            (delta < 0 && start > (min + max) / 2)) end = start;
+      for (const entry of nearby) this._contactBefore(first, pos, dx, dz, entry.layered ? clearance : radius, entry);
+      for (const entry of this.queryFallObstacles(minX, minZ, maxX, maxZ, this._postCandidates)) {
+        if (entry.contactRadius > 0) this._contactBefore(first, pos, dx, dz, radius, entry);
       }
-    }
-    pos[axis] = end;
-  }
-
-  _orientedPlayer(pos, radius, obb) {
-    const local = new THREE.Vector3(pos.x, pos.y + .8, pos.z).sub(obb.center).applyQuaternion(obb.inverse);
-    const half = obb.halfSize.clone();
-    for (let i = 0; i < 3; i++) {
-      const a = obb.axes[i];
-      half.setComponent(i, half.getComponent(i) + radius * Math.hypot(a.x, a.z) + .8 * Math.abs(a.y));
-    }
-    return { local, half };
-  }
-
-  _pushFromOriented(pos, radius, obb) {
-    const { local, half } = this._orientedPlayer(pos, radius, obb);
-    if (['x','y','z'].some(a => Math.abs(local[a]) >= half[a] - 1e-7)) return;
-    let best = Infinity, push = null;
-    for (let i = 0; i < 3; i++) {
-      const a = obb.axes[i], horizontal = a.x * a.x + a.z * a.z;
-      if (horizontal < 1e-6) continue;
-      const depth = half.getComponent(i) - Math.abs(local.getComponent(i)) + 1e-6;
-      const distance = depth / Math.sqrt(horizontal);
-      if (distance < best) { best = distance; push = { a, amount: (local.getComponent(i) < 0 ? -1 : 1) * depth / horizontal }; }
-    }
-    if (push) { pos.x += push.a.x * push.amount; pos.z += push.a.z * push.amount; }
-  }
-
-  _orientedSweep(pos, movement, radius, obb) {
-    const { local, half } = this._orientedPlayer(pos, radius, obb);
-    const delta = movement.clone().applyQuaternion(obb.inverse);
-    let near = 0, far = 1;
-    for (const axis of ['x','y','z']) {
-      if (Math.abs(delta[axis]) < 1e-10) {
-        if (Math.abs(local[axis]) >= half[axis] - 1e-7) return null;
-      } else {
-        let a = (-half[axis] - local[axis]) / delta[axis], b = (half[axis] - local[axis]) / delta[axis];
-        if (a > b) [a,b] = [b,a];
-        near = Math.max(near, a); far = Math.min(far, b);
-        if (near > far || far < 0) return null;
+      for (const entry of this.dynamicColliders) {
+        if (entry !== ignore) this._contactBefore(first, pos, dx, dz, radius, entry);
       }
+      if (people) firstResidentContact(pos, dx, dz, radius, people, first);
+      if (first.time === Infinity) { pos.x += dx; pos.z += dz; return; }
+      pos.x += dx * first.time;
+      pos.z += dz * first.time;
+      if (first.entry && !first.entry.obb && !first.entry.contactRadius && first.time > 0) {
+        // Al llegar a una cara ortogonal queda exactamente a un radio del muro.
+        const { min, max } = first.entry.box, r = first.entry.layered ? clearance : radius;
+        if (first.nx === -1) pos.x = min.x - r;
+        else if (first.nx === 1) pos.x = max.x + r;
+        if (first.nz === -1) pos.z = min.z - r;
+        else if (first.nz === 1) pos.z = max.z + r;
+      }
+      const inward = dx * first.nx + dz * first.nz;
+      dx = (dx - inward * first.nx) * (1 - first.time);
+      dz = (dz - inward * first.nz) * (1 - first.time);
     }
-    return near <= 1 && far > 1e-8 ? near : null;
   }
 
-  *_allColliders() { yield* this.colliders; yield* this.dynamicColliders; }
-
-  *_movementColliders(pos, radius, axis, delta) {
-    const endX = pos.x + (axis === 'x' ? delta : 0), endZ = pos.z + (axis === 'z' ? delta : 0);
-    yield* this.queryStatic(Math.min(pos.x, endX) - radius, Math.min(pos.z, endZ) - radius,
-      Math.max(pos.x, endX) + radius, Math.max(pos.z, endZ) + radius, this._moveCandidates);
-    yield* this.dynamicColliders;
+  _contactBefore(first, pos, dx, dz, radius, entry) {
+    const hit = this._footContact;
+    if (!pedestrianContact(pos, dx, dz, radius, entry, hit) || hit.time >= first.time) return;
+    // Un solape previo puede reducirse o mantenerse al caminar de lado. Solo corta el
+    // paso que se mete más en el objeto. Esto también libera huecos entre banca y muro.
+    if (dx * hit.nx + dz * hit.nz >= -1e-10) return;
+    first.time = hit.time;
+    first.nx = hit.nx;
+    first.nz = hit.nz;
+    first.entry = entry;
   }
 }

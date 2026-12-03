@@ -304,21 +304,22 @@ test('el bus detenido en su carril no toca el muro ni deja al jugador sin salida
     const side = bus.position.x + (bus.position.x > TERMINAL.x ? -1 : 1) * bus.width / 2;
     assert.ok(side > 77.02 || side < 72.98, `la caja del bus pisa el muro: ${side}`);
   }
-  // Atrapado entre el bus y el muro: el empujón lo saca y puede seguir caminando por donde venga.
-  const walk = (position, dx, dz, steps) => {
-    for (let i = 0; i < steps; i++) {
-      position = collisions.resolveMove(position, new THREE.Vector3(dx, 0, dz));
-      position.y = terminalGroundHeight(position.x, position.z);
-    }
-    return position;
+  const walk = (position, dx, dz) => {
+    collisions.resolveMove(position, new THREE.Vector3(dx, 0, dz), .4, position);
+    position.y = terminalGroundHeight(position.x, position.z);
   };
-  // La peor franja está contra las bancas, donde banca y muro se prohibían la salida la una a la otra.
+  // Entre el bus y el vidrio cabe menos que el diámetro de la persona. Puede salir
+  // por la punta del bus y entrar a la isla por su rampa, siempre del lado correcto del vidrio.
   for (const startX of [77.45, 72.55]) for (const z of [-33, -30.1, -29.5, -21]) {
-    const toAisle = Math.sign(TERMINAL.x - startX) * .1;
-    const out = [.1, -.1].some(dz => {
-      const pushed = walk(new THREE.Vector3(startX, .02, z), 0, dz, 40);
-      return Math.abs(walk(pushed, toAisle, 0, 14).x - TERMINAL.x) < 1;
-    });
-    assert.ok(out, `sin salida desde ${startX},${z}`);
+    const p = new THREE.Vector3(startX, .02, z), side = Math.sign(startX - TERMINAL.x);
+    const dz = z < TERMINAL.z ? -.1 : .1, clear = dz < 0 ? -60 : 0;
+    walk(p, 0, 0);
+    for (let i = 0; i < 360 && (clear - p.z) * dz > 0; i++) {
+      assert.ok((p.x - TERMINAL.x) * side >= 2.4, 'el bus no introduce al peatón en el vidrio');
+      walk(p, 0, dz);
+    }
+    assert.ok((clear - p.z) * dz <= 0, `no alcanzó la rampa desde ${startX},${z}`);
+    for (let i = 0; i < 24; i++) walk(p, -.1 * side, 0);
+    assert.ok(Math.abs(p.x - TERMINAL.x) < .2, 'entra por el paso abierto');
   }
 });
