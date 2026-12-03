@@ -11,10 +11,15 @@ export function bicycleGrips(id, scene) {
   if (GRIPS.has(id)) return GRIPS.get(id);
   const rig = new PoseRig(scene);
   const fingers = new Vector3(0, -.19, 1), palm = new Vector3(0, -1, -.19);
-  const grips = {};
+  const grips = { centers: {} };
   for (const side of SIDES) {
     rig.hand(side, fingers, palm).curl(side, .83, .72);
-    grips[side] = rig.joints[`${side}Hand`].getWorldQuaternion(new Quaternion());
+    const hand = rig.joints[`${side}Hand`];
+    grips[side] = hand.getWorldQuaternion(new Quaternion());
+    const middle = rig.fingers[side].find(digit => digit.finger === 'Middle').chain;
+    // Centro del hueco que queda al cerrar los dedos sobre un asa, en el marco de la muñeca.
+    const grip = middle[0].getWorldPosition(new Vector3()).lerp(middle[2].getWorldPosition(new Vector3()), .55);
+    grips.centers[side] = hand.worldToLocal(grip);
   }
   grips.fingers = new Map([...rig.bones].filter(([name]) => FINGERS.test(name)).map(([name, bone]) => [name, bone.quaternion.clone()]));
   GRIPS.set(id, grips);
@@ -26,13 +31,14 @@ export function bicycleGrips(id, scene) {
  * Las cuatro extremidades comparten el IK de ActionPose y se restauran antes del próximo clip.
  */
 export class BicyclePose {
-  constructor(actionPose, { grips = null, bones = null, hands = null } = {}) {
+  constructor(actionPose, { grips = null, bones = null, hands = null, handProps = [] } = {}) {
     this.action = actionPose;
     this.short = actionPose.procedural;
     this.grips = grips;
+    this.handProps = handProps;
     this.legs = actionPose._legs.map(leg => ({
       ...leg, hand: hands?.[leg.name] ?? leg.hand,
-      shoulder: actionPose.joints[leg.arm], elbow: actionPose.joints[leg.foreArm], wristTarget: new Vector3()
+      shoulder: actionPose.joints[leg.arm], elbow: actionPose.joints[leg.foreArm], wristTarget: new Vector3(), planted: new Vector3()
     }));
     const joints = new Set(Object.values(actionPose.joints).filter(Boolean));
     for (const leg of this.legs) if (leg.toe) joints.add(leg.toe);
@@ -61,6 +67,8 @@ export class BicyclePose {
   restore() {
     if (!this.active) return;
     this.active = false;
+    if (this.handContact) for (const prop of this.handProps) prop.mesh.visible = prop.visible;
+    this.handContact = false;
     for (const { bone, previous } of this.slots) bone.quaternion.copy(previous);
     this.action.joints.hips.position.copy(this.hipsPosition);
   }
@@ -83,18 +91,79 @@ export class BicyclePose {
     this.tilt(joints.spine, (this.short ? .67 : .70) + lean, steer * .34);
   }
 
-  /** El manubrio de la carreta usa los mismos puños, con las piernas libres para caminar. */
-  fitCart(cart) {
-    const action = this.action, j = action.joints, weight = cart.gripWeight;
-    if (!j.hips || weight <= 0) return;
+  beginStanding() {
+    const action = this.action;
     this.restore();
     this.active = true;
-    this.hipsPosition.copy(j.hips.position);
+    this.hipsPosition.copy(action.joints.hips.position);
     for (const { bone, previous } of this.slots) previous.copy(bone.quaternion);
     action.frame.getWorldQuaternion(this.bodyQ);
     action._forward.set(0, 0, 1).applyQuaternion(this.bodyQ);
     action._side.set(1, 0, 0).applyQuaternion(this.bodyQ);
     action._frameQ.copy(this.bodyQ);
+  }
+
+  /** El peso descansa delante del vientre. La altura nace de los hombros animados de cada talla. */
+  carryGripCenter(target) {
+    const [left, right] = this.legs;
+    if (!left.shoulder || !right.shoulder) return null;
+    left.shoulder.getWorldPosition(target).lerp(right.shoulder.getWorldPosition(this.shoulder), .5);
+    this.action.frame.getWorldQuaternion(this.bodyQ);
+    target.add(this.offset.set(0, this.short ? -.16 : -.31, this.short ? .29 : .32).applyQuaternion(this.bodyQ));
+    return target;
+  }
+
+  /** Contacto de una mano con una manija, o de ambas con los testeros de una canastilla. */
+  fitHandContact({ left, right, yaw, weight, lean, basket }) {
+    const action = this.action, j = action.joints;
+    if (!j.hips || weight <= 0) return;
+    this.beginStanding();
+    this.handContact = true;
+    for (const prop of this.handProps) {
+      prop.visible = prop.mesh.visible;
+      if (prop.side === 'right' ? right : left) prop.mesh.visible = false;
+    }
+    if (!basket && right && this.legs[1].shoulder) {
+      // Ante una puerta baja el adulto flexiona las piernas conservando el apoyo de ambos zapatos.
+      const height = this.legs[1].shoulder.getWorldPosition(this.shoulder).y - right.y;
+      const drop = Math.min(.16, Math.max(0, (height - .38) * .55)) * weight;
+      if (drop > .001) {
+        for (const leg of this.legs) leg.foot?.getWorldPosition(leg.planted);
+        action._raiseHips(-drop);
+        for (const leg of this.legs) if (leg.foot) action._legTo(leg, leg.planted.y, 1, 0, leg.planted);
+      }
+    }
+    const spine = j.lowerSpine ?? j.spine;
+    if (spine) {
+      this.lean.setFromAxisAngle(action._side, lean * weight);
+      this.orient(spine, spine.getWorldQuaternion(this.worldQ).premultiply(this.lean));
+    }
+    for (const leg of this.legs) {
+      const target = leg.name === 'left' ? left : right;
+      if (!target || !leg.hand) continue;
+      leg.wristTarget.copy(target);
+      if (this.grips) {
+        // En la canasta se agarran los listones desde afuera. La manija del taxi se toma de frente.
+        this.barQ.setFromEuler(this.euler.set(0, yaw - (basket ? leg.side * Math.PI / 2 : 0), 0));
+        this.worldQ.copy(this.barQ).multiply(this.grips[leg.name]);
+        this.offset.copy(this.grips.centers[leg.name]).multiply(leg.hand.getWorldScale(this.scale)).applyQuaternion(this.worldQ);
+        leg.wristTarget.sub(this.offset);
+      }
+      action._armTo(leg, leg.wristTarget, weight);
+      if (this.grips) {
+        leg.hand.quaternion.slerp(leg.hand.parent.getWorldQuaternion(this.parentQ).invert().multiply(this.worldQ), weight);
+        for (const { bone, finger } of this.slots) {
+          if (finger && bone.name.startsWith(leg.hand.name)) bone.quaternion.slerp(finger, weight);
+        }
+      }
+    }
+  }
+
+  /** El manubrio de la carreta usa los mismos puños, con las piernas libres para caminar. */
+  fitCart(cart) {
+    const action = this.action, j = action.joints, weight = cart.gripWeight;
+    if (!j.hips || weight <= 0) return;
+    this.beginStanding();
     cart.group.getWorldQuaternion(this.barQ);
 
     let reachGap = 0;

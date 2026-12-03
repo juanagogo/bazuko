@@ -2,7 +2,8 @@
 // Comedor Comunitario: Almuerzo caliente gratuito cada 5 minutos.
 import * as THREE from 'three';
 import { signMesh } from '../utils/signs.js';
-import { addComedorCounter } from './comedorMostrador.js';
+import { INTERACT_RANGE } from '../utils/constants.js';
+import { addComedorCounter, BASKET_SHELF } from './comedorMostrador.js';
 
 export const COMEDOR_NAME = 'Comedor Comunitario';
 
@@ -68,6 +69,15 @@ export class ComedorComunitario {
   }
 
   get position() { return this.group.position; }
+
+  get basketBase() {
+    return this.group.localToWorld(new THREE.Vector3(0, BASKET_SHELF.y, BASKET_SHELF.z));
+  }
+
+  canReceiveBasket(from) {
+    return from.z > this.position.z + 1 && Math.abs(from.x - this.position.x) < .95
+      && this.position.distanceToSquared(from) < INTERACT_RANGE ** 2;
+  }
 
   /** El mostrador mira a +Z y se atiende desde el borde libre de la plataforma. */
   get gpsWaypoint() {

@@ -517,7 +517,16 @@ async function buildInstance(catalog, look, lod, profile, gait, acabadoCivil, co
   const { eyes, worldToNormalized } = streetOptions.frame;
   const conversationGaze = head && new ConversationGaze(root, head, neck,
     new THREE.Vector3(eyes.x, eyes.y, eyes.z).applyMatrix4(worldToNormalized.clone().invert()));
-  const bicyclePose = poseBicicleta ? new BicyclePose(actionPose, { grips: bicycleGrips(body.id, bodyGltf.scene), bones }) : null;
+  let bicyclePose = null;
+  if (poseBicicleta) {
+    const handProps = [];
+    for (const side of ['left', 'right']) {
+      for (const mesh of streetProps) if (mesh.parent === actionPose.joints[`${side}Hand`]) handProps.push({ mesh, side });
+    }
+    const caneInHand = accessories?.objects.find(mesh => mesh.name === 'prop-baston');
+    if (caneInHand) handProps.push({ mesh: caneInHand, side: 'right' });
+    bicyclePose = new BicyclePose(actionPose, { grips: bicycleGrips(body.id, bodyGltf.scene), bones, handProps });
+  }
   const mixamoPreview = isMixamoProfile(profile.id);
   const hipBone = [...bones.values()].find(bone => /hips$/i.test(bone.name));
   const hipBlend = mixamoPreview || !hipBone ? null : new HipBlend(actions, hipBone);
@@ -758,6 +767,16 @@ export async function createRealisticCharacter(look = {}, {
       inst.weaponGrip?.restore();
       inst.bicyclePose.fitCart(cart);
       if (inst.weapon) inst.weapon.object.visible = false;
+    },
+    carryGripCenter(target) { return inst?.bicyclePose?.carryGripCenter(target) ?? null; },
+    clearHandContact() { if (inst?.bicyclePose?.handContact) inst.bicyclePose.restore(); },
+    fitHandContact(contact) {
+      if (!inst?.bicyclePose) return;
+      inst.weaponGrip?.restore();
+      inst.bicyclePose.fitHandContact(contact);
+      if (inst.weapon) inst.weapon.object.visible = false;
+      if (inst.cigarette) inst.cigarette.object.visible = false;
+      if (inst.basucoProps) inst.basucoProps.pipe.object.visible = inst.basucoProps.lighter.object.visible = false;
     },
     update(dt, { speed = 0, running = false, action = null, load = 0, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, bench = null, pedestrianMotion = null } = {}) {
       if (!inst) return;

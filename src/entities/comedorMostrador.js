@@ -3,6 +3,7 @@ import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 import { Piezas } from './puestoPiezas.js';
 
 const SURFACE = 1.02;
+export const BASKET_SHELF = Object.freeze({ y: .86, z: 1.23 });
 const POT_X = -.72, POT_Z = .34;
 const STEEL = '#b5b8b3', SHADOW_STEEL = '#757a78', EDGE_STEEL = '#c6c8c0';
 const BROTH = '#96723f';
@@ -33,6 +34,9 @@ function cabinet(pieces) {
 
 function countertop(pieces) {
   pieces.caja(2.70, .062, .756, STEEL, [0, SURFACE - .031, .30]);
+  // Repisa de recibo al frente. La canasta se apoya aquí sin tapar la olla ni la bandeja servida.
+  pieces.caja(.74, .042, .80, STEEL, [0, BASKET_SHELF.y - .021, BASKET_SHELF.z - .19]);
+  for (const x of [-.24, .24]) rod(pieces, [x, .55, .64], [x, BASKET_SHELF.y - .043, 1.32], .017, SHADOW_STEEL);
   // Una pestaña doblada y una vuelta redonda reparten los reflejos en el canto de entrega.
   pieces.caja(2.69, .031, .021, SHADOW_STEEL, [0, SURFACE - .060, .676]);
   rod(pieces, [-1.34, SURFACE - .017, .678], [1.34, SURFACE - .017, .678], .017, EDGE_STEEL);

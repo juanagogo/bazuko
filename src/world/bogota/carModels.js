@@ -89,6 +89,11 @@ export function makeKit(body, b, spec, kind) {
       const top = color === 'paint' ? [1, 1, 1] : color === 'chrome' ? COLOR.chrome : COLOR.trim;
       const under = color === 'paint' ? [.5, .5, .5] : color === 'chrome' ? [.42, .44, .46] : COLOR.dark;
       const metal = color === 'chrome' ? 1 : 0;
+      const driverX = spec.driver.door?.x ?? spec.driver.x;
+      if (!body.driverHandle || Math.abs(x - driverX) < Math.abs(body.driverHandle.x - driverX)) {
+        const side = spec.driver.door?.side ?? -1;
+        body.driverHandle = new THREE.Vector3(x, y, side * (body.sideZ(x, y) + .024));
+      }
       (body.cups ??= []).push([x, y - .004]);
       patchSide(b.trim, body, { x0: x - len * .42, x1: x + len * .42, bot: y - .034, top: y - .006, off: .0035, cols: 3, rows: 1, color: COLOR.pocket });
       const fn = (i, j) => {

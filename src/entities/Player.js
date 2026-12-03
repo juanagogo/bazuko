@@ -8,6 +8,7 @@ import {
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
 import { HitLean } from '../character/HitLean.js';
+import { BasketHandling } from '../character/BasketHandling.js';
 import { createRealisticCharacter, REALISTIC_SCALE } from '../character/RealisticCharacter.js';
 import { PlayerRagdoll } from '../systems/PlayerRagdoll.js';
 import { MeleeCombat } from '../systems/MeleeCombat.js';
@@ -442,6 +443,16 @@ export class Player {
     this._faceYaw = Math.atan2(point.x - this.position.x, point.z - this.position.z);
   }
 
+  setBasketCarry(carrying) {
+    if (carrying || this._basket) (this._basket ??= new BasketHandling(this)).setCarry(carrying);
+  }
+
+  playBasketContact(kind, anchor, onContact, yaw) {
+    return (this._basket ??= new BasketHandling(this)).start(kind, anchor, onContact, yaw);
+  }
+
+  stowBasket() { this._basket?.interrupt(); }
+
   /**
    * Pose que dirige otro sistema (subir o bajar de un carro): sin control, físicas ni colisiones.
    * `speed` en m/s mueve las piernas; `action` y `actionProgress` dan el gesto; `yaw` orienta el cuerpo.
@@ -483,6 +494,7 @@ export class Player {
 
   /** Dormir congela `update`: la inercia, el empujón de un golpe y el aterrizaje de ese instante volverían al despertar, resbalando y de pie de golpe. */
   settleForSleep(anchor = null) {
+    this._basket?.interrupt();
     this._punchBuffered = false;
     this.velocity?.set(0, 0, 0);
     this._impactVelocity.set(0, 0, 0);
@@ -593,6 +605,7 @@ export class Player {
   }
 
   receiveVehicleImpact(direction, speed, { collisions = this._lastCollisions } = {}) {
+    this._basket?.interrupt();
     this._punchBuffered = false;
     if (this.ridingBike) {
       this.ridingBike.dismount();
@@ -610,6 +623,7 @@ export class Player {
 
   /** La pelea interrumpe el ataque y ladea el tronco; la dirección elegida sigue respondiendo. */
   receiveHit(direction, strength = 2, { salud = this.stats?.salud } = {}) {
+    this._basket?.interrupt();
     if (this.ragdoll?.active) return;
     this.melee.cancel();
     if (salud <= 0) this._punchBuffered = false;
@@ -644,6 +658,7 @@ export class Player {
   }
 
   resetGrounding() {
+    this._basket?.interrupt();
     this._punchBuffered = false;
     this.jumpVelocity = 0;
     this.isGrounded = true;
@@ -829,6 +844,7 @@ export class Player {
       this._impactTime = Math.max(0, this._impactTime - dt);
       if (this._impactTime === 0) this._impactHeavy = false;
     }
+    this._basket?.approach(dt, delta, moving);
     // Al fallar la caída articulada de un atropello se conserva el ladeo del cuerpo.
     this.root.rotation.z = this._impactHeavy ? .85 * this._impactTime : 0;
 
@@ -1100,11 +1116,15 @@ export class Player {
     // La inclinación del golpe va en el cuerpo, después de animarlo, y se quita al empezar el cuadro siguiente.
     this.hitLean.update(dt);
     if (!this._impactHeavy) this.hitLean.apply(this.character.group);
+    this._basket?.update(dt);
   }
 
   /** Se llama con la biela y la dirección del cuadro que se va a dibujar. */
   updateBicyclePose() {
-    if (this.ridingBike && !this.ragdoll.active) this.character.fitBicycle?.(this.ridingBike);
+    if (this.ridingBike && !this.ragdoll.active) {
+      this._basket?.interrupt();
+      this.character.fitBicycle?.(this.ridingBike);
+    }
   }
 
   updateCartPose(cart) {
@@ -1114,6 +1134,8 @@ export class Player {
   }
 
   dispose() {
+    this._basket?.interrupt();
+    this._basket?.prop?.removeFromParent();
     this.melee.cancel();
     this.ragdoll.clear();
     this._smoke?.dispose();

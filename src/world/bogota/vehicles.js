@@ -410,6 +410,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
     perfilRueda: geo.wheelRight.userData.perfilApoyo,
     mirrorAnchors: geo.mirrorAnchors.map(anchor => anchor.clone()), mirrorGeometry: geo.mirror, trimMaterial: trim,
     driverAnchor: new THREE.Vector3(spec.driver.x, 0, spec.driver.z), driverHeight: spec.driver.h,
+    driverHandle: body.driverHandle,
     driverDoor: spec.driver.door ?? { x: spec.driver.x, side: -1 }, routeIndex, details,
     wetMaterials: [paint, glass], headlightMaterial,
   };

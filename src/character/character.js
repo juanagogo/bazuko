@@ -718,6 +718,14 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       bicyclePose.fitCart(cart);
       if (weapon) weapon.object.visible = false;
     },
+    carryGripCenter(target) { return bicyclePose.carryGripCenter(target); },
+    clearHandContact() { if (bicyclePose.handContact) bicyclePose.restore(); },
+    fitHandContact(contact) {
+      bicyclePose.fitHandContact(contact);
+      if (weapon) weapon.object.visible = false;
+      if (cigarette) cigarette.object.visible = false;
+      if (basucoProps) basucoProps.pipe.object.visible = basucoProps.lighter.object.visible = false;
+    },
     ragdollRig,
     get look() { return look; },
     /** Cuánto sigue acostado, de 0 (de pie) a 1 */

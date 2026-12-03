@@ -48,6 +48,11 @@ test('ComedorComunitario se crea como entidad con kind comedor, letrero y grupo'
     const [surface] = down(x, z).intersectObject(counter);
     assert.ok(Math.abs(bottom - surface.point.y) < 1e-6, `${name} apoya sobre el mesón`);
   }
+  const base = comedor.basketBase;
+  for (const dx of [-.25, .25]) for (const dz of [-.17, .17]) {
+    const [shelf] = down(base.x - 100 + dx, base.z - 90 + dz).intersectObject(counter);
+    assert.ok(shelf && Math.abs(shelf.point.y - base.y) < 1e-6, 'las cuatro esquinas de la canasta apoyan en la repisa');
+  }
 
   comedor.dispose();
   assert.equal(comedor.group.children.length, 0);

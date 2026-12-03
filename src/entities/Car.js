@@ -179,6 +179,12 @@ export class Car {
     return target.set(door?.x ?? .05, 0, side * (this.width / 2 + .55)).applyMatrix4(this.group.matrixWorld).setY(this.group.position.y);
   }
 
+  /** Centro de la manija dibujada, incluida la inclinación del sardinel y la suspensión. */
+  driverDoorHandle(target = new THREE.Vector3()) {
+    const { driverHandle, bodyVisual } = this.vehicle;
+    return driverHandle ? bodyVisual.localToWorld(target.copy(driverHandle)) : null;
+  }
+
   get position() { return this.group.position; }
   get driverAvailable() { return this.driverInside !== false && !this.driverDead; }
 
