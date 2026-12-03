@@ -151,6 +151,31 @@ test('el GPS cruza la Caracas por las cebras y evita las pilas bajo el viaducto'
     'el ajuste local conserva el acercamiento a la estación Calle 72');
 });
 
+test('los cruces junto a ambas rampas del viaducto dejan gálibo para caminar por la calle', () => {
+  for (const z of [22, 308]) {
+    const start = { x: 66, z }, end = { x: 84, z };
+    const route = gps.findPath(start, end);
+    let support = city.getPlayerGroundSurface(start.x, z), crossed = false;
+    let feet = { ...start, y: support.height };
+    assert.ok(route.length > 2);
+    for (let segment = 1; segment < route.length; segment++) {
+      const a = route[segment - 1], b = route[segment];
+      const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / .1);
+      for (let i = 1; i <= steps; i++) {
+        const x = a.x + (b.x - a.x) * i / steps, pz = a.z + (b.z - a.z) * i / steps;
+        support = city.getPlayerGroundSurface(x, pz, { from: feet, surface: support, headHeight: 1.85 });
+        assert.equal(support.layer, 'ground');
+        assert.equal(support.allowedX, undefined, `el GPS entra en la cuña en ${x},${pz}`);
+        assert.equal(city.getWaterInfo(x, pz), null);
+        assert.ok(Math.abs(pz - z) < 12, 'el cruce se mantiene en el mismo acceso');
+        crossed ||= Number.isFinite(support.ceilingY);
+        feet = { x, z: pz, y: support.height };
+      }
+    }
+    assert.ok(crossed);
+  }
+});
+
 test('el GPS llega a la isla del Portal del Centro por la extensión norte', () => {
   assert.equal(gps.setWaypoint({ x: 75, z: -30 }, START, 0), true);
   assertWalkable(gps.route);
@@ -161,7 +186,13 @@ test('el GPS rodea el lago y no usa el tablero elevado', () => {
   assert.equal(gps.isRoutable(75, 262), false);
   assert.equal(gps.setWaypoint({ x: 75, z: 300 }, { x: 75, z: 225 }, 0), true);
   assertWalkable(gps.route);
-  for (const p of gps.route) assert.ok(city.getGroundHeight(p.x, p.z) < 1.2);
+  for (const p of gps.route) {
+    // En la orilla seca se puede cruzar bajo el tablero; la cota de la calzada superior allí es distinta.
+    const support = city.getPlayerGroundSurface(p.x, p.z, { from: { ...p, y: 0 }, surface: { layer: 'ground' } });
+    assert.equal(support.layer, 'ground');
+    assert.ok(support.height < 1.2);
+    assert.equal(city.getWaterInfo(p.x, p.z), null);
+  }
 });
 
 test('el GPS prefiere andenes y cruces antes que caminar por la calzada', () => {

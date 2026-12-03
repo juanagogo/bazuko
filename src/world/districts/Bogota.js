@@ -64,8 +64,8 @@ import { setD69ReflectionQuality } from '../bogota/D69Reflections.js';
 import { dressAsphalt, followAsphaltNight, setAsphaltWetness } from '../bogota/AsphaltDressing.js';
 import { buildColpatria, COLPATRIA, COLPATRIA_ANNEX, BUS_DETOUR, busPathX, southBusPathX } from '../bogota/Colpatria.js';
 import { vestirTorres } from '../bogota/fachadaTorres.js';
-import { VIADUCT, buildColpatriaViaduct, viaductHeight, viaductSurface } from '../bogota/ColpatriaViaduct.js';
-import { TERMINAL, inTerminal, terminalGroundHeight, buildTransitTerminal, crossesIslandEdge, crowdsIslandPole, islandAisleX, underTerminalRoof } from '../bogota/TransitTerminal.js';
+import { VIADUCT, buildColpatriaViaduct, viaductHeight, viaductSurface, viaductTrianglesInBounds } from '../bogota/ColpatriaViaduct.js';
+import { TERMINAL, inTerminal, terminalGroundHeight, terminalCeilingHeight, buildTransitTerminal, crossesIslandEdge, crowdsIslandPole, islandAisleX, underTerminalRoof } from '../bogota/TransitTerminal.js';
 import { LAKE_BRIDGE, LAKE_PARK, onLakeBridge, bridgeHeight, buildLakeWater, buildLakeTerrain,
   inLakeTerrain, lakeTerrainHeight, lakeWaterInfo, LAKE_LOOKOUTS } from '../bogota/LakePark.js';
 import { createLakeWaterMaterial } from '../bogota/LakeWaterMaterial.js';
@@ -121,6 +121,7 @@ const SHARED_FACADE_MAPS = ['emissiveMap', 'bumpMap', 'roughnessMap'];
 
 // Del tablero del puente al piso, para que quepa una persona debajo: la losa mide .71 m.
 const DECK_HEADROOM = 2.8;
+const DECK_DEPTH = VIADUCT.pavementDepth + VIADUCT.thickness;
 const EAST_PEDESTRIANS = 14;
 // Peatones de la ciudad, sin contar a los vendedores.
 const TOTAL_PEDESTRIANS = 80;
@@ -1238,8 +1239,12 @@ export class Bogota {
   }
 
   getGroundHeight(x, z) {
-    if (inTerminal(x,z)) return terminalGroundHeight(x,z);
     if (onLakeBridge(x, z)) return bridgeHeight(z);
+    return this._streetHeight(x, z);
+  }
+
+  _streetHeight(x, z) {
+    if (inTerminal(x,z)) return terminalGroundHeight(x,z);
     const lakeGround = this._lakeGroundHeight(x, z);
     if (lakeGround !== null) return lakeGround;
     const steps = churchStepHeight(x, z);
@@ -1276,23 +1281,65 @@ export class Bogota {
     return this.getGroundHeight(x, z);
   }
 
+  getFallDeckTriangles(x0, z0, x1, z1) {
+    return viaductTrianglesInBounds(x0, z0, x1, z1);
+  }
+
+  _viaductOpening(x, z, deck = viaductSurface(x, z)) {
+    return deck === null ? Infinity : deck - DECK_DEPTH - this._streetHeight(x, z);
+  }
+
+  // Las dos rampas bajas son rectas. Detener la componente que entra en la cuña y dejar deslizar la otra.
+  _limitUnderViaduct(x, z, from, minOpening, oldOpening) {
+    const fits = (px, pz) => this._viaductOpening(px, pz) >= minOpening - 1e-7;
+    let t = 0, end = 1;
+    if (oldOpening > minOpening + 1e-5) {
+      for (let i = 0; i < 14; i++) {
+        const mid = (t + end) / 2;
+        if (fits(from.x + (x - from.x) * mid, from.z + (z - from.z) * mid)) t = mid;
+        else end = mid;
+      }
+    }
+    let allowedX = from.x + (x - from.x) * t, allowedZ = from.z + (z - from.z) * t;
+    if (fits(x, allowedZ)) allowedX = x;
+    if (fits(allowedX, z)) allowedZ = z;
+    return { allowedX, allowedZ };
+  }
+
   /** Superficie de apoyo del jugador; el salto conserva la capa de despegue. */
-  getPlayerGroundSurface(x, z, { from, grounded = true, surface = null } = {}) {
-    const tileX = Math.round(x / T), tileZ = Math.round(z / T);
-    const ground = { height: inTerminal(x, z) ? terminalGroundHeight(x, z)
-      : this._lakeGroundHeight(x, z) ?? churchStepHeight(x, z) ?? tileGroundHeight(this.map[tileZ]?.[tileX], tileX, tileZ), layer: 'ground' };
+  getPlayerGroundSurface(x, z, { from, grounded = true, surface = null, headHeight = 0 } = {}) {
+    const ground = { height: this._streetHeight(x, z), layer: 'ground' };
     const deck = viaductSurface(x, z);
     const feetY = from?.y ?? surface?.height ?? ground.height;
     if (deck !== null) {
       // A pie se accede por una rampa cercana a los pies. En un salto desde
       // el tablero, comprobar también el apoyo anterior: al correr cuesta
       // arriba, la nueva pendiente puede superar los pies durante este paso.
-      const entersOnFoot = grounded && Math.abs(deck - feetY) < .6;
       const previousDeck = from ? viaductSurface(from.x, from.z) : null;
       const abovePreviousDeck = previousDeck !== null && feetY >= previousDeck - 1e-7;
+      const fromBelow = previousDeck !== null && !abovePreviousDeck && surface?.layer !== 'viaduct';
+      const entersOnFoot = grounded && !fromBelow && Math.abs(deck - feetY) < .6;
       const landsOnDeck = !grounded && surface?.layer === 'viaduct' &&
         (deck <= feetY + 1e-7 || abovePreviousDeck);
       if (entersOnFoot || landsOnDeck) return { height: deck, layer: 'viaduct' };
+      const underside = deck - DECK_DEPTH, opening = underside - ground.height;
+      if (headHeight > 0 && from && feetY < deck && opening < headHeight && (x !== from.x || z !== from.z)) {
+        const oldOpening = this._viaductOpening(from.x, from.z, previousDeck);
+        // Quien ya apareció encajado conserva la salida hacia más espacio, incluso hacia el costado.
+        const minimum = Math.min(headHeight, oldOpening);
+        if (opening < minimum - 1e-7) {
+          const limit = this._limitUnderViaduct(x, z, from, minimum, oldOpening);
+          const support = this.getPlayerGroundSurface(limit.allowedX, limit.allowedZ, { from, grounded, surface });
+          return Object.assign(support, limit);
+        }
+      }
+      if (feetY < underside) {
+        ground.ceilingY = underside;
+        if (previousDeck !== null) ground.ceilingRise = deck - previousDeck;
+      }
+    } else if (inTerminal(x, z)) {
+      const ceiling = terminalCeilingHeight(x, z);
+      if (ceiling !== null && feetY < ceiling) ground.ceilingY = ceiling;
     }
     const footSupport = grounded ? churchFootSupport(x, z) : null;
     if (footSupport) ground.footSupport = footSupport;
@@ -1641,8 +1688,10 @@ export class Bogota {
           if (crowdsIslandPole(tx * T, tz * T)) return Infinity;
           return type !== 'road' ? 1 : tz === -29 || tz === -1 ? 1.3 : 8;
         }
-        if (rules.isBlocked(tx, tz) || caracas?.blocked(tx * T, tz * T) || this.getGroundHeight(tx * T, tz * T) > 1.2 ||
-          postBlocks(tx * T, tz * T)) return Infinity;
+        const x = tx * T, z = tz * T;
+        if (rules.isBlocked(tx, tz) || caracas?.blocked(x, z) || this._streetHeight(x, z) > 1.2 ||
+          (onLakeBridge(x, z) && this.getWaterInfo(x, z)) || postBlocks(x, z)) return Infinity;
+        if ((z <= VIADUCT.crestStart || z >= VIADUCT.crestEnd) && this._viaductOpening(x, z) < DECK_HEADROOM - DECK_DEPTH) return Infinity;
         if (type === 'road' || type === 'busway') return (caracas?.marked(tx, tz) ?? rules.isCrossing(tx, tz)) ? 1.3 : 8;
         return type === 'grass' && inUrbanPark(tx, tz) ? 1.2 : 1;
       }

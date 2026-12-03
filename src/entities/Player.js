@@ -17,7 +17,7 @@ import { WATER_MOVEMENT, WaterMovement } from '../systems/WaterMovement.js';
 import { WEAPONS, DEFAULT_WEAPON } from '../data/weapons.js';
 import { SMOKE_DURATION, PUFF_INTERVAL, FIRST_PUFF, PUFF, PUFF_LENGTH, isExhaling, smokable, SmokePuffs } from '../character/smoking.js';
 import { BASUCO, BASUCO_LENGTH, BASUCO_TOTAL, isBasucoExhaling } from '../character/pipe.js';
-import { HARD_LANDING, JUMP, hardBrake, hardLanding, hardSlide, landingDuration, landingImpact, smoothstep, stepVertical, timeToGround } from '../character/jumpMotion.js';
+import { HARD_LANDING, JUMP, hardBrake, hardLanding, hardSlide, landingDuration, landingImpact, smoothstep, stepVertical, timeToCeiling, timeToGround } from '../character/jumpMotion.js';
 
 const shortestTurn = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 // El protagonista vive en la calle: anda cansado aunque tenga energía.
@@ -869,14 +869,20 @@ export class Player {
       vehicleYaw = cart?.isAttached ? cart.limitPlayerMove(before, this.position, yaw, nextYaw)
         : this.ridingBike.limitPlayerMove(before, this.position, yaw, nextYaw, collisions, dt);
     }
-    this.speed = dt > 0 ? before.distanceTo(this.position) / dt : 0;
     this.isGrounded ??= true;
     this.jumpVelocity ??= 0;
+    // De la planta a la coronilla con pelo, en las unidades de cada modelo antes de su escala de escena.
+    const headHeight = (this.modelKind === 'realista' ? 1.70 : 1.605) * (this.character.group?.scale.y ?? 1);
     const resolved = typeof groundHeight === 'function'
       ? groundHeight(this.position.x, this.position.z, {
-        from: before, grounded: wasGrounded, surface: this.groundSurface
+        from: before, grounded: wasGrounded, surface: this.groundSurface, headHeight
       }) : 0;
     const surface = typeof resolved === 'number' ? { height: resolved, layer: 'ground' } : resolved;
+    if (surface?.allowedX !== undefined) {
+      this.position.x = surface.allowedX;
+      this.position.z = surface.allowedZ;
+    }
+    this.speed = dt > 0 ? before.distanceTo(this.position) / dt : 0;
     const groundY = Number.isFinite(surface?.height) ? surface.height : 0;
     // En una rampa el piso de debajo sube (o baja) mientras avanza: el tiempo hasta el suelo y el golpe lo cuentan.
     // Un bordillo, un escalón o un borde no son rampa: cambian más que `JUMP.rampSlope` por metro de avance, o la
@@ -941,8 +947,27 @@ export class Player {
       this._airPeak = this.position.y;
     } else if (!this.isGrounded) {
       if (wasGrounded) this._airPeak = this.position.y;
-      const floaty = this._launchSpeed > 0;
+      let floaty = this._launchSpeed > 0;
       stepVertical(v, y, vy, left, floaty);
+      if (dt > 0 && Number.isFinite(surface?.ceilingY)) {
+        const limit = surface.ceilingY - headHeight, rate = (surface.ceilingRise ?? 0) / dt;
+        let hit = timeToCeiling(limit - rate * left - y, vy, floaty, rate);
+        // Un toque corto puede haber alcanzado el techo antes del recorte de impulso dentro de este cuadro.
+        if (left < dt) {
+          const beforeCut = timeToCeiling(limit - rate * dt - this.position.y, this.jumpVelocity, true, rate);
+          if (beforeCut <= dt - left) hit = beforeCut - (dt - left);
+        }
+        if (hit <= left) {
+          left -= hit;
+          y = Math.max(groundY, limit - rate * left);
+          vy = Math.min(0, rate);
+          this._airPeak = Math.max(this._airPeak, y);
+          this._launchSpeed = 0;
+          this._jumpCut = true;
+          floaty = false;
+          stepVertical(v, y, vy, left, floaty);
+        }
+      }
       this.position.y = v.y;
       this.jumpVelocity = v.vy;
       this._airPeak = Math.max(this._airPeak, this.position.y);

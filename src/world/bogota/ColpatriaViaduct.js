@@ -5,7 +5,7 @@ import { LAKE_BRIDGE, bridgeHeight } from './LakePark.js';
 import { vestirDeConcreto, vestirTablero, vestirBarrera, vestirPilar } from './concretoViaducto.js';
 import { OrientedBox } from '../../utils/OrientedBox.js';
 
-export const VIADUCT = Object.freeze({ start: 15.43, crestStart: 39, rampEase: 1, crestEnd: 280, join: 220, end: LAKE_BRIDGE.z1, rise: BRIDGE_RISE, connectionHeight: BRIDGE_DECK_HEIGHT, width: 14, landingWidth: 14, thickness: .65 });
+export const VIADUCT = Object.freeze({ start: 15.43, crestStart: 39, rampEase: 1, crestEnd: 280, join: 220, end: LAKE_BRIDGE.z1, rise: BRIDGE_RISE, connectionHeight: BRIDGE_DECK_HEIGHT, width: 14, landingWidth: 14, pavementDepth: .06, thickness: .65 });
 export function viaductHeight(z) {
   const b = VIADUCT;
   if (z <= b.start) return .02;
@@ -58,7 +58,7 @@ function indexSurface() {
     for (const [p, q, r] of [[a, b, c], [b, d, c]]) {
       const den = (q.z - r.z) * (p.x - r.x) + (r.x - q.x) * (p.z - r.z);
       if (Math.abs(den) < 1e-9) continue;
-      const triangle = { p, q, r, den, station: t,
+      const triangle = { p, q, r, den, station: t, thickness: VIADUCT.pavementDepth + VIADUCT.thickness,
         minX: Math.min(p.x, q.x, r.x) - 1e-4, maxX: Math.max(p.x, q.x, r.x) + 1e-4,
         minZ: Math.min(p.z, q.z, r.z) - 1e-4, maxZ: Math.max(p.z, q.z, r.z) + 1e-4 };
       for (let cell = Math.floor(triangle.minZ / SURFACE_CELL); cell <= Math.floor(triangle.maxZ / SURFACE_CELL); cell++) {
@@ -68,6 +68,18 @@ function indexSurface() {
     }
   }
   return cells;
+}
+
+/** Triángulos de tablero que pueden tocar un cuerpo, conservando ambas cotas del viaducto. */
+export function viaductTrianglesInBounds(x0, z0, x1, z1) {
+  const triangles = new Set();
+  surfaceCells ??= indexSurface();
+  for (let cell = Math.floor(z0 / SURFACE_CELL); cell <= Math.floor(z1 / SURFACE_CELL); cell++) {
+    for (const t of surfaceCells.get(cell) ?? []) {
+      if (x0 <= t.maxX && x1 >= t.minX && z0 <= t.maxZ && z1 >= t.minZ) triangles.add(t);
+    }
+  }
+  return triangles;
 }
 
 /** Cota de los triángulos dibujados, con el mismo orden y tolerancia de bordes. */
@@ -114,7 +126,7 @@ export function buildColpatriaViaduct(map, { pavement: streetAsphalt = null, gro
     // Prisma extruido del mismo contorno: una caja inclinada puede atravesar la
     // calzada cuando varían simultáneamente el ancho, la pendiente y el eje.
     const prism = new THREE.BufferGeometry(), vertices = [];
-    for (const depth of [.06, .06 + VIADUCT.thickness]) for (const p of [a,b,c,d]) vertices.push(p.x,p.y-depth,p.z);
+    for (const depth of [VIADUCT.pavementDepth, VIADUCT.pavementDepth + VIADUCT.thickness]) for (const p of [a,b,c,d]) vertices.push(p.x,p.y-depth,p.z);
     prism.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
     prism.setAttribute('uv', new THREE.Float32BufferAttribute(vertices.flatMap((value, i) => i % 3 === 0 ? [value / 14, vertices[i + 2] / 14] : []), 2));
     // Por debajo se ve la losa con sus juntas y por el canto los chorreones: las UV siguen el eje del puente.

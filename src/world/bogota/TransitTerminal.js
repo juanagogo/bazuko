@@ -77,6 +77,8 @@ export function paintTerminalEntrance(map) {
 
 const X_WEST = 73, X_EAST = 77, Z_NORTH = -50, Z_SOUTH = -10, FLOOR = TERMINAL.platformY, FLOOR_REPEAT = 3.6;
 const WALL_WEST = 73.12, WALL_EAST = 76.88, DOOR_HEAD = 3.02, FRIEZE_TOP = 3.4, CEILING = 3.42;
+/** Cara inferior del cielo raso sobre la isla de embarque. */
+export const terminalCeilingHeight = (x, z) => x >= WALL_WEST && x <= WALL_EAST && z >= Z_NORTH && z <= Z_SOUTH ? CEILING : null;
 const ROOF_HALF = 2.92, ROOF_EAVE = 3.95, ROOF_RISE = .74;
 const roofY = x => ROOF_EAVE + ROOF_RISE * (1 - ((x - TERMINAL.x) / ROOF_HALF) ** 2);
 /** ¿Queda bajo la cubierta del andén? */
