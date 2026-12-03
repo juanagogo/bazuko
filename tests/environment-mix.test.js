@@ -5,24 +5,48 @@ import * as THREE from 'three';
 import { EnvironmentMix } from '../src/core/Renderer.js';
 import { SceneManager } from '../src/core/Scene.js';
 
+const sizes = [256, 128, 64, 32, 16, 8];
+// PMREMGenerator r187 guarda la irradiancia difusa en 8×8. Sus mipmaps incluyen el nivel base.
 const baked = () => {
-  const texture = new THREE.Texture({ width: 384, height: 512 });
-  texture.mapping = THREE.CubeUVReflectionMapping;
-  return texture;
+  const target = new THREE.WebGLCubeRenderTarget(sizes[0], {
+    type: THREE.HalfFloatType, colorSpace: THREE.LinearSRGBColorSpace,
+    minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: false, depthBuffer: false
+  });
+  target.texture.mipmaps = sizes.map(size => ({ width: size, height: size }));
+  target.texture.isPMREMTexture = true;
+  return target;
 };
 const fakeGl = () => ({
-  drawn: [], target: 'el de antes',
+  drawn: [], target: 'el de antes', face: 4, level: 2,
   getRenderTarget() { return this.target; },
-  setRenderTarget(target) { this.target = target; },
-  render() { this.drawn.push(this.target); }
+  getActiveCubeFace() { return this.face; },
+  getActiveMipmapLevel() { return this.level; },
+  setRenderTarget(target, face, level) { Object.assign(this, { target, face, level }); },
+  render(box, camera) {
+    const direction = camera.getWorldDirection(new THREE.Vector3()).toArray().map(n => Math.round(n) || 0);
+    this.drawn.push({ target: this.target, face: this.face, level: this.level, direction,
+      viewport: this.target.viewport.toArray(), sourceLod: box.material.uniforms.sourceLod.value });
+  }
 });
 
-test('la mezcla es una sola textura del tamaño de los mapas, lista para los materiales', () => {
-  const mix = new EnvironmentMix(fakeGl(), baked(), baked()), texture = mix.texture;
-  assert.equal(texture.mapping, THREE.CubeUVReflectionMapping, 'Three solo la lee como mapa si lleva este tipo');
-  assert.deepEqual([mix.target.width, mix.target.height], [384, 512]);
+test('las seis caras de cada rugosidad se mezclan en un cubo PMREM que los materiales pueden reutilizar', () => {
+  const gl = fakeGl(), day = baked(), night = baked(), mix = new EnvironmentMix(gl, day, night), texture = mix.texture;
+  assert.ok(mix.target.isWebGLCubeRenderTarget && texture.isCubeTexture && texture.isPMREMTexture);
+  assert.equal(texture.mapping, THREE.CubeReflectionMapping);
+  assert.equal(texture.type, THREE.HalfFloatType);
+  assert.equal(texture.colorSpace, THREE.LinearSRGBColorSpace);
+  assert.equal(texture.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(texture.generateMipmaps, false, 'una reducción automática borraría el filtrado de rugosidad');
+  assert.deepEqual(texture.mipmaps, day.texture.mipmaps);
+  assert.deepEqual([mix.target.width, mix.target.height], [256, 256]);
   assert.equal(mix.target.depthBuffer, false);
-  mix.update(1); mix.update(.3); mix.update(0);
+  const directions = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  mix.update(.3);
+  assert.deepEqual(gl.drawn, sizes.flatMap((size, level) => directions.map((direction, face) => ({
+    target: mix.target, face, level, direction, viewport: [0, 0, size, size], sourceLod: level
+  }))));
+  assert.deepEqual(mix.target.viewport.toArray(), [0, 0, 256, 256]);
+  mix.update(1); mix.update(0);
   assert.equal(mix.texture, texture, 'al no cambiar de textura ningún material busca programa');
 });
 
@@ -38,9 +62,42 @@ test('solo dibuja cuando el cambio se notaría, llega a los extremos y devuelve 
   assert.equal(mix.update(0), true, 'el extremo se alcanza aunque el último paso sea mínimo');
   assert.equal(mix.update(.0005), false);
   assert.equal(mix.update(1), true);
-  assert.equal(gl.drawn.length, 5);
-  assert.ok(gl.drawn.every(target => target === mix.target));
-  assert.equal(gl.target, 'el de antes');
+  assert.equal(gl.drawn.length, 5 * 6 * sizes.length);
+  assert.deepEqual([gl.target, gl.face, gl.level], ['el de antes', 4, 2]);
+});
+
+test('si una cara falla, devuelve el destino y repinta toda la mezcla aunque se recupere la hora anterior', t => {
+  const gl = fakeGl(), mix = new EnvironmentMix(gl, baked(), baked());
+  mix.update(.2);
+  const render = gl.render;
+  const fallo = t.mock.method(gl, 'render', function (box, camera) {
+    if (this.face === 3 && this.level === 1) throw new Error('dibujo interrumpido');
+    render.call(this, box, camera);
+  });
+  assert.throws(() => mix.update(.8), /dibujo interrumpido/);
+  assert.deepEqual([gl.target, gl.face, gl.level], ['el de antes', 4, 2]);
+  assert.deepEqual(mix.target.viewport.toArray(), [0, 0, 256, 256]);
+  fallo.mock.restore();
+  gl.drawn.length = 0;
+  assert.equal(mix.update(.2), true);
+  assert.equal(gl.drawn.length, 6 * sizes.length);
+});
+
+test('cambiar los mapas libera sus destinos y conservar la textura permite restaurarla con la misma hora', () => {
+  const gl = fakeGl(), day = baked(), night = baked(), nextDay = baked(), nextNight = baked();
+  const mix = new EnvironmentMix(gl, day, night), texture = mix.texture, released = [];
+  for (const resource of [day, night, nextDay, nextNight, mix.target, mix.box.geometry, mix.material]) {
+    resource.addEventListener('dispose', () => released.push(resource));
+  }
+  mix.update(.5);
+  mix.setMaps(nextDay, nextNight);
+  assert.deepEqual(released, [day, night]);
+  assert.equal(mix.material.uniforms.dayMap.value, nextDay.texture);
+  assert.equal(mix.material.uniforms.nightMap.value, nextNight.texture);
+  assert.equal(mix.update(.5), true);
+  assert.equal(mix.texture, texture);
+  mix.dispose();
+  assert.deepEqual(released, [day, night, nextDay, nextNight, mix.target, mix.box.geometry, mix.material]);
 });
 
 test('el atardecer y el amanecer funden el entorno sin saltos y sin tocar scene.environment', () => {

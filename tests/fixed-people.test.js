@@ -6,7 +6,7 @@ import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { insideTower } from '../src/world/bogota/EastZones.js';
 
 // La ciudad real, armada entera; solo se sustituyen las texturas y la carga de modelos.
-const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
+const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), roughnessMap: null, emissiveMap: new THREE.Texture() });
 const replacements = { ...textures };
 for (const name of ['asphalt', 'sidewalk', 'brick', 'facade', 'roofTiles', 'slab', 'cardboard', 'trashBag', 'dirt', 'concrete']) replacements[name] = textureSet;
 for (const name of ['radialSprite', 'lightbox', 'neon']) replacements[name] = () => new THREE.Texture();
@@ -49,9 +49,10 @@ function bodyInsideStatic(x, y, z, radius) {
   });
 }
 
-test('siguen siendo 88 personas: 8 vendedores y, de los otros 80, entre 15 y 20 se quedan en su sitio', () => {
-  assert.equal(everyone.length, 88);
-  assert.equal(vendors.length, 8);
+test('la plaza conserva su vendedora, los ocho puestos ambulantes y los 80 peatones', () => {
+  assert.equal(everyone.length, 89);
+  assert.equal(vendors.length, 9);
+  assert.ok(vendors.includes(city.favorStall.attendant));
   assert.ok(fixed.length >= 15 && fixed.length <= 20, `${fixed.length} fijos`);
   assert.equal(walkers.length + fixed.length, 80);
   assert.ok(new Set(fixed.map(npc => npc.fijo.stance)).size >= 5, 'hay sentados, dormidos, quien pide, quien conversa…');
