@@ -44,7 +44,7 @@ export function openMissionsModal(game) {
 
           const foot = el('div', { class: 'missions-card-foot' },
             el('span', { class: 'missions-card-prog cifra', text: `${m.progress} de ${m.target} (${pct} %)` }),
-            el('span', { class: 'missions-card-reward', text: `+${cop(m.reward?.dinero ?? 0)} · +${m.reward?.xp ?? 0} XP · +${m.reward?.animo ?? 0} Ánimo` })
+            el('span', { class: 'missions-card-reward', text: `+${cop(m.reward?.dinero ?? 0)}, +${m.reward?.animo ?? 0} ánimo${m.reward?.xp > 0 ? ', práctica para la próxima maña' : ''}` })
           );
 
           return el('div', { class: `missions-card${isDone ? ' is-done' : ''}` }, head, desc, bar, foot);
@@ -52,6 +52,18 @@ export function openMissionsModal(game) {
       : el('p', { class: 'empty', text: 'No hay misiones disponibles por hoy.' });
 
     const body = el('div', { class: 'missions-modal-body' }, summaryText, missionCards);
+    const favor = game.plazaFavor;
+    if (favor?.journal) {
+      const destination = favor.destination;
+      body.append(el('section', { class: 'missions-card' },
+        el('strong', { class: 'missions-card-title', text: 'Una canasta para el comedor' }),
+        el('p', { class: 'missions-card-desc', text: favor.journal }),
+        destination && button(favor.phase === 'carrying' ? 'Marcar el comedor en el mapa' : 'Marcar el puesto en el mapa', { onClick: () => {
+          game.setGpsWaypoint(destination);
+          game.menu.close();
+        } })
+      ));
+    }
 
     const foot = [
       el('span', { class: 'menu__money', text: `Día ${day}` }),
@@ -67,7 +79,7 @@ export function openMissionsModal(game) {
   game._missionsModalOpen = true;
   game.menu.open({
     title: 'Misiones del día',
-    sub: 'Supervivencia diaria en Bogotá: cumpla tareas para ganar plata, experiencia y ánimo.',
+    sub: 'Cumpla las misiones para ganar plata, levantar el ánimo y practicar sus mañas.',
     ic: 'pin',
     render,
     onClose: () => {
