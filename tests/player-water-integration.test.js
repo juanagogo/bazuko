@@ -24,10 +24,17 @@ function fixture(x, y, z, energy = 100) {
 for (const dt of [1 / 60, .1]) {
   test(`caminar de la orilla al lago y regresar conserva apoyo y flotación, dt=${dt}`, () => {
     const { player, input, tick } = fixture(22, city.getGroundHeight(22, 262), 262);
+    const pasoEnOrilla = () => {
+      tick(dt);
+      if (!player.isGrounded) return;
+      const agua = city.getWaterInfo(player.position.x, player.position.z);
+      const piesMojados = !!agua && player.position.y <= agua.surfaceY - WATER_MOVEMENT.walkContactDepth;
+      assert.equal(player.inWater, piesMojados, `contacto al pisar la orilla en X=${player.position.x}`);
+    };
     input.axis.x = 1;
     let sawWading = false, sawSwimming = false;
     for (let t = 0; t < 13; t += dt) {
-      tick(dt);
+      pasoEnOrilla();
       sawWading ||= player.inWater && !player.isSwimming;
       sawSwimming ||= player.isSwimming;
       if (player.isSwimming) assert.ok(player.position.y > -2, 'flota cerca de superficie, no camina por el fondo');
@@ -35,7 +42,7 @@ for (const dt of [1 / 60, .1]) {
     assert.ok(sawWading && sawSwimming);
     assert.ok(player.position.x > 40);
     input.axis.x = -1;
-    for (let t = 0; t < 15; t += dt) tick(dt);
+    for (let t = 0; t < 15; t += dt) pasoEnOrilla();
     assert.ok(player.position.x < 25, 'puede alcanzar tierra usando WASD');
     assert.equal(player.inWater, false);
     assert.equal(player.isSwimming, false);

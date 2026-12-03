@@ -56,7 +56,7 @@ export class WaterMovement {
 
   update(dt, {
     water = null, feetY = 0, verticalVelocity = 0, grounded = false,
-    groundY = 0, surfaceLayer = 'ground', moving = false, running = false,
+    groundY = feetY, surfaceLayer = 'ground', moving = false, running = false,
     energy = 100, speed = 0, floaty = false
   } = {}) {
     dt = clamp(finite(dt, 0), 0, .1);
@@ -72,15 +72,16 @@ export class WaterMovement {
       groundY > surfaceY + .1 && feetY >= groundY - .2;
     const fallsIntoWater = validWater && !supportedAbove && !grounded && verticalVelocity <= 0 && dt > 0;
     // El chapuzón y la flotación comienzan a distintas profundidades del mismo arco de caída.
-    const endY = fallsIntoWater ? stepVertical(this._air, feetY, verticalVelocity, dt, floaty).y : feetY;
+    let endY = grounded ? groundY : feetY;
+    if (fallsIntoWater) endY = stepVertical(this._air, feetY, verticalVelocity, dt, floaty).y;
     const entryY = surfaceY - WATER_MOVEMENT.walkContactDepth;
-    const contact = validWater && !supportedAbove && Math.min(feetY, endY) <= entryY;
+    const contact = validWater && !supportedAbove && (grounded ? endY : Math.min(feetY, endY)) <= entryY;
     const enoughDepth = depth >= (previous === 'swimming' ? WATER_MOVEMENT.swimExitDepth : WATER_MOVEMENT.swimEnterDepth);
     const contactY = surfaceY - WATER_MOVEMENT.swimContactDepth;
     const swimming = contact && enoughDepth && (previous === 'swimming' || endY <= contactY);
     const entered = previous === 'dry' && contact;
     let entryVelocity = verticalVelocity;
-    if (entered && feetY > entryY) {
+    if (entered && fallsIntoWater && feetY > entryY) {
       const atSurface = timeToGround(feetY - entryY, verticalVelocity, floaty);
       entryVelocity = stepVertical(this._air, feetY, verticalVelocity, atSurface, floaty).vy;
     }
@@ -90,7 +91,7 @@ export class WaterMovement {
 
     if (swimming) {
       let waterTime = dt;
-      if (feetY > contactY && previous !== 'swimming') {
+      if (fallsIntoWater && feetY > contactY && previous !== 'swimming') {
         const untilContact = Math.min(dt, timeToGround(feetY - contactY, verticalVelocity, floaty));
         resultY = contactY;
         resultVelocity = stepVertical(this._air, feetY, verticalVelocity, untilContact, floaty).vy;

@@ -885,6 +885,15 @@ export class Player {
       this._groundSlope = sloped ? slope : 0;
       ramp.x = this.position.x; ramp.z = this.position.z; ramp.y = groundY; ramp.slope = slope; ramp.known = true;
     }
+    // Al despegar se conserva la capa de apoyo, no la altura cambiante del cuerpo.
+    // Así un salto bajo un puente no se convierte en una entrada al tablero.
+    if (wasGrounded && !this.isGrounded) this.groundSurface = surface;
+    if (this.isGrounded && typeof groundHeight === 'function' && before.y - groundY > .6) {
+      this.isGrounded = false;
+      this.jumpVelocity = 0;
+      this._launchSpeed = 0;
+      this._airPeak = before.y;
+    }
     const water = typeof waterInfo === 'function' ? waterInfo(this.position.x, this.position.z) : null;
     this.waterFrame = this.waterMovement.update(dt, {
       water, feetY: this.position.y, verticalVelocity: this.jumpVelocity, grounded: this.isGrounded, floaty: this._launchSpeed > 0,
@@ -898,15 +907,6 @@ export class Player {
       this.melee.cancel();
       this.action = null;
       this.actionTimer = 0;
-    }
-    // Al despegar se conserva la capa de apoyo, no la altura cambiante del cuerpo.
-    // Así un salto bajo un puente no se convierte en una entrada al tablero.
-    if (wasGrounded && !this.isGrounded) this.groundSurface = surface;
-    if (!this.waterFrame.handlesVertical && this.isGrounded && typeof groundHeight === 'function' && before.y - groundY > .6) {
-      this.isGrounded = false;
-      this.jumpVelocity = 0;
-      this._launchSpeed = 0;
-      this._airPeak = before.y;
     }
     if (this.waterFrame.handlesVertical) {
       this.position.y = this.waterFrame.feetY;
