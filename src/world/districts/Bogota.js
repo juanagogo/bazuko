@@ -400,11 +400,13 @@ export class Bogota {
       },
       acceptsGpsArrival(_from, target) { return target === this; }
     };
+    // Los gestos de este puesto tienen su propia secuencia. Los UUID del nuevo cuerpo tampoco desplazan el azar de la calle.
+    const idleRandom = TX.rng(this.population.seed ^ 0x706c617a);
     const staff = () => {
-      stand.attendant = this._resident('puesto:verduras-chapinero', home, {
-        arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false,
+      stand.attendant = withVisualRandom(() => this._resident('puesto:verduras-chapinero', home, {
+        arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false, idleRandom,
         fijo: { stance: 'atender', alternas: VENDOR_POSES, techo: true }
-      }, staff);
+      }, staff));
     };
     staff();
   }

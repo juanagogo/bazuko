@@ -3,6 +3,7 @@ import { mock, test } from 'node:test';
 import * as THREE from 'three';
 import * as textures from '../src/world/bogota/textures.js';
 import * as characters from '../src/character/RealisticCharacter.js';
+import { createFavorBasket } from '../src/character/favorBasket.js';
 import { Clock } from '../src/core/Clock.js';
 import { ITEMS } from '../src/data/items.js';
 import { ComedorComunitario, COMEDOR_NAME } from '../src/entities/ComedorComunitario.js';
@@ -31,6 +32,14 @@ mock.module('../src/character/RealisticCharacter.js', { namedExports: { ...chara
 const { Game } = await import('../src/core/game.js');
 const { Player } = await import('../src/entities/Player.js');
 const { Bogota } = await import('../src/world/districts/Bogota.js');
+
+test('construir la canasta y pasarla del puesto a las manos conserva el azar de la calle', t => {
+  const random = t.mock.method(Math, 'random', Math.random);
+  const counter = createFavorBasket(), hands = createFavorBasket();
+  assert.notEqual(counter, hands);
+  assert.equal(counter.geometry, hands.geometry);
+  assert.equal(random.mock.callCount(), 0);
+});
 
 function visit(game, destination) {
   const { player, world, gps, collisions } = game;

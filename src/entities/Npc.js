@@ -24,6 +24,7 @@ import { sideStepRoom } from './npc/steering.js';
 import { seededRandom } from './npc/mind.js';
 
 const any = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const gameRandom = () => Math.random();
 
 // Gritos y quejas de los peatones en Bogotá
 const POOP_SCREAMS = [
@@ -200,11 +201,12 @@ export class Npc {
   /**
    * @param {THREE.Scene} scene
    * @param {THREE.Vector3} position
-   * @param {{ wander?: number, facing?: number, isWalkable?: (x:number, z:number) => boolean, navigation?: object, routeRandom?: () => number, groundHeight?: (x:number, z:number) => number, speed?: number, look?: object, gastada?: boolean, zona?: string, arquetipo?: string, delantal?: 'tinto' | 'fritanga' | null, fijo?: { stance: string, alternas?: string[], techo?: boolean, reach?: number } }} opts
+   * @param {{ wander?: number, facing?: number, isWalkable?: (x:number, z:number) => boolean, navigation?: object, routeRandom?: () => number, idleRandom?: () => number, groundHeight?: (x:number, z:number) => number, speed?: number, look?: object, gastada?: boolean, zona?: string, arquetipo?: string, delantal?: 'tinto' | 'fritanga' | null, fijo?: { stance: string, alternas?: string[], techo?: boolean, reach?: number } }} opts
    */
   constructor(scene, position, opts = {}) {
     this.scene = scene;
     this.routeRandom = opts.routeRandom;
+    this.idleRandom = opts.idleRandom ?? gameRandom;
     this.home = position.clone();
     this.position = position.clone();
     this.wander = opts.wander ?? 0;
@@ -230,12 +232,12 @@ export class Npc {
     this.root.rotation.y = opts.facing ?? Math.random() * Math.PI * 2;
     scene.add(this.root);
     this.target = null;
-    this.wait = this.navigation ? 0 : Math.random() * 6;
+    this.wait = this.navigation ? 0 : this.idleRandom() * 6;
     this.moving = false;
     this.animAcc = 0;
     this._pedestrianMotion = this.person ? { distance: 0, elapsed: 0, angle: 0, reset: false } : null;
     this.animationBudget = 1;
-    this.frame = Math.floor(Math.random() * 3); // reparte los cuadros de animación entre NPC
+    this.frame = Math.floor(this.idleRandom() * 3); // reparte los cuadros de animación entre NPC
     this.lodChar = null;   // liviano (siempre)
     this.fullChar = null;  // completo (precargado; se muestra al acercarse)
     this._fullLoading = null;
@@ -263,7 +265,7 @@ export class Npc {
     this._rain = 0;
     this._playerDist = Infinity;
     this._noseTimer = 0;
-    this._noseCooldown = Math.random() * 3;
+    this._noseCooldown = this.idleRandom() * 3;
     this._dropped = [];        // accesorios que quedaron junto al cuerpo
     this._fallenCane = null;
     this._player = null;
@@ -287,7 +289,7 @@ export class Npc {
     this.fijo = opts.fijo ? {
       stance: opts.fijo.stance, alternas: opts.fijo.alternas ?? null, facing: this.root.rotation.y, low, techo: !!opts.fijo.techo,
       reach: opts.fijo.reach ?? 0, out: false, returnIn: 0, fails: 0, pareja: null, toRest: false, dodging: false,
-      nextPose: CONDUCT.alternateMin + Math.random() * CONDUCT.alternateExtra
+      nextPose: CONDUCT.alternateMin + this.idleRandom() * CONDUCT.alternateExtra
     } : null;
     if (this.fijo) this.stance = this.fijo.stance;
     // En el andén cubierto, el asiento de acero queda un poco más alto que la madera del parque.
@@ -336,7 +338,7 @@ export class Npc {
       this._show(this.lodChar);
       // arranca cada uno en otro punto de la animación para que no se muevan al unísono
       this._posedStance = this._stanceNow();
-      this.character.update(Math.random() * 3, { speed: 0, stance: this._posedStance, style: this.style, action: this.action,
+      this.character.update(this.idleRandom() * 3, { speed: 0, stance: this._posedStance, style: this.style, action: this.action,
         bench: this._bench, ko: smooth(this._koBlend), koPlan: this._koPlan, koFrom: this._koFrom });
       if (this._fallenCane) this.character.setPropVisible?.('baston-calle', false);
     })().catch((e) => { this.loadError = e; console.warn('[Npc] no se pudo crear', e); });
@@ -914,13 +916,13 @@ export class Npc {
     if (!fijo.out) {
       this.root.rotation.y += wrapAngle(fijo.facing - this.root.rotation.y) * Math.min(1, dt * CONDUCT.turn);
       if (fijo.alternas && (fijo.nextPose -= dt) <= 0) {
-        fijo.nextPose = CONDUCT.alternateMin + Math.random() * CONDUCT.alternateExtra;
+        fijo.nextPose = CONDUCT.alternateMin + this.idleRandom() * CONDUCT.alternateExtra;
         const was = this.stance;
-        this.stance = this._pairTurn(fijo.alternas[Math.floor(Math.random() * fijo.alternas.length)]);
+        this.stance = this._pairTurn(fijo.alternas[Math.floor(this.idleRandom() * fijo.alternas.length)]);
         // Terminó de hablar: al rato le contesta el otro, no se quedan los dos callados mirándose.
         const other = fijo.pareja;
         if (was === 'hablar' && this.stance !== 'hablar' && other?.fijo && !other.fijo.out) {
-          other.fijo.nextPose = Math.min(other.fijo.nextPose, PAIR_REPLY + Math.random() * PAIR_REPLY);
+          other.fijo.nextPose = Math.min(other.fijo.nextPose, PAIR_REPLY + this.idleRandom() * PAIR_REPLY);
         }
       }
       return true;
@@ -1072,8 +1074,8 @@ export class Npc {
     if (this._noseCooldown > 0) this._noseCooldown -= dt;
     else if ((ctx.hygiene ?? 100) < CONDUCT.noseHygiene && this._playerDist < CONDUCT.noseRange
       && !this.koState && this.fleeTimer <= 0 && !LOW_STANCES.has(this.stance)) {
-      this._noseTimer = 2 + Math.random() * 2;
-      this._noseCooldown = this._noseTimer + 6 + Math.random() * 8;
+      this._noseTimer = 2 + this.idleRandom() * 2;
+      this._noseCooldown = this._noseTimer + 6 + this.idleRandom() * 8;
       // Con mal olor, el peatón huye corriendo de la peste
       if (!this.isVendor) {
         this._fleeFrom(ctx.player);
@@ -1867,10 +1869,10 @@ export class Npc {
 
     if (this._playerDist < 2.8 && (now - this._lastSpokenTime > 14000)) {
       this._lastSpokenTime = now;
-      if (Math.random() < 0.5) {
+      if (this.idleRandom() < 0.5) {
         const isDirty = (ctx.hygiene ?? 100) < CONDUCT.noseHygiene;
-        const list = isDirty ? BOGOTA_DIRTY_PHRASES : !this.person ? BOGOTA_PHRASES : Math.random() < .65 ? this.person.frases : GREETINGS;
-        const phrase = list[Math.floor(Math.random() * list.length)];
+        const list = isDirty ? BOGOTA_DIRTY_PHRASES : !this.person ? BOGOTA_PHRASES : this.idleRandom() < .65 ? this.person.frases : GREETINGS;
+        const phrase = list[Math.floor(this.idleRandom() * list.length)];
         this.say(phrase);
       }
     }
