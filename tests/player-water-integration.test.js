@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { JUMP } from '../src/character/jumpMotion.js';
+import { WATER_MOVEMENT } from '../src/systems/WaterMovement.js';
 import { Player } from '../src/entities/Player.js';
 import { Bogota } from '../src/world/districts/Bogota.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
@@ -96,4 +98,34 @@ test('la animación recibe vuelo y aterrizaje reales en vez de un temporizador f
   assert.ok(states.some(state => state.action === 'saltar' && state.movement.verticalVelocity < 0));
   assert.ok(states.some(state => state.movement.landing === 1 && state.movement.grounded));
   player.dispose();
+});
+
+test('el chapuzón y la flotación empiezan en el cuadro de contacto a 10, 30, 60 y 120 Hz', () => {
+  const { surfaceY } = city.getWaterInfo(45, 262);
+  const altura = .55, velocidad = -1.3, gravedad = JUMP.fallGravity;
+  const tiempoHasta = profundidad => (velocidad + Math.sqrt(velocidad ** 2 + 2 * gravedad * (altura + profundidad))) / gravedad;
+  const entrada = tiempoHasta(WATER_MOVEMENT.walkContactDepth), nado = tiempoHasta(WATER_MOVEMENT.swimContactDepth);
+  const intensidad = .15 + Math.abs(velocidad - gravedad * entrada) / 9;
+  const alturasFinales = [];
+  for (const hz of [10, 30, 60, 120]) {
+    const { player, tick } = fixture(45, surfaceY + altura, 262);
+    player.isGrounded = false;
+    player.jumpVelocity = velocidad;
+    let entradas = 0, inicioNado = 0;
+    for (let cuadro = 1; cuadro <= hz; cuadro++) {
+      tick(1 / hz);
+      const frame = player.waterFrame;
+      if (frame.entered) {
+        entradas++;
+        assert.equal(cuadro, Math.ceil(entrada * hz), `chapuzón a ${hz} Hz`);
+        assert.ok(Math.abs(frame.entryIntensity - intensidad) < 1e-8, `impacto a ${hz} Hz`);
+      }
+      if (frame.startedSwimming) inicioNado = cuadro;
+    }
+    assert.equal(entradas, 1);
+    assert.equal(inicioNado, Math.ceil(nado * hz));
+    alturasFinales.push(player.position.y);
+    player.dispose();
+  }
+  assert.ok(Math.max(...alturasFinales) - Math.min(...alturasFinales) < .001);
 });

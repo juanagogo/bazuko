@@ -887,7 +887,7 @@ export class Player {
     }
     const water = typeof waterInfo === 'function' ? waterInfo(this.position.x, this.position.z) : null;
     this.waterFrame = this.waterMovement.update(dt, {
-      water, feetY: this.position.y, verticalVelocity: this.jumpVelocity, grounded: this.isGrounded,
+      water, feetY: this.position.y, verticalVelocity: this.jumpVelocity, grounded: this.isGrounded, floaty: this._launchSpeed > 0,
       groundY, surfaceLayer: surface?.layer, moving, running, energy: this.stats?.energia ?? 100, speed: this.speed
     });
     this.isSwimming = this.waterFrame.swimming;
