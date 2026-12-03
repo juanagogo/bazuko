@@ -334,12 +334,21 @@ export const PRUEBAS = [
     }
   },
   {
+    id: 'patrulla',
+    nombre: 'Patrulla de Bogotá',
+    descripcion: 'Mira la patrulla y el uniforme de su acompañante de día o de noche.',
+    async montar(sala, params) {
+      const { montarPatrulla } = await import('./Patrulla.js');
+      return montarPatrulla(sala, params?.get('vehiculo'));
+    }
+  },
+  {
     id: 'vehiculos',
     nombre: 'Flota',
     descripcion: 'Todos los modelos en fila, de día, con la cámara a la altura de los ojos. Pasa de modelo y elige una vista.',
     async montar(sala, params) {
       const { crearMT09 } = await import('../world/bogota/mt09.js');
-      const filas = [...CAR_MODEL_IDS.map(id => ({ id, kind: id === 'buseta' ? 'buseta' : 'carro' })), { id: 'citadino', kind: 'taxi' }, { id: 'sedanPopular', kind: 'taxi' }, { id: 'sedanPopular', kind: 'police' }, { id: 'suv', kind: 'police' }];
+      const filas = [...CAR_MODEL_IDS.map(id => ({ id, kind: id === 'buseta' ? 'buseta' : 'carro' })), { id: 'citadino', kind: 'taxi' }, { id: 'sedanPopular', kind: 'taxi' }, { id: 'sedanPopular', kind: 'police' }, { id: 'todoterrenoPatrulla', kind: 'police' }];
       const cars = filas.map(({ id, kind }, i) => {
         const car = new Car(sala.scene, new THREE.Vector3(i * 9 - 40, 0, -8), 0, { kind, variant: 3 + i * 2, model: id, traffic: true });
         car.marker.visible = false;
