@@ -588,7 +588,8 @@ export const CAR_MODELS = {
     shoulder: [[-2.17, .868], [-1.72, .987], [-1.33, 1.038], [-.70, .991], [.02, .964], [.72, .952], [1.30, 1.021], [1.62, 1.012], [2.17, .88]],
     lowLine: [[-2.17, .687], [-1.81, .69], [-1.55, .816], [-1.12, .806], [-.84, .485], [-.61, .462], [.76, .452], [.97, .792], [1.43, .848], [1.77, .796], [2.17, .803]],
     bottom: [[-2.17, .404], [-1.91, .344], [-1.34, .327], [-.90, .314], [.90, .314], [1.34, .33], [1.88, .344], [2.17, .376]],
-    plan: [[-2.17, .923], [-1.76, .944], [-1.34, .954], [-.82, .937], [.60, .933], [1.33, .951], [1.75, .95], [2.17, .918]],
+    // La chapa bajo los espejos y la manija conserva el alcance de interacción de esta carrocería.
+    plan: [[-2.17, .923], [-1.76, .944], [-1.34, .954], [-.82, .979], [-.12, 1.00065], [.43, .99893], [.88, .9972], [1.33, .951], [1.75, .95], [2.17, .918]],
     flare: .060, rearFlare: .069, flareShoulder: .65, lowDepth: .013, rocker: .08, tuck: .956,
     hoodPress: { root: .81, tip: .66, depth: .026 },
     noseLen: .57, noseN: 3.5, tailLen: .39, tailN: 3.9,
@@ -599,7 +600,7 @@ export const CAR_MODELS = {
     windshield: [.286, 1.1225], backlight: [-2.1154, -1.757], backlightFrit: .046,
     crease: .008, wheel: { rim: 'rimAleacion', width: .215, depth: .03, spokes: 5, rimRatio: .68 },
     mirror: { x: .88, y: 1.17 }, wiper: 2,
-    gaps: { doors: [[-.15, .914], [-1.02, -.15]], hood: 2.04, hatch: [-2.115, -1.738], fuel: [-1.67, .987] },
+    gaps: { doors: [[-.225, .914], [-1.02, -.225]], hood: 2.04, hatch: [-2.115, -1.738], fuel: [-1.67, .987] },
     interior: { dash: .84, seat: .15, rear: -.78, floor: .48, belt: 1.14, hw: .82, height: .56 },
     driver: { x: .17, z: -.40, h: 1.58 },
     cells({ paintRows, R, CELL }) {
@@ -638,7 +639,7 @@ export const CAR_MODELS = {
         const y = body.bottom0(x) + [.021, .049, .066][j], z = body.sideZ(x, y);
         return [x, y, z + (tip ? .009 : [.027, .046, .014][j])];
       }, { color: COLOR.silver, metal: .52, out: [0, .3, 1] });
-      k.handle(-.050, 1.025, 'paint'); k.handle(-.902, 1.061, 'paint');
+      k.handle(-.12, 1.04, 'paint'); k.handle(-.902, 1.061, 'paint');
       k.repeater(1.02, 1.005);
       // Cada riel sale de dos bases oscuras. El tramo de aluminio deja pasar la luz por debajo.
       const railSections = [[-1.53, -.017, -.005, .032], [-1.43, -.015, .072, .057], [-1.05, .022, .096, .053],
@@ -684,7 +685,7 @@ export const CAR_MODELS = {
     wheel: { rim: 'rimAleacion', width: .245, depth: .036, spokes: 6, rimRatio: .6 },
     mirror: { x: 1.044, y: 1.32 }, wiper: 2, taxiRoofX: 0,
     noBumperSeam: true, gaps: { doors: [[.148, 1.207], [-.722, .148]], hood: 2.51, fuel: [-1.097, 1.067] },
-    interior: { dash: 1.04, seat: .40, rear: -.32, floor: .58, belt: 1.25, hw: .82, height: .565 },
+    interior: { dash: 1.04, seat: .40, rear: -.32, back: -.819, floor: .58, belt: 1.25, hw: .82, height: .565 },
     driver: { x: .43, z: -.40, h: 1.70 },
     parts: pickupParts, detail: pickupDetail,
   }),

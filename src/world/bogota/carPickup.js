@@ -1,5 +1,5 @@
 // Piezas estampadas y caja de carga de la doble cabina. Todo se vierte en los lotes que comparte el tráfico.
-import { lerp } from './carLoft.js';
+import { lerp, ROW } from './carLoft.js';
 import { RECT } from './carAtlas.js';
 import { addGrid, bar, box, COLOR, tube } from './carParts.js';
 
@@ -65,18 +65,21 @@ function fenders({ body, b, spec }) {
 }
 
 function cargoBed({ body, b, spec }) {
-  const [rear, front] = spec.bed, floor = .861, half = .766;
+  const [rearStation, frontStation] = spec.bed, floor = .861, half = .766;
+  // La chapa retira la parte alta de la compuerta. El borde del forro toma la posición real de su pliegue.
+  const lips = Array.from({ length: 5 }, (_, i) => body.pos(body.st(lerp(rearStation, frontStation, i / 4)), ROW.T1));
+  const rear = lips[0][0], front = lips[4][0];
   // Fondo corrugado prensado, con los lomos que se acaban antes de alcanzar la compuerta y el mamparo.
   const xs = [rear, rear + .052, front - .052, front], crest = [0, .013, .013, 0];
   addGrid(b.trim, 3, 28, (i, j) => [xs[i], floor + (j % 4 === 1 || j % 4 === 2 ? crest[i] : 0), (2 * j / 28 - 1) * half],
     { mirror: false, out: [0, 1, 0], color: (u, v) => Math.round(v * 28) % 4 === 1 ? COLOR.gray : COLOR.plasticLight });
-  const lip = x => body.edgeZ(x) * .91;
   addGrid(b.trim, 4, 2, (i, j) => {
-    const x = lerp(rear, front, i / 4);
-    return [x, [floor, floor + .080, body.edge(x) - .002][j], [half, lip(x) - .016, lip(x)][j]];
+    const [x, y, z] = lips[i];
+    return [x, [floor, floor + .080, y - .002][j], [half, z - .016, z][j]];
   }, { color: (u, v) => v === 1 ? COLOR.gray : COLOR.plasticLight, out: [0, .1, -1] });
-  for (const [x, direction] of [[rear, 1], [front, -1]]) {
-    addGrid(b.trim, 1, 1, (i, j) => [x, j ? body.edge(x) - .002 : floor, (2 * i - 1) * (j ? lip(x) : half)],
+  for (const [index, direction] of [[0, 1], [4, -1]]) {
+    const [x, y, z] = lips[index];
+    addGrid(b.trim, 1, 1, (i, j) => [x, j ? y - .002 : floor, (2 * i - 1) * (j ? z : half)],
       { color: COLOR.plasticLight, mirror: false, out: [direction, 0, 0] });
   }
   // Dentro del cajón, el alojamiento de cada rueda roba espacio a la carga y deja un pasillo central plano.
