@@ -122,7 +122,8 @@ test('el choque contra un muro: nada a 20 km/h, 4 de salud a 36 y 6 a 54; nunca 
     input.down.add('KeyW');
     carjack.update(1 / 30, input);
     assert.ok(carjack.speed <= 0, `rebota o se detiene a ${kmh} km/h`);
-    assert.equal(car.position.x, 0, 'no atraviesa el muro');
+    const frente = car.position.x + car.length / 2;
+    assert.ok(frente <= 2.2 && frente > 2.199, 'el frente alcanza el muro y queda fuera de él');
     return salud - game.stats.salud;
   };
   assert.equal(golpe(20), 0);

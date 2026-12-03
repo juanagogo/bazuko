@@ -50,6 +50,7 @@ const lookingAround = input => ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown
 const NO_INPUT = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () => false };
 const body = new OrientedBox(), bounds = new THREE.Box3();
 const previousBody = new OrientedBox(), previousBounds = new THREE.Box3();
+const axisNormal = new THREE.Vector3(), contactNormal = new THREE.Vector3();
 const pedestrian = new OrientedBox(), pedestrianBounds = new THREE.Box3();
 pedestrian.halfSize.set(.4, .7, .4);
 
@@ -75,6 +76,8 @@ export class CarjackSystem {
     this.car = null;       // carro que maneja el jugador
     this.stolen = null;    // último carro robado
     this.speed = 0;        // m/s a lo largo del frente (+X local); negativo en reversa
+    this.velocidadLateral = 0;  // +Z local, el neumático recupera el agarre después de un choque
+    this.giroChoque = 0;        // rad/s de guiñada que dejó el impacto
     this.cooldown = 0;
     this.prompt = null;
     this.target = null;
@@ -96,6 +99,11 @@ export class CarjackSystem {
   }
 
   get driving() { return !!this.car; }
+
+  // Después de un golpe puede seguir deslizándose de lado con poca velocidad sobre el frente.
+  _rapidezSalida() {
+    return Math.hypot(this.speed, this.velocidadLateral);
+  }
 
   /** Entrada para el audio de motores: el carro robado sigue sonando al manejarlo. */
   get audioEntry() {
@@ -156,7 +164,7 @@ export class CarjackSystem {
       if (player?.isStunned) { player.tickWheelStun?.(dt); this._drive(dt, NO_INPUT); return true; }
       // Cada pulsación se consume una sola vez: no hace falta enfriamiento para bajarse.
       if (input.consumePress(CARJACK.key)) {
-        if (Math.abs(this.speed) > CARJACK.exitSpeed) this._toast('Tengo que frenar antes de bajarme.', 'warn');
+        if (this._rapidezSalida() > CARJACK.exitSpeed) this._toast('Tengo que frenar antes de bajarme.', 'warn');
         else if (this.exit()) return false;
         else this._toast('No hay por dónde bajarme.', 'warn');
       }
@@ -183,6 +191,7 @@ export class CarjackSystem {
     }
     // Si da un rodeo, la alarma y el robo esperan hasta que alcance la puerta.
     this.speed = 0;
+    this.velocidadLateral = this.giroChoque = 0;
     if (!boarding?.detour) this._takeCar(car);
     this.car = car;
     this._remove(car);
@@ -236,7 +245,7 @@ export class CarjackSystem {
   exit() {
     const game = this.game, car = this.car;
     if (!car) return false;
-    if (this.fisica && Math.abs(this.speed) > CARJACK.exitSpeed) return false;
+    if (this.fisica && this._rapidezSalida() > CARJACK.exitSpeed) return false;
     if (this.fisica && this.transition?.kind === 'enter') {
       const { from } = this.transition;
       game.player.position.copy(from);
@@ -286,7 +295,7 @@ export class CarjackSystem {
     }
     this._savedCameraDistance = null;
     this.car = null;
-    this.speed = 0;
+    this.speed = this.velocidadLateral = this.giroChoque = 0;
     this.cooldown = CARJACK.cooldown;
     if (this._dom) this._dom.hud.hidden = true;
     return true;
@@ -320,7 +329,7 @@ export class CarjackSystem {
     this._savedCameraDistance = null;
     this._cameraReturn = null;
     this.car = null;
-    this.speed = 0;
+    this.speed = this.velocidadLateral = this.giroChoque = 0;
     this.prompt = null;
     this.target = null;
     if (this._dom) this._dom.hud.hidden = true;
@@ -625,17 +634,18 @@ export class CarjackSystem {
   }
 
   /** Mayor penetración horizontal en un sólido. Al salir de un solape, cada obstáculo se evalúa por separado. */
-  _bodyOverlap(x, z, y, h, allowEscape = false) {
+  _bodyOverlap(x, z, y, h, allowEscape = false, normal) {
     const car = this.car, collisions = this.game.collisions;
     if (!collisions) return 0;
     setCarBody(body, bounds, car, x, y, z, h);
     if (allowEscape) setCarBody(previousBody, previousBounds, car, car.position.x, car.position.y, car.position.z, car.group.rotation.y);
     let deepest = 0;
     const check = entry => {
-      const depth = horizontalBoxDepth(body, bounds, entry);
-      if (depth <= 0) return;
+      const depth = horizontalBoxDepth(body, bounds, entry, normal && axisNormal);
+      if (depth <= deepest) return;
       if (allowEscape && depth < horizontalBoxDepth(previousBody, previousBounds, entry) - 1e-7) return;
-      deepest = Math.max(deepest, depth);
+      deepest = depth;
+      if (normal) normal.copy(axisNormal);
     };
     const statics = collisions.queryStatic?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, this._nearby ??= []);
     for (const entry of statics ?? []) check(entry);
@@ -643,16 +653,14 @@ export class CarjackSystem {
     return deepest;
   }
 
-  /**
-   * ¿El paso choca? Un carro que ya quedó encajado (lo soltaron pegado a un muro o a otro carro) puede salir: vale
-   * cualquier paso que lo meta menos de lo que ya está metido, pero nunca uno que lo meta más.
-   */
-  _stepBlocked(nx, nz, ny, h) {
-    return this._bodyOverlap(nx, nz, ny, h, true) > 0;
+  _golpe(rapidez) {
+    if (rapidez <= 6) return;
+    this._toast('¡Me estrellé!', 'warn');
+    const stats = this.game.stats;
+    if (stats) stats.salud = Math.max(1, stats.salud - Math.round(rapidez * .4));
   }
 
   _drive(dt, input) {
-    const car = this.car;
     // W, A, S, D, stick del mando o palanca táctil: el eje ya reúne teclado y mando. Las flechas no manejan: mueven
     // solo la cámara (Camera.updateControls), igual que a pie.
     const axis = input.axis ?? { x: 0, z: 0 };
@@ -662,10 +670,16 @@ export class CarjackSystem {
 
     if (this.chasis) {
       this._manejarChasis(dt, throttle, steer, handbrake);
-      this._seguirCarro(dt, input);
-      return;
+    } else {
+      // Un cuadro lento no puede saltar un poste o un muro delgado entre dos poses del carro.
+      const duracion = Math.min(dt, .1), pasos = Math.max(1, Math.ceil(duracion * 30));
+      for (let i = 0; i < pasos; i++) this._pasoHabitual(duracion / pasos, throttle, steer, handbrake);
     }
+    this._seguirCarro(dt, input);
+  }
 
+  _pasoHabitual(dt, throttle, steer, handbrake) {
+    const car = this.car;
     const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
     const giroAnterior = this.mandos.giro;
     const { giro, motor, freno, batalla } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
@@ -677,47 +691,109 @@ export class CarjackSystem {
 
     // Modelo bicicleta: la distancia entre ejes y el ángulo de las ruedas determinan la curva.
     const step = this.speed * dt;
-    const cambioRumbo = step * Math.tan((giroAnterior + giro) / 2) / batalla * adherencia;
+    const agarreLateral = Math.exp(-5 * adherencia * dt);
+    const cambioRumbo = step * Math.tan((giroAnterior + giro) / 2) / batalla * adherencia
+      + this.giroChoque * (1 - agarreLateral) / (5 * adherencia);
+    this.giroChoque *= agarreLateral;
+    this.velocidadLateral *= agarreLateral;
+    if (Math.abs(this.giroChoque) < .0001) this.giroChoque = 0;
+    if (Math.abs(this.velocidadLateral) < .0001) this.velocidadLateral = 0;
     const h = car.group.rotation.y + cambioRumbo;
     const rumboMedio = car.group.rotation.y + cambioRumbo / 2;
-    const nx = car.position.x + Math.cos(rumboMedio) * step;
-    const nz = car.position.z - Math.sin(rumboMedio) * step;
+    const lateral = this.velocidadLateral * dt;
+    const nx = car.position.x + Math.cos(rumboMedio) * step + Math.sin(rumboMedio) * lateral;
+    const nz = car.position.z - Math.sin(rumboMedio) * step + Math.cos(rumboMedio) * lateral;
     const ground = this._ground(nx, nz, car.position.y);
     const ny = Number.isFinite(ground) ? ground : car.position.y;
 
     this._waterToast = Math.max(0, this._waterToast - dt);
-    if (Math.abs(this.speed) > .01 && this._intoWater(nx, nz, ny, h)) {
+    let recorrido = 0;
+    if ((Math.abs(this.speed) + Math.abs(this.velocidadLateral)) > .01 && this._intoWater(nx, nz, ny, h)) {
       // La orilla del lago: el carro no se mete al agua, se queda en el borde.
       if (this._waterToast <= 0) { this._toast('No me puedo meter al lago con el carro.', 'warn'); this._waterToast = 4; }
-      this.speed = 0;
-    } else if (Math.abs(ny - car.position.y) > 1.2 || this._stepBlocked(nx, nz, ny, h)) {
-      // Choque: rebota un poco y pierde casi toda la velocidad.
-      if (Math.abs(this.speed) > 6) this._toast('¡Me estrellé!', 'warn');
-      if (Math.abs(this.speed) > 6) this.game.stats && (this.game.stats.salud = Math.max(1, this.game.stats.salud - Math.round(Math.abs(this.speed) * .4)));
-      this.speed *= -0.2;
+      this.speed = this.velocidadLateral = this.giroChoque = 0;
+    } else if (Math.abs(ny - car.position.y) > 1.2) {
+      this._golpe(Math.abs(this.speed));
+      this.speed *= -.2;
+      this.velocidadLateral = this.giroChoque = 0;
     } else {
-      car.group.rotation.y = h;
-      car.position.set(nx, ny, nz);
-      car.animateDrive?.(step, !!freno || handbrake, { dt, speed: this.speed, steering: giro });
-      if (step || giro !== giroAnterior) this._apoyarModelo();
-      this._llantasEnCharcos.actualizar(step);
+      const profundidad = this._bodyOverlap(nx, nz, ny, h, true, contactNormal);
+      if (profundidad) {
+        recorrido = this._resolverContacto(nx, nz, ny, h, profundidad);
+      } else {
+        car.group.rotation.y = h;
+        car.position.set(nx, ny, nz);
+        recorrido = step;
+      }
     }
-    this._seguirCarro(dt, input);
+    car.animateDrive?.(recorrido, !!freno || handbrake, { dt, speed: this.speed, steering: giro });
+    if (recorrido || lateral || cambioRumbo || giro !== giroAnterior) this._apoyarModelo();
+    this._llantasEnCharcos.actualizar(recorrido);
+  }
+
+  _resolverContacto(x, z, y, rumbo, profundidad) {
+    const car = this.car, origen = car.position;
+    const c = Math.cos(rumbo), s = Math.sin(rumbo);
+    let vx = c * this.speed + s * this.velocidadLateral, vz = -s * this.speed + c * this.velocidadLateral;
+    const rapidezInicial = Math.hypot(vx, vz);
+    const alcance = Math.hypot(x - origen.x, z - origen.z)
+      + Math.abs(rumbo - car.group.rotation.y) * Math.hypot(car.length, car.width) / 2 + .001;
+    let golpe = 0, normalX = 0, normalZ = 0, unaCara = true;
+    // Dos caras pueden cerrar una esquina. Cada corrección se comprueba contra todos los sólidos.
+    for (let i = 0; i < 3 && profundidad; i++) {
+      const { x: nx, z: nz } = contactNormal;
+      const entrada = Math.max(0, -vx * nx - vz * nz);
+      if (entrada > 0) {
+        if (!golpe) { normalX = nx; normalZ = nz; }
+        else if (Math.abs(normalX * nx + normalZ * nz) < .99) unaCara = false;
+        golpe = Math.max(golpe, entrada);
+        // Un toque lateral apenas rebota. El frente recupera un quinto de su velocidad normal.
+        const rebote = .2 * entrada * entrada / rapidezInicial;
+        vx += (entrada + rebote) * nx;
+        vz += (entrada + rebote) * nz;
+        const frente = c * nx - s * nz, costado = s * nx + c * nz;
+        // El golpe cerca del centro de un costado ejerce menos palanca que un golpe en la esquina.
+        this.giroChoque += THREE.MathUtils.clamp(frente / .12, -1, 1) * costado * entrada / this.mandos.batalla;
+      }
+      // Un parqueado que ya estaba empotrado solo sale mediante un paso que reduzca el solape.
+      if (profundidad > alcance) break;
+      x += nx * (profundidad + .0001);
+      z += nz * (profundidad + .0001);
+      const apoyo = this._ground(x, z, origen.y);
+      y = Number.isFinite(apoyo) ? apoyo : origen.y;
+      profundidad = this._bodyOverlap(x, z, y, rumbo, true, contactNormal);
+    }
+    if (golpe && unaCara) {
+      const normal = vx * normalX + vz * normalZ;
+      const tx = vx - normal * normalX, tz = vz - normal * normalZ;
+      const tangente = Math.hypot(tx, tz);
+      const perdida = tangente ? Math.min(1, .15 * golpe / tangente) : 0;
+      vx -= tx * perdida;
+      vz -= tz * perdida;
+    } else if (golpe) {
+      // Al quedar entre dos caras cuenta la rapidez que perdió contra ambas. No hay una tangente común.
+      golpe = Math.max(golpe, rapidezInicial - Math.hypot(vx, vz));
+    }
+    this._golpe(golpe);
+    this.speed = c * vx - s * vz;
+    this.velocidadLateral = s * vx + c * vz;
+    if (profundidad || Math.abs(y - origen.y) > 1.2 || this._intoWater(x, z, y, rumbo)) return 0;
+    const recorrido = (x - origen.x) * c - (z - origen.z) * s;
+    car.group.rotation.y = rumbo;
+    origen.set(x, y, z);
+    return recorrido;
   }
 
   _manejarChasis(dt, acelerador, direccion, frenoMano) {
-    const { velocidad, distancia, giro, golpe, agua } = this.chasis.avanzar(dt, { acelerador, direccion, frenoMano });
+    const { velocidad, lateral, distancia, giro, golpe, agua } = this.chasis.avanzar(dt, { acelerador, direccion, frenoMano });
     this.speed = velocidad;
+    this.velocidadLateral = lateral;
     this._waterToast = Math.max(0, this._waterToast - dt);
     if (agua && this._waterToast <= 0) {
       this._toast('No me puedo meter al lago con el carro.', 'warn');
       this._waterToast = 4;
     }
-    if (golpe > 6) {
-      this._toast('¡Me estrellé!', 'warn');
-      const stats = this.game.stats;
-      if (stats) stats.salud = Math.max(1, stats.salud - Math.round(golpe * .4));
-    }
+    this._golpe(golpe);
     const frenando = frenoMano || this.mandos.freno > 0;
     this.car.animateDrive?.(distancia, frenando, { dt, speed: velocidad, steering: giro });
     this._llantasEnCharcos.actualizar(distancia);

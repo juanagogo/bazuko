@@ -65,7 +65,7 @@ class CarroFisico {
       this.acumulado = 0;
       this.volcado = 0;
       this.inmovil = false;
-      this.estado = { velocidad: sistema.speed, distancia: 0, giro: this.mandos.giro, golpe: 0, agua: false };
+      this.estado = { velocidad: sistema.speed, lateral: sistema.velocidadLateral, distancia: 0, giro: this.mandos.giro, golpe: 0, agua: false };
     } catch (error) {
       this.mundo.free();
       throw error;
@@ -78,8 +78,10 @@ class CarroFisico {
       y: MASA * (largo ** 2 + ancho ** 2) / 12, z: MASA * (largo ** 2 + alto ** 2) / 12 };
     const rumbo = this.carro.group.rotation.y;
     const { x, y, z } = this.centro;
+    const c = Math.cos(rumbo), s = Math.sin(rumbo), lateral = this.sistema.velocidadLateral;
     const cuerpo = rapier.RigidBodyDesc.dynamic().setTranslation(x, y, z)
-      .setRotation(this.rotacion).setLinvel(Math.cos(rumbo) * velocidad, 0, -Math.sin(rumbo) * velocidad)
+      .setRotation(this.rotacion).setLinvel(c * velocidad + s * lateral, 0, -s * velocidad + c * lateral)
+      .setAngvel({ x: 0, y: this.sistema.giroChoque, z: 0 })
       .setAdditionalMassProperties(MASA, CERO, inercia, IDENTIDAD).setAngularDamping(.38).setCcdEnabled(true);
     this.chasis = this.mundo.createRigidBody(cuerpo);
     const borde = .065;
@@ -210,6 +212,7 @@ class CarroFisico {
       this.chasis.setTranslation(this.centroAnterior, true);
       this.chasis.setRotation(this.rotacionAnterior, true);
       this.chasis.setLinvel({ x: 0, y: this.lineal.y, z: 0 }, true);
+      this.lineal.x = this.lineal.z = 0;
       this.chasis.setAngvel(CERO, true);
       this._leerPose();
       this.estado.agua = true;
@@ -225,8 +228,9 @@ class CarroFisico {
     }
     const vertical = 1 - 2 * (this.rotacion.x ** 2 + this.rotacion.z ** 2);
     this.volcado = vertical < .42 ? this.volcado + PASO_FISICO : 0;
-    if (this.volcado > .65) { this._enderezar(); velocidad = 0; }
+    if (this.volcado > .65) { this._enderezar(); velocidad = 0; this.lineal.set(0, 0, 0); }
     this.estado.velocidad = velocidad;
+    this.estado.lateral = -this.frente.z * this.lineal.x + this.frente.x * this.lineal.z;
     this.estado.giro = this.mandos.giro;
   }
 
