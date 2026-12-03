@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { modoEntrada } from '../core/modoEntrada.js';
 import { CURB_HEIGHT } from '../world/bogota/parkedCars.js';
 import { proyectarHazJugador } from '../world/bogota/carBeam.js';
+import { distanceToCarBody, pathToDriverDoor } from './boardingPath.js';
 import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { LlantasEnCharcos } from './LlantasEnCharcos.js';
 
@@ -51,15 +52,7 @@ const homeBox = new THREE.Box3();
 
 const cargarChasis = () => import('./CarroFisico.js').then(modulo => modulo.prepararCarroFisico());
 
-/** Distancia horizontal desde un punto hasta la carrocería orientada de un carro. */
-export function distanceToCarBody(point, car) {
-  const h = car.group.rotation.y, fx = Math.cos(h), fz = -Math.sin(h);
-  const dx = point.x - car.position.x, dz = point.z - car.position.z;
-  const along = dx * fx + dz * fz, side = -dx * fz + dz * fx;
-  const ox = Math.max(0, Math.abs(along) - car.length / 2);
-  const oz = Math.max(0, Math.abs(side) - car.width / 2);
-  return Math.hypot(ox, oz);
-}
+export { distanceToCarBody };
 
 /** Medias extensiones de la caja alineada a los ejes que ocupa un carro con rumbo `h`. */
 function carExtent(car, h) {
@@ -178,22 +171,15 @@ export class CarjackSystem {
   enter({ car }) {
     if (this.fisica && this.car) return;
     const game = this.game;
-    // Ya es suyo: abre y se sube, sin forzar nada ni volver a contar el robo.
-    const own = this._isOwn(car);
-    this.speed = 0;
-    if (!own) {
-      if (Math.random() < CARJACK.alarmChance) {
-        game.audio?.playCarAlarm?.(car);
-        this._toast('Forcé la puerta y saltó la alarma.', 'death');
-      } else {
-        this._toast('Forcé la puerta sin hacer ruido.', 'rare');
-      }
-      this._raiseWanted();
-      game.stats?.addXP?.(CARJACK.xp, game.talents);
+    const boarding = this._planBoarding(car);
+    if (boarding === false) {
+      this._toast('No hay paso. Tengo que acercarme a la puerta del conductor.', 'warn');
+      return false;
     }
+    // Si da un rodeo, la alarma y el robo esperan hasta que alcance la puerta.
+    this.speed = 0;
+    if (!boarding?.detour) this._takeCar(car);
     this.car = car;
-    this.stolen = car;
-    this._owned.add(car);
     this._remove(car);
     // Guarda su puesto para devolverlo si lo deja botado. Sigue apoyado mientras el jugador camina hasta la puerta.
     const body = car.vehicle?.group;
@@ -204,14 +190,13 @@ export class CarjackSystem {
       game.player.atWheel = true;
       game.player.stowBasket?.();
     }
-    car.robado = true; // ya no tiene dueño que lo parquee: nadie lo cuida por propina (CarGuarding)
     // La patrulla lo ve por los vidrios: la caja del carro que maneja no tapa su línea de vista (CombatGeometry).
     car.driven = true;
     car.traffic = true; // luces encendidas mientras se maneja
     if (car.marker) car.marker.visible = false;
     this._actualizarLuces(car);
     game.player?.velocity?.set?.(0, 0, 0);
-    this._startBoarding(car);
+    this.transition = boarding;
     const rig = game.cameraRig;
     if (rig) {
       // Si se vuelve a subir mientras la cámara aún regresaba, la distancia a pie es la de destino.
@@ -223,6 +208,22 @@ export class CarjackSystem {
     }
     this.cooldown = CARJACK.cooldown;
     if (!this.transition) this._finishBoarding();
+  }
+
+  _takeCar(car) {
+    if (!this._isOwn(car)) {
+      if (Math.random() < CARJACK.alarmChance) {
+        this.game.audio?.playCarAlarm?.(car);
+        this._toast('Forcé la puerta y saltó la alarma.', 'death');
+      } else {
+        this._toast('Forcé la puerta sin hacer ruido.', 'rare');
+      }
+      this._raiseWanted();
+      this.game.stats?.addXP?.(CARJACK.xp, this.game.talents);
+    }
+    this.stolen = car;
+    this._owned.add(car);
+    car.robado = true;
   }
 
   /** Se baja por el primer lado libre (izquierda, derecha, delante, detrás). Sin ninguno libre no se baja: devuelve false. */
@@ -387,9 +388,9 @@ export class CarjackSystem {
     return new THREE.Vector3(car.position.x - Math.sin(h) * side, car.position.y, car.position.z - Math.cos(h) * side);
   }
 
-  _startBoarding(car) {
+  _planBoarding(car) {
     const player = this.game.player;
-    if (!player?.position || !player.root) return;
+    if (!player?.position || !player.root) return null;
     const door = this._doorPoint(car);
     const handle = car.driverDoorHandle?.(new THREE.Vector3());
     const side = car.vehicle?.driverDoor?.side ?? -1;
@@ -401,9 +402,23 @@ export class CarjackSystem {
     }
     const ground = this._ground(door.x, door.z, car.position.y);
     if (Number.isFinite(ground)) door.y = ground;
-    const distance = Math.hypot(door.x - player.position.x, door.z - player.position.z);
-    const walk = Math.min(BOARDING.maxWalk, distance / BOARDING.walkSpeed);
-    this.transition = { kind: 'enter', phase: 'walk', t: 0, car, from: player.position.clone(), door,
+    const from = player.position.clone();
+    const groundAt = (x, z, prev) => {
+      const floor = this._ground(x, z, prev), y = Number.isFinite(floor) ? floor : prev;
+      return Math.abs(y - prev) <= .6 && !this._pointBlocked(x, z, y, car) ? y : null;
+    };
+    const route = car.driverDoor || car.kind === 'taxi' ? pathToDriverDoor(car, from, door, groundAt) : [door];
+    if (!route) return false;
+    let previous = from, distance = 0;
+    const legs = route.map(to => {
+      const length = Math.hypot(to.x - previous.x, to.z - previous.z);
+      const leg = { from: previous, to, start: distance, length };
+      distance += length; previous = to;
+      return leg;
+    });
+    const detour = legs.length > 1;
+    const walk = detour ? distance / (player.speedWalk || BOARDING.walkSpeed) : Math.min(BOARDING.maxWalk, distance / BOARDING.walkSpeed);
+    return { kind: 'enter', phase: 'walk', t: 0, car, from, door, legs, index: 0, distance, detour, groundAt,
       contact: handle ? { right: handle, left: null, weight: 0, yaw, lean: .29, basket: false } : null,
       walk, speed: walk > 0 ? distance / walk : 0 };
   }
@@ -467,11 +482,28 @@ export class CarjackSystem {
       }
       if (tr.phase === 'walk') {
         const k = tr.walk > 0 ? Math.min(1, tr.t / tr.walk) : 1;
-        player.position.lerpVectors(tr.from, tr.door, k);
-        const dx = tr.door.x - tr.from.x, dz = tr.door.z - tr.from.z;
-        const yaw = Math.hypot(dx, dz) > .05 && k < .8 ? Math.atan2(dx, dz) : faceCar;
+        const along = k * tr.distance;
+        while (tr.index + 1 < tr.legs.length && tr.legs[tr.index + 1].start <= along) tr.index++;
+        const leg = tr.legs[tr.index], target = this._boardingStep ??= new THREE.Vector3();
+        target.lerpVectors(leg.from, leg.to, leg.length ? (along - leg.start) / leg.length : 1);
+        if (tr.detour) {
+          const ground = tr.groundAt(target.x, target.z, player.position.y);
+          if (ground === null) {
+            this.reset();
+            this._toast('Se cerró el paso. Tengo que acercarme a la puerta del conductor.', 'warn');
+            return;
+          }
+          target.y = ground;
+        }
+        player.position.copy(target);
+        const dx = leg.to.x - leg.from.x, dz = leg.to.z - leg.from.z;
+        const yaw = leg.length > .05 && (tr.index + 1 < tr.legs.length || (along - leg.start) < leg.length * .8)
+          ? Math.atan2(dx, dz) : faceCar;
         player.animateScripted?.(dt, { speed: k < 1 ? tr.speed : 0, yaw });
-        if (k >= 1) { tr.phase = 'grab'; tr.t = 0; }
+        if (k >= 1) {
+          if (tr.detour) this._takeCar(car);
+          tr.phase = 'grab'; tr.t = 0;
+        }
       } else if (tr.phase === 'grab') {
         const k = Math.min(1, tr.t / BOARDING.force);
         player.animateScripted?.(dt, { action: 'agarrar', actionProgress: k, yaw: faceCar });
@@ -554,7 +586,7 @@ export class CarjackSystem {
     apoyarModelo(carro, pose, this._ruedasApoyo);
   }
 
-  _pointBlocked(x, z, y) {
+  _pointBlocked(x, z, y, ignoreCar = this.car) {
     const collisions = this.game.collisions;
     const hits = b => !!b && x + .4 > b.min.x && x - .4 < b.max.x && z + .4 > b.min.z && z - .4 < b.max.z &&
       b.max.y > y + .2 && b.min.y < y + 1.6;
@@ -562,7 +594,7 @@ export class CarjackSystem {
     if (candidates.some(({ box }) => hits(box))) return true;
     // Los carros parqueados, el tráfico y el bus son cajas dinámicas: no se baja dentro de otro vehículo.
     for (const entry of collisions?.dynamicColliders ?? []) {
-      if (entry.vehicle === this.car) continue;
+      if (entry.vehicle === ignoreCar) continue;
       if (hits(entry.box)) return true;
     }
     // Ni al agua honda del lago, si hay otra puerta en seco.

@@ -4,7 +4,7 @@ import { Group, Scene, Vector3 } from 'three';
 import { Player } from '../src/entities/Player.js';
 import { Car } from '../src/entities/Car.js';
 import { ComedorComunitario } from '../src/entities/ComedorComunitario.js';
-import { CarjackSystem } from '../src/systems/CarjackSystem.js';
+import { CarjackSystem, distanceToCarBody } from '../src/systems/CarjackSystem.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { BASKET_GRIP_HEIGHT, BASKET_GRIP_X } from '../src/character/favorBasket.js';
 
@@ -40,6 +40,42 @@ test('la mano derecha alcanza las manijas de ambos taxis con rumbo e inclinació
     assert.equal(p.root.visible, false);
     carjack.reset();
     p.dispose(); car.dispose();
+  }
+});
+
+test('desde el pasajero elige el extremo libre del taxi y sólo cuenta el robo al llegar a la puerta', () => {
+  for (const blocked of [[1], [-1], [-1, 1]]) {
+    const { scene, input, p } = fixture(), collisions = new CollisionSystem();
+    const car = new Car(scene, new Vector3(), 0, { kind: 'taxi', model: 'sedanPopular', variant: 1 });
+    collisions.setVehicles([car]);
+    for (const side of blocked) {
+      const wall = new Group();
+      wall.position.set(side * (car.length / 2 + .52), .8, 0);
+      collisions.add(wall, new Vector3(.24, 1.6, car.width + 2));
+    }
+    const steal = { buscado: 0 };
+    let xp = 0;
+    const carjack = new CarjackSystem({ player: p, cars: [car], collisions, steal,
+      stats: { addXP: () => xp++ }, world: { active: { getMovementGroundHeight: () => 0 } } });
+    p.position.set(.23, 0, car.width / 2 + 1.20); p.root.position.copy(p.position);
+    carjack.enter({ car });
+    assert.equal(steal.buscado, 0);
+    if (blocked.length === 2) {
+      assert.equal(carjack.car, null); assert.equal(carjack.transition, null);
+      assert.equal(p.root.visible, true); assert.equal(xp, 0);
+    } else {
+      assert.ok(carjack.transition?.detour);
+      let passedEnd = false;
+      for (let i = 0; i < 330 && carjack.transition?.phase === 'walk'; i++) {
+        carjack.update(1 / 60, input);
+        passedEnd ||= -blocked[0] * p.position.x >= car.length / 2 + .40;
+        assert.ok(distanceToCarBody(p.position, car) > .22);
+      }
+      assert.ok(passedEnd);
+      assert.equal(carjack.transition?.phase, 'grab');
+      assert.equal(steal.buscado, 1); assert.equal(xp, 1);
+    }
+    carjack.reset(); p.dispose(); car.dispose();
   }
 });
 

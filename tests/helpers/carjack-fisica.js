@@ -42,7 +42,7 @@ export function escenario(t, {
   colisiones.dynamicColliders = dinamicas;
   const juego = {
     cars: [carro], traffic: { vehicles: [] },
-    player: { position: carro.position.clone().add(new Vector3(0, 0, -1.5)), root: new Group(), velocity: new Vector3() },
+    player: { position: carro.driverDoor?.() ?? carro.position.clone().add(new Vector3(0, 0, -1.5)), root: new Group(), velocity: new Vector3() },
     cameraRig: { mode: 'third-person', yaw: 0, distance: 5.5 },
     collisions: colisiones, world: { active: { getMovementGroundHeight: suelo, getWaterInfo: agua } },
     steal: { buscado: 0 }, stats: { salud: 100, addXP() {} }
