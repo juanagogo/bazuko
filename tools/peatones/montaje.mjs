@@ -19,7 +19,7 @@ export function seededRandom(randomSeed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const seed = () => { state = Math.imul(randomSeed + 1, 2654435761) >>> 0; };
-  return { next, seed };
+  return { next, seed, get state() { return state; } };
 }
 
 /** Carga los módulos reales de `root` con las sustituciones de las pruebas. */

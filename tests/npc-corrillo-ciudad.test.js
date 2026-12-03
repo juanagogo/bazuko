@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCity, loadTree } from '../tools/peatones/montaje.mjs';
+import { canSee, SENSES } from '../src/entities/npc/perception.js';
+import { REACT } from '../src/entities/npc/awareness.js';
 import { sightClear, solidAt } from '../src/entities/npc/room.js';
 
 // El corrillo en la ciudad montada como el juego (Bogotá, sus NPC, el tráfico), con semilla fija: una pelea a puños del
@@ -20,7 +23,8 @@ const DT = 1 / 60;
 
 /** La ciudad de `seed`, andando: `step(segundos, cadaCuadro)` corre cuadros como el juego, con el jugador en `player`. */
 async function cityOf(seed) {
-  const { city, traffic, collisions } = await buildCity(tree, seed);
+  const { city, traffic, collisions, random } = await buildCity(tree, seed);
+  const initialState = random.state;
   const player = new THREE.Vector3(112.98, 0, 97.84);
   const camera = new THREE.PerspectiveCamera(55, 1280 / 800, .1, 300);
   const step = (seconds, each = () => {}) => {
@@ -35,7 +39,27 @@ async function cityOf(seed) {
       traffic.update(DT, { player, pedestrians: city.trafficPedestrians, camera, hour: 15 });
     }
   };
-  return { city, player, step, collisions };
+  return { city, traffic, initialState, player, step, collisions };
+}
+
+// Medido en 81db7f2 antes del primer cuadro, con las dos ciudades montadas en el orden de esta prueba.
+// Los vehículos pueden frenar en otro punto por sus dimensiones. Sus posiciones y su velocidad asignada al nacer,
+// las posiciones de los vecinos y el siguiente estado del azar del barrio sí se conservan.
+const START = {
+  14: [2816984225, '0f5c552d504483a5f551046bd36d0510cfc70f0726e6747be5af5a57ab9cc751'],
+  22: [1834897781, '40d97e32afc8effc21dbdb80ce6dc738b9934e200c6f080ea34dd3e701f23817'],
+};
+
+function checkStart({ city, traffic, initialState }, seed) {
+  const mm = value => Math.round(value * 1000);
+  const xyz = p => [p.x, p.y, p.z].map(mm);
+  const origen = {
+    peatones: city.npcs.map(n => [xyz(n.position), n.target ? xyz(n.target) : null]),
+    parqueados: traffic.parkedCars.map(v => xyz(v.car.position)),
+    trafico: traffic.vehicles.map(v => [v.route.key, xyz(v.car.position), mm(v.distance), mm(v.cruiseSpeed)]),
+  };
+  const hash = createHash('sha256').update(JSON.stringify(origen)).digest('hex');
+  assert.deepEqual([initialState, hash], START[seed], `semilla ${seed}: azar y población inicial de Bogotá`);
 }
 
 /**
@@ -67,7 +91,16 @@ function fightBy({ city, player, step }, victim) {
 
 const walkers = city => city.npcs.filter(n => n.mind && !n.fijo && !n.koState);
 
-/** Un claro en el andén con gente que va caminando y tiene vista al lugar de la pelea. */
+/** Desde cualquier punto del tramo se alcanza la pelea sin atravesar la calzada. */
+function sameSidewalk(nav, from, x, z, distance) {
+  const steps = Math.ceil(distance / (nav.tileSize / 2));
+  for (let i = 1; i < steps; i++) {
+    if (!nav.isSidewalkAt({ x: from.x + (x - from.x) * i / steps, z: from.z + (z - from.z) * i / steps })) return false;
+  }
+  return true;
+}
+
+/** Tres caminantes en el mismo andén con la vista despejada y dos que ya se acercan mirando al lugar. */
 function busySidewalk({ city, collisions }) {
   const nav = city.pedestrianNavigation, people = walkers(city);
   const clear = (x, y, z) => {
@@ -78,17 +111,20 @@ function busySidewalk({ city, collisions }) {
   for (const victim of people) {
     const { x, y, z } = victim.position, px = x - .8; // donde se para el jugador en fightBy
     if (!clear(px, y, z)) continue;
-    let nearby = 0, visible = 0;
+    let visible = 0, approaching = 0;
     for (const other of people) {
-      if (other === victim) continue;
-      const p = other.position, d = Math.hypot(p.x - x, p.z - z);
-      if (d > 5 && d < 16) nearby++;
-      const fromPlayer = Math.hypot(p.x - px, p.z - z);
-      if (fromPlayer > 5 && fromPlayer < 16 && other.target && other.moving
-        && clear(p.x, p.y, p.z) && sightClear(collisions, p.y, p.x, p.z, px, z)) visible++;
+      if (other === victim || !other.target || !other.moving) continue;
+      const p = other.position, dx = px - p.x, dz = z - p.z, distance = Math.hypot(dx, dz);
+      if (distance <= 5 || distance >= SENSES.sight || !clear(p.x, p.y, p.z)
+        || !sameSidewalk(nav, p, px, z, distance) || !sightClear(collisions, p.y, p.x, p.z, px, z)) continue;
+      visible++;
+      const towards = (other.target.x - p.x) * dx + (other.target.z - p.z) * dz;
+      if (towards > 0 && distance <= REACT.passBy && canSee(p.x, p.z, other.root.rotation.y, px, z, SENSES.sight)) approaching++;
     }
-    if (nearby < 3) continue;
-    if (!best || visible > best.visible || (visible === best.visible && nearby > best.nearby)) best = { victim, visible, nearby };
+    if (visible < 3 || approaching < 2) continue;
+    if (!best || approaching > best.approaching || (approaching === best.approaching && visible > best.visible)) {
+      best = { victim, visible, approaching };
+    }
   }
   return best;
 }
@@ -98,14 +134,15 @@ test('en la ciudad, una pelea donde anda gente junta mirones sin que nadie los p
   let total = 0;
   for (const seed of [14, 22]) {
     const world = await cityOf(seed);
+    checkStart(world, seed);
     world.step(30);
-    // Hasta 90 s para que coincidan cuatro caminantes, o al menos tres en el último muestreo.
+    // Se observa cada segundo y se inicia una sola pelea al primer encuentro apto. Ningún peatón cambia de sitio.
     let site = busySidewalk(world);
-    for (let s = 30; s < 90 && !(site?.visible >= 4); s += 5) {
-      world.step(5);
+    for (let s = 30; s < 150 && !site; s++) {
+      world.step(1);
       site = busySidewalk(world);
     }
-    assert.ok(site?.visible >= 3, `semilla ${seed}: andan ${site?.visible ?? 0} cerca y a la vista`);
+    assert.ok(site?.visible >= 3 && site.approaching >= 2, `semilla ${seed}: faltó el encuentro de caminantes en el andén`);
     const result = fightBy(world, site.victim);
     assert.ok(result.most >= 2, `semilla ${seed}: miraron ${result.most} a la vez (${result.watched.join(', ') || 'nadie'})`);
     total += result.watched.length;
