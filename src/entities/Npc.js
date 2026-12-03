@@ -208,6 +208,7 @@ export class Npc {
     this.routeRandom = opts.routeRandom;
     this.idleRandom = opts.idleRandom ?? gameRandom;
     this.buildVisual = opts.buildVisual;
+    this.createModel = opts.createModel ?? createRealisticCharacter;
     this.home = position.clone();
     this.position = position.clone();
     this.wander = opts.wander ?? 0;
@@ -379,7 +380,7 @@ export class Npc {
 
   _createModel(lod) {
     const options = { lod, andar: this.andar, buildVisual: this.buildVisual };
-    const create = () => createRealisticCharacter(this.look, options);
+    const create = () => this.createModel(this.look, options);
     return this.buildVisual ? this.buildVisual(create) : create();
   }
 

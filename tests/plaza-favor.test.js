@@ -16,6 +16,7 @@ import { PlazaFavor } from '../src/systems/PlazaFavor.js';
 import { SaveSystem } from '../src/systems/SaveSystem.js';
 import { StatsSystem } from '../src/systems/StatsSystem.js';
 import { TalentSystem } from '../src/systems/TalentSystem.js';
+import { vozDePersona } from '../src/systems/voces/identidad.js';
 import { textoDelPrompt } from '../src/ui/HUD.js';
 import { PLAYER_RADIUS } from '../src/utils/constants.js';
 
@@ -26,7 +27,7 @@ for (const id of ['asphalt', 'sidewalk', 'brick', 'facade', 'roofTiles', 'slab',
 for (const id of ['radialSprite', 'lightbox', 'neon']) replacements[id] = () => new THREE.Texture();
 mock.module('../src/world/bogota/textures.js', { namedExports: replacements });
 mock.module('../src/character/RealisticCharacter.js', { namedExports: { ...characters,
-  createRealisticCharacter: async () => ({ group: new THREE.Group(), update() {}, dispose() {} }),
+  createRealisticCharacter: async (_, { andar } = {}) => ({ group: new THREE.Group(), andar, update() {}, dispose() {} }),
   loadCatalog: async () => ({}), normalizeReal: (_, look) => look, optionsFor: () => [{ id: 'test' }]
 } });
 const { Game } = await import('../src/core/game.js');
@@ -39,6 +40,79 @@ test('construir la canasta y pasarla del puesto a las manos conserva el azar de 
   assert.notEqual(counter, hands);
   assert.equal(counter.geometry, hands.geometry);
   assert.equal(random.mock.callCount(), 0);
+});
+
+test('la vendedora viste piezas ya cargadas por sus vecinas en una partida nueva y al restaurar bajas', async t => {
+  globalThis.window = new EventTarget();
+  t.mock.method(Math, 'random', textures.rng(4));
+  async function barrio(data) {
+    const scene = new THREE.Scene(), city = new Bogota(data);
+    city.build(scene, new CollisionSystem());
+    t.after(() => city.dispose(scene));
+    const seller = city.favorStall.attendant;
+    await seller.preload();
+    const cercanas = city.npcs.filter(npc => npc !== seller && npc.look?.real?.sexo === 'mujer' && npc.look.real.edad === seller.look.real.edad);
+    for (const pieza of ['pelo', 'barba', 'ropa', 'calzado', 'cabeza']) {
+      assert.ok(cercanas.some(npc => npc.look.real[pieza] === seller.look.real[pieza]), `pieza compartida: ${pieza}`);
+    }
+    for (const model of [seller.lodChar, seller.fullChar]) assert.ok(cercanas.some(npc => npc.andar === model.andar));
+    return { city, seller };
+  }
+  // Esta población le sorteaba un gorro de lana que ninguna de las otras 88 personas necesitaba.
+  const { city, seller } = await barrio({ seed: 503043382 });
+  assert.equal(seller.person.real.cabeza, 'gorro-lana');
+  assert.notEqual(seller.look.real.cabeza, 'gorro-lana');
+  const save = city.getPopulationSaveData();
+  const superviviente = city.npcs.find(npc => npc.person?.sexo === 'mujer' && !npc.isVendor);
+  for (const [slot, { npc }] of city.population.records) {
+    if (npc?.person?.sexo === 'mujer' && !npc.isVendor && npc !== superviviente) save.people[slot] = { dead: true };
+  }
+  const { seller: vuelta } = await barrio(save);
+  assert.equal(vuelta.stableId, seller.stableId);
+  assert.equal(vuelta.person.arquetipo, 'vendedor');
+  assert.deepEqual(vuelta.look.real.talla, seller.look.real.talla);
+  assert.deepEqual(vuelta.look.real.tonos, seller.look.real.tonos);
+});
+
+test('el puesto sigue atendido si la partida agotó los modelos femeninos del barrio', async t => {
+  const document = globalThis.document, window = globalThis.window;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) };
+  globalThis.window = new EventTarget();
+  t.after(() => { globalThis.document = document; globalThis.window = window; });
+  const city = new Bogota({ seed: 503043382 });
+  city.scene = new THREE.Scene();
+  city._eastMarket = { basketBase: new THREE.Vector3(337.14, 1.01, 167.27) };
+  city.getGroundHeight = () => .12;
+  const random = t.mock.method(Math, 'random', Math.random);
+  city._staffMarketStall();
+  const seller = city.favorStall.attendant;
+  await seller.preload();
+  seller.character.update(4, {});
+  assert.equal(random.mock.callCount(), 0);
+  assert.ok(seller.fullChar.group.children.length);
+  assert.equal(seller.person.sexo, 'mujer');
+  assert.equal(vozDePersona(seller), 'vendedora');
+  assert.equal(city.favorStall.interactDistance(city.favorStall.position), 0);
+  const inventory = new InventorySystem();
+  const favor = new PlazaFavor({ clock: { day: 2 }, inventory, player: { setBasketCarry() {} }, _save() {} });
+  favor.stall = city.favorStall;
+  favor.deserialize({ phase: 'delivered', deliveredDay: 1 });
+  const mensaje = t.mock.method(seller, 'say', () => {});
+  assert.ok(favor.atStall());
+  assert.match(mensaje.mock.calls[0].arguments[0], /le guardé una porción/i);
+  assert.equal(favor.atStall(), false);
+  assert.equal(inventory.count('papaCriolla'), 1);
+
+  const pendientes = new Set();
+  for (const model of [seller.lodChar, seller.fullChar]) model.group.traverse(obj => {
+    // El molde del costal se comparte con el jugador; el material le pertenece a esta instancia.
+    if (obj.geometry && obj.name !== 'prop-costal-jugador') pendientes.add(obj.geometry);
+    for (const material of [obj.material].flat()) if (material) pendientes.add(material);
+  });
+  for (const resource of pendientes) resource.addEventListener('dispose', () => pendientes.delete(resource));
+  seller.dispose();
+  assert.equal(pendientes.size, 0);
+  assert.equal(seller.root.parent, null);
 });
 
 function visit(game, destination) {

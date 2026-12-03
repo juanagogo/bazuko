@@ -42,6 +42,8 @@ import * as TX from '../bogota/textures.js';
 import * as P from '../bogota/props.js';
 import { varianteDeVenta } from '../bogota/ventasCalle.js';
 import { Npc, NPC_LOD } from '../../entities/Npc.js';
+import { createCharacter } from '../../character/character.js';
+import { createRealisticCharacter } from '../../character/RealisticCharacter.js';
 import { thinkStreet } from '../../entities/npc/mind.js';
 import { DistrictPopulation } from '../bogota/DistrictPopulation.js';
 import { BuildingVisibility, CLOSED_CHUNK_SIZE, createBuildingShell } from '../bogota/BuildingVisibility.js';
@@ -121,6 +123,30 @@ const EAST_PEDESTRIANS = 14;
 const TOTAL_PEDESTRIANS = 80;
 // Posturas de quien atiende un puesto.
 const VENDOR_POSES = ['atender', 'atender', 'atender', 'brazos-cruzados', 'celular'];
+
+// La vendedora conserva sus tonos, talla y desgaste. Cada malla y familia de andar ya está en el barrio.
+async function modeloDelPuesto(vestuario, look, options) {
+  const vecinas = (await vestuario).filter(Boolean);
+  if (!vecinas.length) {
+    // Una partida puede haber retirado a todas las demás mujeres. Sigue atendiendo con su apariencia procedural.
+    const body = withVisualRandom(() => createCharacter({ ...look, cuerpo: 'b', estatura: look.real.talla?.alto ?? look.estatura }));
+    const animate = body.update;
+    body.update = (dt, state) => withVisualRandom(() => animate(dt, state));
+    return body;
+  }
+  const mismaEdad = vecinas.filter(vecina => vecina.real.edad === look.real.edad);
+  const candidatas = mismaEdad.length ? mismaEdad : vecinas;
+  const referencia = candidatas.find(vecina => vecina.vendedora) ?? candidatas[0];
+  const cuerpo = referencia.real;
+  const mismoCuerpo = candidatas.filter(vecina => vecina.real.edad === cuerpo.edad);
+  const real = { ...look.real, edad: cuerpo.edad };
+  for (const pieza of ['pelo', 'barba', 'ropa', 'calzado', 'cabeza']) {
+    if (!mismoCuerpo.some(vecina => vecina.real[pieza] === real[pieza])) real[pieza] = cuerpo[pieza];
+  }
+  look.real = real;
+  const andar = mismoCuerpo.some(vecina => vecina.andar === options.andar) ? options.andar : referencia.andar;
+  return withVisualRandom(() => createRealisticCharacter(look, { ...options, andar }));
+}
 // Posturas de quien conversa con alguien.
 const TALK = ['hablar', 'hablar', 'hablar', 'brazos-cruzados', 'bolsillos'];
 // Posturas de quien espera el bus.
@@ -402,9 +428,18 @@ export class Bogota {
     };
     // Los gestos de este puesto tienen su propia secuencia. Los UUID del nuevo cuerpo tampoco desplazan el azar de la calle.
     const idleRandom = TX.rng(this.population.seed ^ 0x706c617a);
+    let vestuario = Promise.resolve([]);
     const staff = () => {
+      const vecinas = this.npcs.filter(npc => npc.person?.sexo === 'mujer');
+      // Al reponer el puesto se pueden usar las mallas ya cargadas aunque esas vecinas hayan salido del distrito.
+      if (vecinas.length) vestuario = Promise.all(vecinas.map(async npc => {
+        await npc.ready;
+        return npc.look?.real && { real: npc.look.real, andar: npc.andar, vendedora: npc.isVendor };
+      }));
+      const disponible = vestuario;
       stand.attendant = withVisualRandom(() => this._resident('puesto:verduras-chapinero', home, {
         arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false, idleRandom, buildVisual: withVisualRandom,
+        createModel: (look, options) => modeloDelPuesto(disponible, look, options),
         fijo: { stance: 'atender', alternas: VENDOR_POSES, techo: true }
       }, staff));
     };
