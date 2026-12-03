@@ -1,8 +1,11 @@
 import * as THREE from 'three';
-import { World, Body, Box, Plane, Vec3, ConeTwistConstraint, SAPBroadphase } from 'cannon-es';
+import { World, Body, Box, Cylinder, Vec3, ConeTwistConstraint, SAPBroadphase } from 'cannon-es';
+import { RagdollGround } from './RagdollGround.js';
+import { pedestrianContact } from './pedestrianContact.js';
 
 const vector = value => new Vec3(value.x, value.y, value.z);
 const up = new THREE.Vector3(0, 1, 0);
+const step = 1 / 120;
 
 /** Once cajas articuladas. El mundo físico existe únicamente durante el atropello. */
 export class PlayerRagdoll {
@@ -13,6 +16,11 @@ export class PlayerRagdoll {
     this.parts = [];
     this.saved = [];
     this.environment = new Map();
+    this._nearby = [];
+    this._present = new Set();
+    this._bounds = new THREE.Box3();
+    this.recoveryFrom = new THREE.Vector3();
+    this.recoveryTo = new THREE.Vector3();
     this._point = new THREE.Vector3();
     this._quaternion = new THREE.Quaternion();
     this._parentQuaternion = new THREE.Quaternion();
@@ -39,11 +47,7 @@ export class PlayerRagdoll {
     this.world.solver.iterations = 8;
     this.world.defaultContactMaterial.friction = .55;
     this.world.defaultContactMaterial.restitution = .08;
-    this.floorY = player.position.y;
-    this.floor = new Body({ mass: 0, shape: new Plane(), collisionFilterGroup: 1, collisionFilterMask: 2 });
-    this.floor.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
-    this.floor.position.y = this.floorY;
-    this.world.addBody(this.floor);
+    this.ground = new RagdollGround(this.world, player);
     const specs = [
       ['hips', 'spine', null, 12, .18], ['spine', 'neck', 'hips', 18, .20], ['head', null, 'spine', 5, .15],
       ['leftArm', 'leftForeArm', 'spine', 3, .085], ['leftForeArm', 'leftHand', 'leftArm', 2, .07],
@@ -87,34 +91,39 @@ export class PlayerRagdoll {
     }
     this.origin = player.position.clone();
     this.pelvisOffset = this.parts[0].body.position.y - player.position.y;
-    this.elapsed = 0; this.recovery = null; this.active = true;
+    this.elapsed = 0; this.accumulator = 0; this.recovery = null; this.active = true;
     this._syncEnvironment(collisions);
     return true;
   }
 
   _syncEnvironment(collisions) {
     if (!this.world || !collisions) return;
-    const point = this.player.position;
-    const nearby = [...(collisions.colliders ?? []), ...(collisions.dynamicColliders ?? [])]
-      .filter(entry => entry.box.distanceToPoint(point) < 28)
-      .sort((a, b) => a.box.distanceToPoint(point) - b.box.distanceToPoint(point)).slice(0, 40);
-    const present = new Set(nearby);
-    for (const [entry, body] of this.environment) if (!present.has(entry)) {
-      this.world.removeBody(body); this.environment.delete(entry);
+    // Alcance de cada pieza hasta el siguiente cuadro (el juego admite hasta .1 s).
+    const bounds = this._bounds.makeEmpty(), p = this._point;
+    for (const { body } of this.parts) {
+      const r = body.boundingRadius + .35, v = body.velocity, at = body.position;
+      bounds.expandByPoint(p.set(at.x - r + Math.min(0, v.x * .1), at.y - r + Math.min(0, v.y * .1), at.z - r + Math.min(0, v.z * .1)));
+      bounds.expandByPoint(p.set(at.x + r + Math.max(0, v.x * .1), at.y + r + Math.max(0, v.y * .1), at.z + r + Math.max(0, v.z * .1)));
     }
+    const nearby = collisions.queryFallRoom?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, this._nearby)
+      ?? [...(collisions.colliders ?? []), ...(collisions.dynamicColliders ?? [])];
+    const present = this._present;
+    present.clear();
     for (const entry of nearby) {
+      if (!bounds.intersectsBox(entry.box)) continue;
+      present.add(entry);
       const { min, max } = entry.box;
       const oriented = entry.obb;
+      const hx = Math.max(.01, oriented?.halfSize.x ?? (max.x - min.x) / 2), hy = Math.max(.01, oriented?.halfSize.y ?? (max.y - min.y) / 2), hz = Math.max(.01, oriented?.halfSize.z ?? (max.z - min.z) / 2);
       let body = this.environment.get(entry);
       if (!body) {
-        body = new Body({ mass: 0, shape: new Box(new Vec3(Math.max(.01, (max.x - min.x) / 2),
-          Math.max(.01, (max.y - min.y) / 2), Math.max(.01, (max.z - min.z) / 2))),
-        collisionFilterGroup: 1, collisionFilterMask: 2 });
+        const shape = entry.contactRadius > 0
+          ? new Cylinder(entry.contactRadius, entry.contactRadius, 2 * hy, 12) : new Box(new Vec3(hx, hy, hz));
+        body = new Body({ mass: 0, shape, collisionFilterGroup: 1, collisionFilterMask: 2 });
         this.environment.set(entry, body); this.world.addBody(body);
       }
       const half = body.shapes[0].halfExtents;
-      const hx = Math.max(.01, oriented?.halfSize.x ?? (max.x - min.x) / 2), hy = Math.max(.01, oriented?.halfSize.y ?? (max.y - min.y) / 2), hz = Math.max(.01, oriented?.halfSize.z ?? (max.z - min.z) / 2);
-      if (Math.abs(half.x - hx) + Math.abs(half.y - hy) + Math.abs(half.z - hz) > 1e-5) {
+      if (half && Math.abs(half.x - hx) + Math.abs(half.y - hy) + Math.abs(half.z - hz) > 1e-5) {
         half.set(hx, hy, hz); body.shapes[0].updateConvexPolyhedronRepresentation();
         body.shapes[0].updateBoundingSphereRadius(); body.updateBoundingRadius();
       }
@@ -123,6 +132,41 @@ export class PlayerRagdoll {
       else body.quaternion.set(0, 0, 0, 1);
       body.aabbNeedsUpdate = true;
     }
+    for (const [entry, body] of this.environment) if (!present.has(entry)) {
+      this.world.removeBody(body); this.environment.delete(entry);
+    }
+  }
+
+  _standingRoom(surface, collisions, pelvis) {
+    const start = this.recoveryFrom.copy(this.player.position), to = this.recoveryTo.copy(start);
+    to.y = surface.height;
+    const radius = this.player.radius, reach = 2.4;
+    const entries = collisions?.queryFallRoom?.(to.x - reach - radius, to.z - reach - radius,
+      to.x + reach + radius, to.z + reach + radius, this._nearby);
+    if (!entries) return surface;
+    const hit = {};
+    const touches = (p, entry, dx = 0, dz = 0) => p.y < entry.box.max.y && p.y + 1.6 > entry.box.min.y &&
+      pedestrianContact(p, dx, dz, radius, entry, hit);
+    const occupied = entries.filter(e => touches(to, e) && hit.depth > .001);
+    if (!occupied.length) return surface;
+
+    // Si aterrizó sobre una banca o un capó, se incorpora por el lado libre más cercano.
+    // El camino hasta ese punto también debe caber entre las demás cosas de la calle.
+    const from = to.clone(), others = entries.filter(e => !occupied.includes(e));
+    const angle = Math.atan2(this.origin.z - from.z, this.origin.x - from.x);
+    for (let ring = 1; ring <= 12; ring++) for (let i = 0; i < 16; i++) {
+      const direction = angle + i * Math.PI / 8;
+      const dx = ring * .2 * Math.cos(direction), dz = ring * .2 * Math.sin(direction);
+      to.set(from.x + dx, Math.max(pelvis.y, surface.height + .4), from.z + dz);
+      const candidate = this.ground.beneath(to);
+      if (candidate.layer !== surface.layer || Math.abs(candidate.height - surface.height) > .4) continue;
+      to.y = candidate.height;
+      if (entries.some(e => touches(to, e) && hit.depth > .001)) continue;
+      if (others.some(e => touches(from, e, dx, dz) && hit.time < 1 && dx * hit.nx + dz * hit.nz < 0)) continue;
+      return candidate;
+    }
+    to.copy(from);
+    return surface;
   }
 
   update(dt, collisions) {
@@ -130,6 +174,8 @@ export class PlayerRagdoll {
     const player = this.player;
     if (this.recovery !== null) {
       this.recovery = Math.min(1, this.recovery + dt / .4);
+      player.position.lerpVectors(this.recoveryFrom, this.recoveryTo, this.recovery);
+      player.root.position.copy(player.position);
       for (const saved of this.saved) {
         saved.node.position.lerpVectors(saved.fallenPosition, saved.position, this.recovery);
         saved.node.quaternion.slerpQuaternions(saved.fallenQuaternion, saved.quaternion, this.recovery);
@@ -137,11 +183,18 @@ export class PlayerRagdoll {
       if (this.recovery === 1) this.clear();
       return;
     }
-    this._syncEnvironment(collisions);
-    this.world.step(1 / 120, Math.min(dt, .1), 12);
-    this.elapsed += dt;
+    // El final de la caída sigue el reloj de la física, incluso si un cuadro del navegador tarda más.
+    this.accumulator += Math.min(Math.max(0, dt), .1);
+    while (this.accumulator + 1e-10 >= step) {
+      this.ground.update(this.parts[0].body.position);
+      this._syncEnvironment(collisions);
+      this.world.step(step);
+      this.accumulator = Math.max(0, this.accumulator - step);
+      this.elapsed += step;
+    }
     const pelvis = this.parts[0].body.position;
-    player.position.set(pelvis.x, Math.max(this.floorY, pelvis.y - this.pelvisOffset), pelvis.z);
+    const surface = this.ground.beneath(pelvis);
+    player.position.set(pelvis.x, Math.max(surface.height, pelvis.y - this.pelvisOffset), pelvis.z);
     player.root.position.copy(player.position); player.root.updateMatrixWorld(true);
     for (const part of this.parts) {
       this._quaternion.set(part.body.quaternion.x, part.body.quaternion.y, part.body.quaternion.z, part.body.quaternion.w);
@@ -153,9 +206,13 @@ export class PlayerRagdoll {
     }
     const resting = this.parts.every(part => part.body.velocity.lengthSquared() < .08 && part.body.angularVelocity.lengthSquared() < .1);
     if (this.elapsed >= 5 || (this.elapsed > 2 && resting)) {
-      player.position.y = this.floorY; player.root.position.copy(player.position);
-      this.world = null; this.environment.clear(); this.parts.length = 0;
-      if (player.stats?.salud <= 0) { this.active = false; return; }
+      const fatal = player.stats?.salud <= 0;
+      const standing = !fatal && this._standingRoom(surface, collisions, pelvis);
+      this.ground = null; this.world = null; this.environment.clear(); this.parts.length = 0;
+      this._present.clear(); this._nearby.length = 0;
+      if (fatal) { this.active = false; return; }
+      player.resetGrounding();
+      player.groundSurface = standing;
       this.recovery = 0;
       for (const saved of this.saved) {
         saved.fallenPosition = saved.node.position.clone(); saved.fallenQuaternion = saved.node.quaternion.clone();
@@ -165,7 +222,8 @@ export class PlayerRagdoll {
 
   clear() {
     for (const saved of this.saved) { saved.node.position.copy(saved.position); saved.node.quaternion.copy(saved.quaternion); }
-    this.active = false; this.world = null; this.parts.length = 0; this.saved.length = 0;
+    this.active = false; this.ground = null; this.world = null; this.parts.length = 0; this.saved.length = 0;
+    this._present.clear(); this._nearby.length = 0;
     this.environment.clear(); this.recovery = null;
   }
 }
