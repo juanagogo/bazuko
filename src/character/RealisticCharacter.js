@@ -349,7 +349,7 @@ function hideCovered(bodyMesh, baseIndex, hidden, light = false) {
 
 // ---------- instancia ----------
 
-async function buildInstance(catalog, look, lod, profile, gait, acabadoCivil, costalJugador, poseBicicleta) {
+async function loadInstanceResources(catalog, look, lod, profile, gait) {
   // Los poros son del modelo completo: de lejos no se ven y el liviano se ahorra una variante del programa.
   const detailPromise = lod ? Promise.resolve(null) : loadStreetSkinDetail();
   const real = normalizeReal(catalog, look.real);
@@ -369,7 +369,11 @@ async function buildInstance(catalog, look, lod, profile, gait, acabadoCivil, co
     ...parts.map((p) => load(folder + (useLod && p.info.lod ? p.info.lod : p.info.file)))
   ]);
   const detailTexture = await detailPromise;
+  return { real, body, parts, useLod, bodyGltf, sourceClips, combatClips, partGltfs, detailTexture };
+}
 
+function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugador, poseBicicleta) {
+  const { real, body, parts, useLod, bodyGltf, sourceClips, combatClips, partGltfs, detailTexture } = resources;
   const root = cloneSkinned(bodyGltf.scene);
   const bones = new Map();
   let bodyMesh = null;
@@ -612,12 +616,13 @@ export function disposeRealisticInstance(instance) {
  * El jugador y el creador lo eligen para toda la instancia, aunque cambie la ropa.
  */
 export async function createRealisticCharacter(look = {}, {
-  lod = false, animaciones = 'default', andar = null, acabadoCivil = false, costalJugador = false, poseBicicleta = false
+  lod = false, animaciones = 'default', andar = null, acabadoCivil = false, costalJugador = false, poseBicicleta = false,
+  buildVisual = create => create()
 } = {}) {
   const profile = resolveAnimationProfile(animaciones, MODEL_BASE);
   const gait = resolveGait(andar);
   const catalog = await loadCatalog();
-  const group = new THREE.Group();
+  const group = buildVisual(() => new THREE.Group());
   group.scale.setScalar(REALISTIC_SCALE);
   let inst = null;
   let token = 0;
@@ -655,7 +660,9 @@ export async function createRealisticCharacter(look = {}, {
   async function setLook(l) {
     if (disposed) return;
     const my = ++token;
-    const next = await buildInstance(catalog, l, lod, profile, gait, acabadoCivil, costalJugador, poseBicicleta);
+    // Las descargas dejan libre el azar de la partida. Sólo el montaje síncrono crea UUID del nuevo personaje.
+    const resources = await loadInstanceResources(catalog, l, lod, profile, gait);
+    const next = buildVisual(() => buildInstance(resources, l, lod, profile, acabadoCivil, costalJugador, poseBicicleta));
     if (my !== token || disposed) { disposeRealisticInstance(next); return; }
     disposeRealisticInstance(inst);
     inst = next;

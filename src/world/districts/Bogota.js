@@ -404,7 +404,7 @@ export class Bogota {
     const idleRandom = TX.rng(this.population.seed ^ 0x706c617a);
     const staff = () => {
       stand.attendant = withVisualRandom(() => this._resident('puesto:verduras-chapinero', home, {
-        arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false, idleRandom,
+        arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false, idleRandom, buildVisual: withVisualRandom,
         fijo: { stance: 'atender', alternas: VENDOR_POSES, techo: true }
       }, staff));
     };

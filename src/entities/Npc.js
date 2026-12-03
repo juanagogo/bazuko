@@ -207,6 +207,7 @@ export class Npc {
     this.scene = scene;
     this.routeRandom = opts.routeRandom;
     this.idleRandom = opts.idleRandom ?? gameRandom;
+    this.buildVisual = opts.buildVisual;
     this.home = position.clone();
     this.position = position.clone();
     this.wander = opts.wander ?? 0;
@@ -333,7 +334,7 @@ export class Npc {
 
     this.ready = (async () => {
       this.look = opts.look ?? await this._personLook(opts);
-      this.lodChar = await createRealisticCharacter(this.look, { lod: true, andar: this.andar });
+      this.lodChar = await this._createModel(true);
       if (this._disposed) { this.lodChar.dispose?.(); return; }
       this._show(this.lodChar);
       // arranca cada uno en otro punto de la animación para que no se muevan al unísono
@@ -376,8 +377,14 @@ export class Npc {
     await this._loadFull();
   }
 
+  _createModel(lod) {
+    const options = { lod, andar: this.andar, buildVisual: this.buildVisual };
+    const create = () => createRealisticCharacter(this.look, options);
+    return this.buildVisual ? this.buildVisual(create) : create();
+  }
+
   _loadFull() {
-    return this._fullLoading ??= createRealisticCharacter(this.look, { lod: false, andar: this.andar })
+    return this._fullLoading ??= this._createModel(false)
       .then(c => {
         if (this._disposed) { c.dispose?.(); return; }
         this.fullChar = c;
