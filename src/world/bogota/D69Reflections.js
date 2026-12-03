@@ -79,12 +79,11 @@ export function installD69Projection(shader) {
 
 /** El árido conserva luz difusa, el agua devuelve el alzado sobre todo a ras de calzada. */
 export function d69GroundReflection(coverage) {
-  return `{
+  return `if ( uD69Day >= 0. ) {
     vec3 ray = inverseTransformDirection( reflect( -geometryViewDir, geometryNormal ), viewMatrix );
     vec4 market = d69Reflection( vSunFieldPos, ray, material.roughness );
-    float grazing = 1. - clamp( dot( geometryViewDir, geometryNormal ), 0., 1. );
-    float fresnel = .055 + .90 * grazing * grazing * grazing * grazing;
-    vec3 radiance = market.rgb * fresnel * mix( 1.35, .95, max( uD69Day, 0. ) );
-    reflectedLight.indirectSpecular = mix( reflectedLight.indirectSpecular, radiance, market.a * (${coverage}) );
+    vec3 brdf = material.specularColorBlended * material.dfg.x + material.specularF90 * material.dfg.y;
+    vec3 localLight = market.rgb * brdf * mix( 1.35, .95, uD69Day );
+    reflectedLight.indirectSpecular = mix( reflectedLight.indirectSpecular, localLight, market.a * (${coverage}) );
   }`;
 }

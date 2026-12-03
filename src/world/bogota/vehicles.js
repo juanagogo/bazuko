@@ -45,10 +45,26 @@ const DEPTH_BIAS = `{
 }`;
 
 // El entorno de la ciudad es de ladrillo: reflejado tal cual tiñe capós y vidrios de naranja. Se conserva su luz y solo parte de su color.
-const NEUTRAL_REFLECTION = `#include <lights_fragment_end>
-  reflectedLight.indirectSpecular = mix(vec3(dot(reflectedLight.indirectSpecular, vec3(.3, .59, .11))), reflectedLight.indirectSpecular, .35);
+const NEUTRAL_REFLECTION = `
+  vec3 usoRayo = inverseTransformDirection( reflect( -geometryViewDir, geometryNormal ), viewMatrix );
+  float marketBase = 0., marketCoat = 0.;
+  if ( uD69Day >= 0. ) {
+    float exposure = mix( 1.7, 1.05, uD69Day );
+    vec4 base = d69Reflection( vSunFieldPos, usoRayo, material.roughness );
+    marketBase = base.a;
+    radiance = mix( radiance, base.rgb * exposure, base.a );
+    #ifdef USE_CLEARCOAT
+      // Three reparte la energía entre esmalte y barniz al final. Cada capa recibe el alzado a su rugosidad.
+      vec3 coatRay = inverseTransformDirection( reflect( -geometryViewDir, geometryClearcoatNormal ), viewMatrix );
+      vec4 coat = d69Reflection( vSunFieldPos, coatRay, material.clearcoatRoughness );
+      marketCoat = coat.a;
+      clearcoatRadiance = mix( clearcoatRadiance, coat.rgb * exposure, coat.a );
+    #endif
+  }
+  #include <lights_fragment_end>
+  reflectedLight.indirectSpecular = mix(vec3(dot(reflectedLight.indirectSpecular, vec3(.3, .59, .11))), reflectedLight.indirectSpecular, .35 + .65 * marketBase);
   #ifdef USE_CLEARCOAT
-    clearcoatSpecularIndirect = mix(vec3(dot(clearcoatSpecularIndirect, vec3(.3, .59, .11))), clearcoatSpecularIndirect, .35);
+    clearcoatSpecularIndirect = mix(vec3(dot(clearcoatSpecularIndirect, vec3(.3, .59, .11))), clearcoatSpecularIndirect, .35 + .65 * marketCoat);
   #endif
   ${REFLEJO_CALLE}`;
 const neutralReflection = material => {

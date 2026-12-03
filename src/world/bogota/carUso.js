@@ -335,7 +335,6 @@ export function polvoDeCalle(shader, uso = 0) {
  */
 export const REFLEJO_CALLE = /* glsl */`
   {
-    vec3 usoRayo = inverseTransformDirection( reflect( -geometryViewDir, geometryNormal ), viewMatrix );
     float usoCanto = pow( 1. - saturate( dot( geometryNormal, geometryViewDir ) ), 4. );
     #ifdef USE_FOG
       vec3 usoCielo = fogColor;
@@ -377,15 +376,7 @@ export const REFLEJO_CALLE = /* glsl */`
       float usoFrente = .17;
     #endif
     float usoFuerza = min( usoFrente + ( 1. - usoFrente ) * usoCanto, .75 ) * usoLaca;
-    float marketRough = material.roughness;
-    #ifdef USE_CLEARCOAT
-      marketRough = mix( marketRough, material.clearcoatRoughness, material.clearcoat );
-    #endif
-    vec4 market = d69Reflection( vSunFieldPos, usoRayo, marketRough );
-    // La fachada tapa esa porción del entorno. En polvo queda un destello ancho, en laca y vidrio corre el aviso.
-    reflectedLight.indirectSpecular *= 1. - .65 * market.a;
-    reflectedLight.indirectSpecular += mix( usoEntorno * usoFuerza,
-      market.rgb * max( usoFuerza, .04 ) * mix( 1.7, 1.05, max( 0., uD69Day ) ), market.a );
+    reflectedLight.indirectSpecular += usoEntorno * usoFuerza * ( 1. - marketBase );
     #ifndef USE_CLEARCOAT
       // El vidrio de canto es espejo: ahí deja de transparentarse.
       diffuseColor.a = min( diffuseColor.a + usoFuerza * .5, 1. );
