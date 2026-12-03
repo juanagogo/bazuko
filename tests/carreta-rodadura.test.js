@@ -3,7 +3,9 @@ import test from 'node:test';
 import { Box3, Group, Scene, Vector3 } from 'three';
 import { Cart } from '../src/entities/Cart.js';
 import { CART_AXLE } from '../src/entities/cartVisual.js';
+import { cartHitsWall } from '../src/entities/cartMovement.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+import { SIGNAL_POLE } from '../src/world/bogota/SignalModel.js';
 
 const user = (x = 0, y = 0, z = 0) => ({ position: new Vector3(x, y, z), root: new Group() });
 const spin = (cart, wheel) => wheel.rotation.x + cart.group.rotation.x;
@@ -87,6 +89,29 @@ test('la caja puede parar frente a la pared y retirarse antes de completar el vi
   const turn = cart.limitPlayerMove(player.position, retreat, 0, Math.PI / 2);
   assert.equal(retreat.z, -.75);
   assert.ok(turn > 0);
+});
+
+test('al empujar la zorra, la caja llega primero al fuste redondo y el tirador puede retirarla', t => {
+  const collisions = new CollisionSystem(), r = SIGNAL_POLE.radius;
+  collisions.addFallObstacle(-r, 3 - r, r, 3 + r, SIGNAL_POLE.baseY, SIGNAL_POLE.top, r);
+  const player = user(), cart = new Cart(new Scene(), new Vector3(0, 0, 1.4), { collisions });
+  t.after(() => cart.dispose());
+  cart.toggleGrab(player, null, false);
+  cart.placeWithCarrier(player);
+  const to = new Vector3(0, 0, 2);
+  cart.limitPlayerMove(player.position, to, 0, 0);
+  player.position.copy(to);
+  cart.update(1 / 60, player);
+  const clearance = 3 - r - (cart.position.z + .89);
+  assert.ok(clearance >= 0 && clearance < .001, `el frente de la caja quedó a ${clearance} m`);
+  to.z -= .8;
+  cart.limitPlayerMove(player.position, to, 0, 0);
+  assert.ok(Math.abs(to.z - player.position.z + .8) < 1e-8);
+
+  const corner = (offset, floor) => cartHitsWall(collisions, -(.84 + offset), 3 - (.89 + offset), 0, floor, []);
+  assert.equal(corner(.053, 0), false, 'la esquina puede pasar por fuera de la circunferencia');
+  assert.equal(corner(.04, 0), true, 'la esquina toca el radio del poste');
+  assert.equal(corner(.04, 7), false, 'un fuste del nivel inferior deja libre la caja');
 });
 
 test('jalar hacia atrás mantiene el rumbo y virar desde el tirador evita barrer el eje de lado', () => {

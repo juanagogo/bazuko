@@ -57,5 +57,14 @@ export function cartHitsWall(collisions, x, z, yaw, floor, candidates) {
     if (Math.abs(dx * c - dz * s) < HALF_X + ac * w + as * d
       && Math.abs(dx * s + dz * c) < HALF_Z + as * w + ac * d) return true;
   }
+  const posts = collisions.queryFallObstacles?.(x - extentX, z - extentZ, x + extentX, z + extentZ, candidates);
+  if (posts) for (const { contactRadius, box: { min, max } } of posts) {
+    if (!(contactRadius > 0) || max.y <= floor + .24 || min.y >= floor + 1.29) continue;
+    const dx = (min.x + max.x) / 2 - x, dz = (min.z + max.z) / 2 - z;
+    // Distancia del centro del fuste al punto más cercano de la caja orientada.
+    const gapX = Math.max(0, Math.abs(dx * c - dz * s) - HALF_X);
+    const gapZ = Math.max(0, Math.abs(dx * s + dz * c) - HALF_Z);
+    if (gapX * gapX + gapZ * gapZ < contactRadius * contactRadius) return true;
+  }
   return false;
 }

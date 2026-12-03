@@ -2,6 +2,7 @@
 // Bicicleta urbana bogotana: transporte ágil para pedalear por la ciudad y objeto de hurto.
 import * as THREE from 'three';
 import { INTERACT_RANGE } from '../utils/constants.js';
+import { BicycleContact, FRONT_AXLE_Z, GRIP_SPAN, HEAD_HEIGHT, HEAD_Z, REAR_AXLE_Z, TIRE_TUBE_RADIUS, WHEEL_RADIUS } from './bicycleContact.js';
 
 const BIKE_COLORS = [
   0x1a5fb4, // azul clásico
@@ -12,12 +13,9 @@ const BIKE_COLORS = [
   0xd5d5d8  // plateado / aluminio
 ];
 
-const WHEEL_RADIUS = 0.33;
-const TIRE_TUBE_RADIUS = .024;
 const ROLLING_RADIUS = WHEEL_RADIUS + TIRE_TUBE_RADIUS;
 const WHEEL_TURNS_PER_PEDAL_TURN = 2.8;
 const CHAIN_SOUND_PERIOD = .225;
-const FRONT_AXLE_Z = .54, REAR_AXLE_Z = -.52;
 const SEAT_CLUSTER = [0, .68, -.22];
 const SEAT_POST_RISE = .10;
 const SEAT_POST_REACH = -.02;
@@ -63,6 +61,7 @@ export class Bicycle {
     this._saddleDrop = 0;
     this._groundProbe = new THREE.Vector3();
     this._crankRadius = CRANK_RADIUS;
+    this._steering = {};
 
     this.group = new THREE.Group();
     this.group.position.copy(this.position);
@@ -93,7 +92,7 @@ export class Bicycle {
     const pRearAxle = [0, WHEEL_RADIUS, REAR_AXLE_Z];
     const pBottomBracket = [0, 0.28, -0.06];
     const pSeatCluster = SEAT_CLUSTER;
-    const pHeadTop = [0, 0.82, 0.40];
+    const pHeadTop = [0, HEAD_HEIGHT, HEAD_Z];
     const pHeadBottom = [0, 0.70, 0.43];
 
     // 1. Cuadro principal
@@ -144,7 +143,7 @@ export class Bicycle {
     for (const s of [-1, 1]) {
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.12, 6), rubberMat);
       grip.rotation.z = Math.PI / 2;
-      grip.position.set(s * 0.22, 0.08, 0.03);
+      grip.position.set(s * (GRIP_SPAN - .06), 0.08, 0.03);
       this.steerGroup.add(grip);
       this.grips.push(grip);
     }
@@ -406,6 +405,20 @@ export class Bicycle {
     return true;
   }
 
+  limitPlayerMove(from, to, yaw, nextYaw, collisions, dt) {
+    this._contact ??= new BicycleContact();
+    return this._contact.limit(this, from, to, yaw, nextYaw, collisions, dt);
+  }
+
+  rideSteering(dt, moving, turnRate, out) {
+    const turn = moving ? turnRate : 0;
+    const steer = THREE.MathUtils.clamp(-turn * .25, -MAX_STEER_ANGLE, MAX_STEER_ANGLE);
+    const lean = THREE.MathUtils.clamp(-turn * .12, -MAX_LEAN_ANGLE, MAX_LEAN_ANGLE);
+    const blend = Math.min(dt * (moving ? 10 : 8), 1);
+    out.angle = THREE.MathUtils.lerp(this.steerAngle, steer, blend);
+    out.lean = THREE.MathUtils.lerp(this.bikeBody.rotation.z, lean, blend);
+  }
+
   update(dt, player = null, audio = null) {
     if (this.isRidden && player) {
       // Sigue exactamente la posición y giro del jugador
@@ -438,13 +451,9 @@ export class Bicycle {
 
       // El rumbo del jugador puede cambiar 90° de golpe con WASD. El cuadro y la horquilla
       // conservan un recorrido visual limitado mientras siguen ese rumbo.
-      const turnRate = moving ? (player.movement?.turnRate ?? 0) : 0;
-      const steer = THREE.MathUtils.clamp(-turnRate * .25, -MAX_STEER_ANGLE, MAX_STEER_ANGLE);
-      const lean = THREE.MathUtils.clamp(-turnRate * .12, -MAX_LEAN_ANGLE, MAX_LEAN_ANGLE);
-      const blend = Math.min(dt * (moving ? 10 : 8), 1);
-      this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, steer, blend);
-      this.steerGroup.rotation.y = this.steerAngle;
-      this.bikeBody.rotation.z = THREE.MathUtils.lerp(this.bikeBody.rotation.z, lean, blend);
+      this.rideSteering(dt, moving, player.movement?.turnRate ?? 0, this._steering);
+      this.steerGroup.rotation.y = this.steerAngle = this._steering.angle;
+      this.bikeBody.rotation.z = this._steering.lean;
 
       if (this.groundHeight && player.isGrounded !== false && !player.isSwimming) {
         this._fitWheelSupport(player.groundSurface?.height ?? this.position.y, true);

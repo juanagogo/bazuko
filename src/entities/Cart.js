@@ -4,25 +4,10 @@
 import * as THREE from 'three';
 import { CART_AXLE, CART_HANDLE, CART_STAND, createCartVisual } from './cartVisual.js';
 import { cartGround, cartHitsWall, fitCartAxle, turnBetween } from './cartMovement.js';
+import { clearFraction } from '../utils/clearFraction.js';
 
 const HANDLE_DISTANCE = 1.4, ATTACH_TIME = .38, MAX_PITCH = .39;
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
-
-function clearFraction(length, step, clearAt) {
-  const samples = Math.max(1, Math.ceil(length / step));
-  let safe = 0;
-  for (let i = 1; i <= samples; i++) {
-    let end = i / samples;
-    if (clearAt(end)) { safe = end; continue; }
-    for (let j = 0; j < 7; j++) {
-      const middle = (end + safe) / 2;
-      if (clearAt(middle)) safe = middle;
-      else end = middle;
-    }
-    return safe;
-  }
-  return 1;
-}
 
 export class Cart {
   constructor(scene, position = new THREE.Vector3(25, 0, 31), { groundHeight = null, collisions = null } = {}) {

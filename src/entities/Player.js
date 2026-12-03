@@ -860,12 +860,14 @@ export class Player {
       this.position.add(delta);
     }
     const cart = this.hasCart && wasGrounded && !this.isSwimming && !stunned ? this.game?.cart : null;
-    let cartYaw = null;
-    if (cart?.isAttached) {
+    let vehicleYaw = null;
+    if (cart?.isAttached || this.ridingBike?.limitPlayerMove) {
       const yaw = this.root.rotation.y;
       const target = moving ? Math.atan2(dir.x, dir.z) : this._faceYaw ?? yaw;
       const upright = moving ? 1 - (this.character.sleepWeight ?? 0) : 1;
-      cartYaw = cart.limitPlayerMove(before, this.position, yaw, yaw + shortestTurn(target - yaw) * Math.min(1, (moving ? 14 : 9) * dt) * upright);
+      const nextYaw = yaw + shortestTurn(target - yaw) * Math.min(1, (moving ? 14 : 9) * dt) * upright;
+      vehicleYaw = cart?.isAttached ? cart.limitPlayerMove(before, this.position, yaw, nextYaw)
+        : this.ridingBike.limitPlayerMove(before, this.position, yaw, nextYaw, collisions, dt);
     }
     this.speed = dt > 0 ? before.distanceTo(this.position) / dt : 0;
     this.isGrounded ??= true;
@@ -1014,10 +1016,10 @@ export class Player {
       // Al levantarse voltea solo lo que ya se enderezó: acostado barrería el piso como una aspa.
       const upright = 1 - (this.character.sleepWeight ?? 0);
       const turnWeight = Math.min(1, 14 * dt) * upright;
-      this.root.rotation.y = cartYaw ?? previousYaw + diff * turnWeight;
+      this.root.rotation.y = vehicleYaw ?? previousYaw + diff * turnWeight;
 
       // Inclinación centrífuga (banking lateral en giros)
-      const turn = cartYaw === null ? diff : shortestTurn(cartYaw - previousYaw) / Math.max(.001, turnWeight);
+      const turn = vehicleYaw === null ? diff : shortestTurn(vehicleYaw - previousYaw) / Math.max(.001, turnWeight);
       const targetBank = THREE.MathUtils.clamp(-turn * (this.isSwimming ? .08 : running ? 0.38 : 0.22), -0.22, 0.22) * upright;
       this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, targetBank, 1 - Math.exp(-14 * dt));
       // Inclinación hacia adelante con la aceleración
@@ -1025,10 +1027,10 @@ export class Player {
     } else {
       this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, 1 - Math.exp(-12 * dt));
       this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, 1 - Math.exp(-10 * dt));
-      if (cartYaw !== null) this.root.rotation.y = cartYaw;
+      if (vehicleYaw !== null) this.root.rotation.y = vehicleYaw;
       if (this._faceYaw != null) {
         const diff = shortestTurn(this._faceYaw - previousYaw);
-        if (cartYaw === null) this.root.rotation.y += diff * Math.min(1, 9 * dt);
+        if (vehicleYaw === null) this.root.rotation.y += diff * Math.min(1, 9 * dt);
         if (Math.abs(diff) < .01) this._faceYaw = null;
       }
     }
@@ -1073,7 +1075,7 @@ export class Player {
     m.surfaceY = this.waterFrame?.surfaceY;
     m.turnRate = dt > 0 ? (this.root.rotation.y - previousYaw) / dt : 0;
     const yaw = this.root.rotation.y;
-    m.cartBacking = cartYaw !== null && (this.position.x - before.x) * Math.sin(yaw)
+    m.cartBacking = vehicleYaw !== null && (this.position.x - before.x) * Math.sin(yaw)
       + (this.position.z - before.z) * Math.cos(yaw) < -.0006;
     m.launchSpeed = airborne ? this._launchSpeed : 0; m.groundGap = gap;
     m.groundRate = this._groundRate; m.groundSlope = this._groundSlope;
