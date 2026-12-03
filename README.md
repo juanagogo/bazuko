@@ -10,6 +10,8 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 ## Características
 
+- En el puesto de verduras de la plaza de Chapinero, pulsa `E` para recoger la canasta del comedor. En `J` puedes marcar el destino. Entrégala en la repisa frontal entre las 06:00 y las 18:00 del juego y vuelve al puesto al día siguiente para recoger tu porción de papa criolla. La vendedora la guarda si el costal está lleno. El encargo se conserva entre partidas.
+
 - Carreta de reciclaje con madera envejecida, llantas de caucho y carga detallada, conservando su manejo. [Comparación visual](docs/carreta-visual.md).
 
 - Integración experimental en `pruebas-integracion`: carriles rojos con SOLO BUS, estación, semáforos que regulan el tráfico, inventario por casillas y modelos de bolsas, canecas, lámparas, carros, taxi, TransMilenio y cambuche del fork de [mreyeswilson](https://github.com/mreyeswilson/bazuko). [Detalles de integración y procedencia](docs/modelos-importados.md).

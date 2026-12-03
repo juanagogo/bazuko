@@ -290,6 +290,7 @@ export function buildMarket(m) {
   const pick = list => list[Math.floor(extra() * list.length)];
   const x0 = MARKET.x0 * T, x1 = MARKET.x1 * T, z0 = MARKET.z0 * T, z1 = MARKET.z1 * T;
   const colliders = [], blockedTiles = [], cameraCovers = [], cameraDisplays = [];
+  let basketBase;
   // Se remienda con lo que hay: retazos de otra lona lisa o de costal, nunca del mismo paño. Un retazo de rayas en
   // medio de una lona lisa se lee como una bandera.
   const patches = ['burlap', 'blueTarp', 'orangeTarp', 'greenTarp', 'burlap', 'greenTarp'];
@@ -302,6 +303,14 @@ export function buildMarket(m) {
     const mended = patches.filter(name => name !== tarp);
     // La fruta queda en guacales separados de las hortalizas, con volumen por encima del borde de madera.
     marketTable(f, finishes, cx, cz, w, d, finish);
+    if (row === 0 && col === 2) {
+      // Una tabla al borde del pasillo deja la canasta por fuera del surtido y al alcance de las manos.
+      basketBase = new THREE.Vector3(cx, 1.01, cz + .95);
+      f.box(finishes, cx, .956, cz + .94, .76, .054, .42, marketRect(finish.top), ALL_FACES);
+      for (const dx of [-.24, .24]) {
+        f.box(finishes, cx + dx, .88, cz + .84, .05, .076, .49, marketRect(finish.leg), ALL_FACES);
+      }
+    }
     const crates = 3 + Math.floor(random() * 2), crateW = (w - .7) / crates;
     const trayPlan = [];
     for (let c = 0; c < crates; c++) for (const side of [-1, 1]) {
@@ -446,5 +455,5 @@ export function buildMarket(m) {
   batch.finish(group, { name: 'Puestos de mercado', castShadow: true, visualOnly: [finishes] });
   group.children.find(mesh => mesh.material === m.detail).name = 'Soportes del surtido';
   produce.finish(group);
-  return { group, colliders, blockedTiles, cameraCovers, cameraDisplays };
+  return { group, colliders, blockedTiles, cameraCovers, cameraDisplays, basketBase };
 }

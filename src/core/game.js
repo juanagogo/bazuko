@@ -32,6 +32,7 @@ import { Bicycle } from '../entities/Bicycle.js';
 import { BikeFence } from '../entities/BikeFence.js';
 import { RandomHallucinationSystem } from '../systems/RandomHallucinationSystem.js';
 import { DailyMissionSystem } from '../systems/DailyMissionSystem.js';
+import { PlazaFavor, PLAZA_DELIVERY_NAME } from '../systems/PlazaFavor.js';
 import { Car } from '../entities/Car.js';
 import { parkCar } from '../world/bogota/parkedCars.js';
 import { DrugDealer } from '../entities/DrugDealer.js';
@@ -202,6 +203,8 @@ export class Game {
     );
     this.interaction.getTraffic = () => this.traffic;
     this.interaction.jornada = this.jornada;
+    this.plazaFavor = new PlazaFavor(this);
+    this.interaction.plazaFavor = this.plazaFavor;
     // Caleta, fama, cuidar carros, comida que se daña, armas que se gastan, pila, transporte y hogar de paso.
     this.street = new StreetLife(this);
     this.interaction.street = this.street;
@@ -567,16 +570,18 @@ export class Game {
   setGpsWaypoint(waypoint, { silent = false } = {}) {
     if (!this.gps) return false;
     // También resuelve las coordenadas viejas al retomar un destino guardado.
-    const services = { [SHOP_NAME]: this.shop, [RECYCLER_NAME]: this.sellPoint, [COMEDOR_NAME]: this.comedor };
+    const services = { [SHOP_NAME]: this.shop, [RECYCLER_NAME]: this.sellPoint, [COMEDOR_NAME]: this.comedor, [PLAZA_DELIVERY_NAME]: this.comedor };
     const metroStop = this.street?.stops?.find(stop => stop.stop.id === 'metro72' && stop.title === waypoint?.name);
-    const service = services[waypoint?.name] ?? metroStop;
+    const stall = this.plazaFavor?.stall;
+    const service = (stall && stall.title === waypoint?.name ? stall : services[waypoint?.name]) ?? metroStop;
     const counter = service?.gpsWaypoint;
     // En La Esquinita la coordenada anterior podía quedar en la baldosa atrás de la caseta.
     const oldShopZ = service && service === this.shop ? Math.floor(service.position.z / TILE_SIZE) * TILE_SIZE : null;
     const namedCounter = counter && waypoint.x === counter.x && [counter.z, service.position.z, oldShopZ].includes(waypoint.z);
     const target = namedCounter ? { ...waypoint, ...counter } : waypoint;
     if (namedCounter && service.acceptsGpsArrival) {
-      target.acceptsArrival = position => service.acceptsGpsArrival(position, this.interaction?.currentTarget);
+      target.acceptsArrival = position => service.acceptsGpsArrival(position, this.interaction?.currentTarget)
+        && (waypoint.name !== PLAZA_DELIVERY_NAME || (this.plazaFavor?.receiving && service.canReceiveBasket(position)));
     }
     const ok = this.gps.setWaypoint(target, this.player.position);
     this._syncGpsBeacon();
@@ -932,6 +937,8 @@ export class Game {
         new THREE.Vector3(0, 1.1, 0)
       );
     }
+    this.plazaFavor?.bind(district.favorStall, this.comedor);
+    if (district.favorStall && this.comedor) this.interaction.register(district.favorStall);
     this._spawnStreetLife(district);
   }
 
@@ -1075,6 +1082,7 @@ export class Game {
     } else {
       this.dailyMissions?.init(this.clock?.day ?? 1);
     }
+    this.plazaFavor?.deserialize(data?.plazaFavor);
   }
 
   _escucharSucesosDeCombate() {
@@ -1137,6 +1145,7 @@ export class Game {
       ultimaSiesta: this.ultimaSiesta,
       castigo: this._castigoPendiente ?? null,
       dailyMissions: this.dailyMissions?.serialize(),
+      plazaFavor: this.plazaFavor?.serialize(),
       street: this.street?.serialize(),
       robo: this.steal?.serialize?.()
     });
@@ -2051,6 +2060,7 @@ export class Game {
     this.contactShadows?.dispose();
     this.gpsBeacon?.dispose();
     this.rebusqueVisual?.dispose();
+    this.plazaFavor?.dispose();
     this.psychosis?.dispose?.();
     this.substanceEffects?.dispose?.();
     this.poopSystem?.dispose?.();

@@ -113,7 +113,10 @@ export function textoDelPrompt(interaction, inventory) {
   if (type === 'transit') return `[E] ${interaction.currentTarget?.stop?.name ?? 'Estación'}: viajar`;
   if (type === 'sell') return '[E] Vender material en la recicladora';
   if (type === 'shop') return `[E] Comprar en ${interaction.currentTarget.title ?? 'Tienda La Esquinita'}`;
+  if (type === 'plazaStall') return interaction.plazaFavor?.stallPrompt ?? '';
   if (type === 'comedor') {
+    const basket = interaction.plazaFavor?.counterPrompt;
+    if (basket) return basket;
     const game = typeof window !== 'undefined' ? window.__game : (typeof globalThis !== 'undefined' ? globalThis.__game : null);
     const isAvail = game?.isComedorAvailable ? game.isComedorAvailable() : true;
     if (isAvail) return '[E] Almorzar en el Comedor Comunitario (Gratis)';

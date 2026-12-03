@@ -106,6 +106,7 @@ export class InteractionSystem {
         // Determinar tipo por `kind` o por métodos disponibles
         if (t.kind === 'shop') nearestType = 'shop';
         else if (t.kind === 'comedor') nearestType = 'comedor';
+        else if (t.kind === 'plazaStall') nearestType = 'plazaStall';
         else if (t.kind === 'cambuche') nearestType = 'cambuche';
         else if (t.kind === 'dog') nearestType = 'dog';
         else if (t.kind === 'cart') nearestType = 'cart';
@@ -125,6 +126,7 @@ export class InteractionSystem {
     }
     // Con una persona más cerca que el carro, el aviso y la E son del cosquilleo. Basura, tiendas y demás conservan su turno.
     if ((nearestType === 'car' || nearestType === 'dog') && this.personCloserThan?.(nearestDist)) nearest = nearestType = null;
+    if (nearestType === 'plazaStall' && this.currentTarget !== nearest) this.plazaFavor?.greet();
     this.currentTarget = nearest;
     this.currentTargetType = nearestType;
 
@@ -174,7 +176,11 @@ export class InteractionSystem {
           window.dispatchEvent(new CustomEvent('open-shop', { detail: { target: nearest } }));
           break;
         case 'comedor':
-          window.dispatchEvent(new CustomEvent('open-comedor'));
+          if (this.plazaFavor?.canDeliver()) this.plazaFavor.deliver();
+          else window.dispatchEvent(new CustomEvent('open-comedor'));
+          break;
+        case 'plazaStall':
+          this.plazaFavor?.atStall();
           break;
         case 'cambuche':
           window.dispatchEvent(new CustomEvent('open-cambuche'));
@@ -233,6 +239,9 @@ export class InteractionSystem {
     // === Q en la fogata: compartir comida; Q en la pila: llenar la botella ===
     if (nearestType === 'fireBarrel' && input.consumePress('KeyQ')) this.street?.shareFood();
     if (nearestType === 'pila' && input.consumePress('KeyQ')) this.street?.fillBottle('pila');
+    if (nearestType === 'comedor' && this.plazaFavor?.atDeliveryCounter() && input.consumePress('KeyQ')) {
+      window.dispatchEvent(new CustomEvent('open-comedor'));
+    }
 
     // === Comprar producto / Abrir tienda del dealer (Q) ===
     if (nearestType === 'dealer' && input.consumePress('KeyQ')) {

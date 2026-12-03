@@ -379,6 +379,34 @@ export class Bogota {
     addStreetDetails(this, collisions);
     followAsphaltNight(this.groundMaterials?.road, this.groundMaterials?.busway);
     if (collisions) this.pedestrianNavigation.cutSolidEdges(collisions, undefined, this.benchSpots.map(benchFootprint));
+    this._staffMarketStall();
+  }
+
+  /** El puesto de verduras tiene quien atienda también cuando los dos vecinos de visita siguen paseando. */
+  _staffMarketStall() {
+    const basketBase = this._eastMarket?.basketBase;
+    if (!basketBase) return;
+    const ground = this.getGroundHeight(basketBase.x, basketBase.z);
+    const home = new THREE.Vector3(basketBase.x, ground, basketBase.z - 2.32);
+    const position = new THREE.Vector3(basketBase.x, ground, basketBase.z + .59);
+    const stand = this.favorStall = {
+      kind: 'plazaStall', title: 'Puesto de verduras de Chapinero', basketBase, position, attendant: null,
+      // La baldosa del borde de la mesa está bloqueada para la red. El último tramo sale del pasillo.
+      gpsWaypoint: { x: position.x, z: position.z, access: { x: Math.round(position.x / T) * T, z: Math.round((position.z + T) / T) * T }, arrivalDistance: 1 },
+      interactDistance(from) {
+        const seller = this.attendant;
+        if (!seller || seller.isDead || seller.position.distanceToSquared(home) > .8 ** 2 || from.z < basketBase.z + .15) return Infinity;
+        return position.distanceTo(from);
+      },
+      acceptsGpsArrival(_from, target) { return target === this; }
+    };
+    const staff = () => {
+      stand.attendant = this._resident('puesto:verduras-chapinero', home, {
+        arquetipo: 'vendedor', sexo: 'mujer', facing: 0, isWalkable: () => false,
+        fijo: { stance: 'atender', alternas: VENDOR_POSES, techo: true }
+      }, staff);
+    };
+    staff();
   }
 
   /**
