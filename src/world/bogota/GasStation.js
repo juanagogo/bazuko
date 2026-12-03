@@ -5,7 +5,8 @@ import { caidaDeManguera, ensuciarTapa, luzPintada, piezasDeGasolinera, recortar
 export const GAS_STATION = Object.freeze({ x0: 145, x1: 163, z0: 89, z1: 117,
   x: 154, z: 102, name: 'Estación de gasolina' });
 export const inGasStation = (x, z) => x >= 145 && x <= 163 && z >= 89 && z <= 117;
-export const underGasCanopy = (x, z) => x >= 145.25 && x <= 162.75 && z >= 92.5 && z <= 107.5;
+const CANOPY_Y = 5.05, CANOPY_DEPTH = .5;
+export const underGasCanopy = (x, z, height = 0) => x >= 145.25 && x <= 162.75 && z >= 92.5 && z <= 107.5 && height < CANOPY_Y + CANOPY_DEPTH / 2;
 export const GAS_OBSTACLES = [
   { x: 154, z: 114, w: 13, d: 4, h: 3.4 },
   ...[149, 159].flatMap(x => [97, 103].map(z => ({ x, z, w: .85, d: 1.1, h: 2 }))),
@@ -37,7 +38,7 @@ export function buildGasStation({ createSign = signTexture } = {}) {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }));
     mesh.position.set(x, y, z); mesh.rotation.y = Math.PI; group.add(mesh); return mesh;
   };
-  const canopy = ensuciarTapa(repetir(box(17.5, .5, 15, 154, 5.05, 100, red), 6));
+  const canopy = ensuciarTapa(repetir(box(17.5, CANOPY_DEPTH, 15, 154, CANOPY_Y, 100, red), 6));
   canopy.userData.rainCover = true;
   recortar(repetir(box(17, .08, 14.5, 154, 4.76, 100, white), 8), .3, .74);
   for (const x of [147, 161]) for (const z of [94, 106]) box(.38, 4.65, .38, x, 2.44, z, white);

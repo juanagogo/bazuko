@@ -29,6 +29,7 @@ import { buildSmallBuilding, SMALL_BUILDING } from '../bogota/SmallBuilding.js';
 // cambuche (x 42-46, z 32-46) y la tienda (frente a la Calle 9, x 34).
 import * as THREE from 'three';
 import { buildRainCover } from '../RainCover.js';
+import { buildRainShelters, updateRainShelters } from '../bogota/RainShelters.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TILE_SIZE } from '../../utils/constants.js';
 import { Farol } from '../props/Farol.js';
@@ -213,6 +214,7 @@ export class Bogota {
     this.layoutVersion = WORLD_LAYOUT_VERSION;
     this.props = [];          // { instance } con setNight/update (faroles de bazuko)
     this.benchSpots = [];     // bancas puestas: { x, y, z, rot }
+    this.shopAwnings = [];
     this.animated = [];       // grupos con userData.update
     this.facadeMats = [];
     this._facadeTextures = new Map();
@@ -317,7 +319,7 @@ export class Bogota {
     // Viaducto y tren de pruebas de la Caracas.
     const metro = buildMetroBogota({ pavement: this.groundMaterials.road, waterBottomAt: (x, z) => this.getWaterInfo(x, z)?.bottomY });
     this.group.add(metro);
-    this.rainCover = buildRainCover(viaduct, this.stationGroup, gasStation, metro);
+    this.rainCover = buildRainCover(viaduct, this.stationGroup, gasStation, metro, this.shopAwnings);
     this.lakeWater.material.userData.setRainCover(this.rainCover);
     attachLakeBridgeReflection(this.lakeWater, LAKE_PARK, viaduct, metro, {
       backdrop: this.backdrop, buildings: this.buildingVisibility, tower, getQuality: () => this.graphicsQuality
@@ -405,6 +407,7 @@ export class Bogota {
     addStreetDetails(this, collisions);
     followAsphaltNight(this.groundMaterials?.road, this.groundMaterials?.busway);
     if (collisions) this.pedestrianNavigation.cutSolidEdges(collisions, undefined, this.benchSpots.map(benchFootprint));
+    this.rainShelters = buildRainShelters(this.shopAwnings, this.pedestrianNavigation, collisions);
     this._staffMarketStall();
   }
 
@@ -868,6 +871,7 @@ export class Bogota {
     for (const lot of lots) {
       const built = lot.zone === 'colonial' ? buildColonialHouse(lot, m, murals)
         : lot.commercial ? buildShopHouse(lot, m) : buildEnglishHouse(lot, m);
+      if (built.awnings) this.shopAwnings.push(...built.awnings);
       registerShell(built.shell);
       // Faroles coloniales: la casa propone, la distancia decide; el grupo de luces local solo enciende los cercanos.
       if (built.lantern && (!lastLamp || lastLamp.distanceTo(built.lantern) > 9)) {
@@ -1134,8 +1138,9 @@ export class Bogota {
       bal.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       shell.walls.get(face).add(bal);
     }
-    addBuildingDetails({ shell, width: sx, depth: sz, height: h, floors, face,
+    const details = addBuildingDetails({ shell, width: sx, depth: sz, height: h, floors, face,
       seed: houseSeed, neighborhood: neighborhood.id, ruin, balconies: false, residential, paintedSign: false, local });
+    if (details.awning) this.shopAwnings.push(details.awning.map(corner => corner.add(shell.root.position)));
     if (shell.root.userData.local?.armado && local.estado !== 'cerrada') (this.vitrinas ??= []).push({ x: fx, z: fz, dx, dz, ancho: Math.min(widthM * .6, 3.4), estado: local.estado, interior: local.interior });
     sumarVolumen({ shell, width: sx, depth: sz, height: h, floors, face, seed: houseSeed, neighborhood: neighborhood.id, ruin });
     const building = this.buildingVisibility.register(shell);
@@ -1871,8 +1876,17 @@ export class Bogota {
     this.group.updateWorldMatrix(true, true);
   }
 
-  /** ¿Hay techo encima? La cubierta del Portal y la marquesina de la gasolinera. */
-  isRoofedAt(x, z) { return underTerminalRoof(x, z) || underGasCanopy(x, z); }
+  /** Comprueba si la cabeza queda debajo de una cubierta de paso o del paño inclinado de un comercio. */
+  isRoofedAt(x, z, groundY = 0) {
+    const head = groundY + 1.6;
+    if (underTerminalRoof(x, z, head) || underGasCanopy(x, z, head)) return true;
+    if ((this.rainCover?.heightAt(x, z) ?? -Infinity) <= head) return false;
+    return this.shopAwnings.some(([front, , opposite, back]) => {
+      if ((x - front.x) * (x - opposite.x) > 0 || (z - front.z) * (z - opposite.z) > 0) return false;
+      const depth = front.x === back.x ? (z - front.z) / (back.z - front.z) : (x - front.x) / (back.x - front.x);
+      return head < front.y + (back.y - front.y) * depth;
+    });
+  }
 
   update(dt, playerPos, camera, trafficVehicles = []) {
     this.t += dt;
@@ -1908,6 +1922,7 @@ export class Bogota {
     for (const vehicle of trafficVehicles) if (vehicle.state === 'chase' || vehicle.rejoinTarget) chasers.push(vehicle);
     // Con el clima conectado cuenta la lluvia que cae; sin él (pruebas, sala), el piso mojado como antes.
     const raining = this.rainNow !== undefined ? this.rainNow > 0 : (this.wetness ?? 0) > 0.05;
+    if (this.rainShelters) updateRainShelters(this, this.rainNow ?? (raining ? 1 : 0), playerPos);
     const ctx = { player: playerPos, frustum, camera, isRaining: raining, rain: this.rainNow, animationBudget: this.animationBudget ?? 1,
       drawDistance: this.farDetailDistance, skipHiddenMatrices: true, hygiene: this.playerHygiene ?? 100, chasers };
     for (const n of this.npcs) n.update(dt, ctx);

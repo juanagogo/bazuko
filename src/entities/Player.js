@@ -410,7 +410,7 @@ export class Player {
   _updateBodyLanguage(dt, busy) {
     const energy = this.stats?.energia ?? 100, hunger = this.stats?.hambre ?? 100;
     // Bajo techo no le cae agua encima: no se encoge aunque esté lloviendo afuera.
-    const raining = !!this.game?.weather?.isRaining && !this.game.world?.active?.isRoofedAt?.(this.position.x, this.position.z);
+    const raining = !!this.game?.weather?.isRaining && !this.game.world?.active?.isRoofedAt?.(this.position.x, this.position.z, this.position.y);
     const armed = this.equippedWeapon !== DEFAULT_WEAPON;
     const tired = Math.max(0, 1 - energy / 45);
     this.bodyStyle.stoop = tired * .75 + (raining ? .25 : 0) + (hunger < 20 ? .12 : 0);

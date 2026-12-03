@@ -80,7 +80,7 @@ const WALL_WEST = 73.12, WALL_EAST = 76.88, DOOR_HEAD = 3.02, FRIEZE_TOP = 3.4, 
 const ROOF_HALF = 2.92, ROOF_EAVE = 3.95, ROOF_RISE = .74;
 const roofY = x => ROOF_EAVE + ROOF_RISE * (1 - ((x - TERMINAL.x) / ROOF_HALF) ** 2);
 /** ¿Queda bajo la cubierta del andén? */
-export const underTerminalRoof = (x, z) => Math.abs(x - TERMINAL.x) <= ROOF_HALF && z >= Z_NORTH - .7 && z <= Z_SOUTH + .7;
+export const underTerminalRoof = (x, z, height = 0) => Math.abs(x - TERMINAL.x) <= ROOF_HALF && z >= Z_NORTH - .7 && z <= Z_SOUTH + .7 && height < roofY(x);
 // Cerchas cada 4 m; las columnas solo donde no estorban a una puerta: las de en medio cuelgan de la viga larga.
 const TRUSS_Z = [-50, -46, -42, -38, -34, -30, -26, -22, -18, -14, -10];
 const COLUMN_Z = [-50, -46, -42, -38, -30, -22, -18, -14, -10];

@@ -156,9 +156,15 @@ function lifeBatch(parent, face, plane, material = sharedLifeMaterial) {
       quad([[a0, y0, c0], [a1, y0, c1], [a1, y1, c1], [a0, y1, c0]], [(c0 - c1) / length, 0, (a1 - a0) / length], rect);
     },
     /** Tela inclinada que sale de la pared, de (v0, y0) a (v1, y1). */
-    slope(rect, u, y0, v0, y1, v1, w) {
+    slope(rect, u, y0, v0, y1, v1, w, capture = false) {
       const nv = y0 - y1, ny = v1 - v0, length = Math.hypot(nv, ny);
+      const first = out.position.length;
       quad([[u - w / 2, y1, v1], [u + w / 2, y1, v1], [u + w / 2, y0, v0], [u - w / 2, y0, v0]], [0, ny / length, nv / length], rect);
+      if (capture) {
+        const corners = [];
+        for (let i = first; i < out.position.length; i += 3) corners.push(new THREE.Vector3().fromArray(out.position, i));
+        return corners;
+      }
     },
     /** Caja con la base en `y` y sin tapa inferior. */
     box(rect, u, y, v, w, h, d) {
@@ -485,15 +491,14 @@ function addFacadeLife(wall, face, plane, front, m, { length, facadeHeight, floo
     life.panel(cells[Math.floor(r() * 4)], 0, residential ? 1.32 : 1.4, .06, w, 2.4);
   }
   if (!shopfront || ruin) return { local: false, finish };
-  let toldo = false, contadores = null;
+  let toldo = null, contadores = null;
   if (length >= 5 && r() < .46) {
     // Toldo de lona de la tienda: arriba de 2,1 m, nadie se lo lleva por delante.
     const w = Math.min(length - 1.4, 3.2 + r() * 1.6), u = (r() - .5) * (length - w - .8), out = .85 + r() * .25;
     const first = r() < .5, cell = local ? UV[local.toldos[first ? 0 : 1]] : first ? UV.awning : UV.awning2;
-    life.slope(cell, u, 2.72, -.05, 2.3, out, w);
+    toldo = life.slope(cell, u, 2.72, -.05, 2.3, out, w, true);
     life.panel(cell, u, 2.18, out, w, .24);
     for (const side of [-1, 1]) life.box(UV.rust, u + side * w / 2, 2.3, out / 2, .02, .02, out);
-    toldo = true;
   }
   if (r() < .68) {
     // Contadores de luz junto a la entrada, con su tubo subiendo hasta la acometida.
@@ -514,9 +519,9 @@ function addFacadeLife(wall, face, plane, front, m, { length, facadeHeight, floo
   // El local va en una malla que esta pared ya tenía: la ciudad no gana mallas ni materiales. Sin toldo ni
   // contadores queda la de la humedad, que se pinta en orden y sin fondo: ahí el local va plano, sin andén.
   const flat = life.empty;
-  if (!local || (flat && damp.empty)) return { local: false, finish };
+  if (!local || (flat && damp.empty)) return { local: false, finish, toldo };
   const { sale, display } = addLocal(flat ? damp : life, front, m, UV, { length, facadeHeight, floorHeight, seed, local, toldo, contadores, warm, avisoBajo, balcon, flat });
-  return { local: flat ? 'plano' : 'completo', sale, finish, display };
+  return { local: flat ? 'plano' : 'completo', sale, finish, display, toldo };
 }
 
 function insetRoofCap(shell, height, inset) {
@@ -633,6 +638,7 @@ export function addBuildingDetails({ shell, width, depth, height, floors, face =
   result.lifeMeshes = life.finish();
   if (life.display) addBakeryDisplay(wall, face, length, plane, life.display, seed);
   result.local = life.local;
+  result.awning = life.toldo;
 
   if (roof && !shell.root.userData.detailedRoof && height >= 4 && roofWidth >= 2 && roofDepth >= 2) {
     const inset = .8;

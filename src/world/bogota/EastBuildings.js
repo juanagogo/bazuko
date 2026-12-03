@@ -722,6 +722,7 @@ export function buildShopHouse(lot, m) {
   const shops = Math.max(1, Math.floor(width / 5));
   const shopWidth = width / shops;
   const rooms = [];
+  const awnings = [];
   for (let i = 0; i < shops; i++) {
     const u = -width / 2 + shopWidth * (i + .5), w = shopWidth - .3;
     const roller = random() < .3;
@@ -749,7 +750,9 @@ export function buildShopHouse(lot, m) {
     if (random() < .7) {
       const awning = AWNINGS[Math.floor(random() * AWNINGS.length)];
       const aw = Math.min(w, 4);
-      f.quad(m.detail, [u - aw / 2, 2.32, 1.2], [u + aw / 2, 2.32, 1.2], [u + aw / 2, 2.7, .05], [u - aw / 2, 2.7, .05], awning);
+      const corners = [[u - aw / 2, 2.32, 1.2], [u + aw / 2, 2.32, 1.2], [u + aw / 2, 2.7, .05], [u - aw / 2, 2.7, .05]].map(point => f.P(...point));
+      facade.quad(m.detail, ...corners, awning);
+      awnings.push(corners.map(point => new THREE.Vector3(...point).add(shell.root.position)));
       f.panel(m.detail, u, 2.12, 1.2, aw, .2, awning);
     }
     // Lo que el local saca al andén, pegado al muro y con azar propio: guacales y bultos, o materas.
@@ -784,5 +787,5 @@ export function buildShopHouse(lot, m) {
   gableEnds(SIDE_FACES[lot.face].map(face => [face, shell.walls.get(face)]), m.brick, { width, depth, height, rise, uvOf: (d, r) => [
     [0, 0], [d / RED_BRICK_METERS, 0], [d / 2 / RED_BRICK_METERS, r / RED_BRICK_METERS]
   ] });
-  return { shell, height };
+  return { shell, height, awnings };
 }

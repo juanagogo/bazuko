@@ -264,7 +264,8 @@ export class NpcMind {
     avoid(this, sys.grid, this._segX, this._segZ, npc.walkSpeed, sys.dt);
     // El último trecho hasta su puesto en el corrillo lo va derecho: corrido de lado apuntaría al puesto del de al
     // lado. Si alguien se le para justo delante, frena; trabado, se queda donde está o busca otro puesto (unstick).
-    if (this.aware.arriving(target)) {
+    const shelter = npc.walkVisit?.rainShelter;
+    if (this.aware.arriving(target) || (shelter && (target === shelter.entry || target === shelter.spot))) {
       this.side = 0; this.stepping = false;
       this.pace = this.hardStop ? approach(this.pace, 0, AVOID.stopBrake, sys.dt) : approach(this.pace, 1, AVOID.accel, sys.dt);
       // Aquí no se corre de lado: frenado frente a alguien quieto cuenta como trabado aunque la esquiva viera un lado.
