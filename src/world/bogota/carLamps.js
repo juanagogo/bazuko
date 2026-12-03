@@ -104,9 +104,9 @@ function dayBay(d, a0, v0, a1, v1, r, cap) {
   const { ctx } = d, ca = (a0 + a1) / 2, cv = (v0 + v1) / 2, ra = (a1 - a0) / 2, rv = (v1 - v0) / 2;
   ctx.save();
   d.rect(a0, v0, a1, v1, r); ctx.clip();
-  ctx.fillStyle = d.down(v1, v0, [[0, '#0d0f11'], [.4, '#262a2e'], [.82, '#4e545a'], [1, '#2e3236']]);
+  ctx.fillStyle = d.down(v1, v0, [[0, '#121416'], [.34, '#343a40'], [.8, '#858d95'], [1, '#454b52']]);
   ctx.fillRect(d.px(a0), d.py(v1), (a1 - a0) * d.sx, (v1 - v0) * d.sy);
-  d.fillRound(ca, cv, ra * 1.05, rv * 1.05, [[0, 'rgba(146,154,162,.62)'], [.5, 'rgba(92,99,106,.3)'], [1, 'rgba(20,22,25,0)']]);
+  d.fillRound(ca, cv, ra * 1.05, rv * 1.05, [[0, 'rgba(160,168,176,.66)'], [.5, 'rgba(104,111,118,.34)'], [1, 'rgba(20,22,25,0)']]);
   ctx.restore();
   if (cap) {
     const cr = Math.min(ra, rv) * .26;
@@ -130,13 +130,28 @@ function projector(d, a, v, r) {
   d.fillRound(a - r * .28, v + r * .3, r * .26, r * .26, [[0, 'rgba(255,255,255,.95)'], [1, 'rgba(255,255,255,0)']]);
 }
 
+/** Reflector oval prensado. La visera, el cuenco y el borde cambian de brillo a distinta altura. */
+function ovalReflector(d, a, y, w, h, facets) {
+  const { ctx } = d;
+  ctx.save(); d.ell(a, y, w, h); ctx.clip();
+  bay(d, a - w, y - h, a + w, y + h, { r: .02, facets });
+  d.line([[a - w * .92, y + h * .07], [a - w * .65, y - h * .54], [a - w * .29, y - h * .66]], 3,
+    d.day ? '#8996a0' : '#e2e9ed');
+  ctx.restore();
+  d.ell(a, y, w, h); ctx.lineWidth = 2.3; ctx.strokeStyle = d.day ? '#68747d' : '#e3e7ea'; ctx.stroke();
+}
+
 function amber(d, pts, { ribs = 6 } = {}) {
   const { ctx } = d, b = bboxOf(pts);
   ctx.save(); d.path(pts); ctx.clip();
-  ctx.fillStyle = d.down(b[3], b[2], [[0, '#a8743c'], [.5, '#dc9a4c'], [1, '#a06a34']]);
+  ctx.fillStyle = d.down(b[3], b[2], [[0, '#86562a'], [.26, '#d39a57'], [.55, '#c27e36'], [1, '#754720']]);
   ctx.fillRect(d.px(b[0]), d.py(b[3]), (b[1] - b[0]) * d.sx, (b[3] - b[2]) * d.sy);
-  ctx.strokeStyle = 'rgba(110,52,8,.42)'; ctx.lineWidth = 1.2;
-  for (let i = 1; i < ribs; i++) { const a = b[0] + (b[1] - b[0]) * i / ribs; ctx.beginPath(); ctx.moveTo(d.px(a), d.py(b[3])); ctx.lineTo(d.px(a), d.py(b[2])); ctx.stroke(); }
+  const width = (b[1] - b[0]) / ribs;
+  for (let i = 1; i < ribs; i++) {
+    const a = b[0] + width * i;
+    d.line([[a, b[3]], [a, b[2]]], 1.5, 'rgba(86,43,14,.44)', 'butt');
+    d.line([[a + width * .14, b[3]], [a + width * .14, b[2]]], 1, 'rgba(255,197,114,.3)', 'butt');
+  }
   ctx.restore();
 }
 
@@ -146,10 +161,25 @@ function lensFinish(d, o, { gloss = .24 } = {}) {
   const g = ctx.createLinearGradient(0, d.py(b[3]), 0, d.py(b[3] - (b[3] - b[2]) * .55));
   if (d.day) {
     // El cielo en el vidrio: una franja arriba que termina en un borde, no una neblina sobre todo el faro.
-    g.addColorStop(0, 'rgba(206,222,238,.2)'); g.addColorStop(.62, 'rgba(206,222,238,.1)'); g.addColorStop(.66, 'rgba(206,222,238,0)');
+    g.addColorStop(0, 'rgba(206,222,238,.3)'); g.addColorStop(.62, 'rgba(206,222,238,.14)'); g.addColorStop(.66, 'rgba(206,222,238,0)');
   } else {
     g.addColorStop(0, `rgba(255,255,255,${gloss})`); g.addColorStop(1, 'rgba(255,255,255,0)');
   }
+  ctx.fillStyle = g; ctx.fillRect(d.x, d.y, d.w, d.h);
+  if (o.end === 'tail') tailGlass(d, o);
+}
+
+/**
+ * Vidrio de un stop: el plástico se hunde hacia la junta y oscurece abajo, y el cielo queda cortado en una franja
+ * arriba. De noche el canal multiplica el dibujo: la franja queda como rojo más vivo, no como blanco.
+ */
+function tailGlass(d, o) {
+  const { ctx } = d, b = o.box, h = b[3] - b[2];
+  d.path(o.outline); ctx.strokeStyle = 'rgba(24,2,2,.42)'; ctx.lineWidth = 10; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.fillStyle = d.down(b[2] + h * .45, b[2], [[0, 'rgba(20,2,2,0)'], [1, 'rgba(20,2,2,.3)']]);
+  ctx.fillRect(d.x, d.py(b[2] + h * .45), d.w, h * .45 * d.sy);
+  const g = ctx.createLinearGradient(0, d.py(b[3]), 0, d.py(b[3] - h * .4));
+  g.addColorStop(0, 'rgba(232,240,248,.36)'); g.addColorStop(.8, 'rgba(232,240,248,.16)'); g.addColorStop(.86, 'rgba(232,240,248,0)');
   ctx.fillStyle = g; ctx.fillRect(d.x, d.y, d.w, d.h);
 }
 
@@ -166,6 +196,8 @@ function clipped(d, o, draw) {
 /** Rojo con profundidad: fondo hondo, estrías y celdas más claras por donde sale la luz. */
 function redBase(d, pts, { ribs = 11, horizontal = true, hi = '#a81a15', lo = '#5e0807' } = {}) {
   const { ctx } = d, b = bboxOf(pts);
+  // El fondo oscuro evita halos en los bordes del stop al generar los mipmaps.
+  ctx.fillStyle = '#231214'; ctx.fillRect(d.x, d.y, d.w, d.h);
   ctx.save(); d.path(pts); ctx.clip();
   ctx.fillStyle = d.down(b[3], b[2], [[0, lo], [.42, hi], [.62, hi], [1, lo]]);
   ctx.fillRect(d.px(b[0]), d.py(b[3]), (b[1] - b[0]) * d.sx, (b[3] - b[2]) * d.sy);
@@ -181,13 +213,16 @@ function redBase(d, pts, { ribs = 11, horizontal = true, hi = '#a81a15', lo = '#
 function redCell(d, a0, v0, a1, v1, r = .012) {
   const { ctx } = d;
   d.rect(a0, v0, a1, v1, r);
-  ctx.fillStyle = d.down(v1, v0, [[0, '#c5261d'], [.5, '#ff4a36'], [1, '#c02119']]); ctx.fill();
+  ctx.fillStyle = d.down(v1, v0, [[0, '#a01e17'], [.5, '#dc3a2b'], [1, '#941a13']]); ctx.fill();
   ctx.strokeStyle = 'rgba(40,0,0,.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+  // El reflector del bombillo detrás de la lente: un punto más claro que le da fondo.
+  const rr = Math.min(a1 - a0, v1 - v0) * .42;
+  d.fillRound((a0 + a1) / 2, (v0 + v1) / 2, rr, rr, [[0, 'rgba(255,170,140,.5)'], [.45, 'rgba(255,90,60,.18)'], [1, 'rgba(255,90,60,0)']]);
 }
 function whiteLens(d, pts, { ribs = 6 } = {}) {
   const { ctx } = d, b = bboxOf(pts);
   ctx.save(); d.path(pts); ctx.clip();
-  ctx.fillStyle = d.down(b[3], b[2], [[0, '#b8bdc2'], [.5, '#eceef0'], [1, '#aeb3b8']]);
+  ctx.fillStyle = d.down(b[3], b[2], [[0, '#a4a9ae'], [.5, '#d9dcdf'], [1, '#989da2']]);
   ctx.fillRect(d.px(b[0]), d.py(b[3]), (b[1] - b[0]) * d.sx, (b[3] - b[2]) * d.sy);
   ctx.strokeStyle = 'rgba(70,76,84,.3)'; ctx.lineWidth = 1;
   for (let i = 1; i < ribs; i++) { const a = b[0] + (b[1] - b[0]) * i / ribs; ctx.beginPath(); ctx.moveTo(d.px(a), d.py(b[2])); ctx.lineTo(d.px(a), d.py(b[3])); ctx.stroke(); }
@@ -200,13 +235,21 @@ const divider = (d, pts, w = 2.6, c = '#0b0606') => d.line(pts, w, c, 'butt');
 function honeycomb(d, size, { light = '#2d3033', back = '#08090a', row = .85 } = {}) {
   const { ctx } = d;
   ctx.fillStyle = back; ctx.fillRect(d.x, d.y, d.w, d.h);
-  ctx.fillStyle = light;
-  const stepX = size, stepY = size * row;
-  for (let j = 0, y = d.y; y < d.y + d.h + stepY; j++, y += stepY) for (let x = d.x + (j % 2) * stepX / 2; x < d.x + d.w + stepX; x += stepX) {
-    const r = size * .37;
+  const stepY = size * row;
+  const hexagon = (x, y, radius, color) => {
+    ctx.fillStyle = color;
     ctx.beginPath();
-    for (let k = 0; k < 6; k++) { const t = k / 6 * Math.PI * 2 + Math.PI / 6, px = x + Math.cos(t) * r, py = y + Math.sin(t) * r; if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
+    for (let k = 0; k < 6; k++) {
+      const angle = k * Math.PI / 3 + Math.PI / 6, px = x + Math.cos(angle) * radius, py = y + Math.sin(angle) * radius;
+      if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    }
     ctx.closePath(); ctx.fill();
+  };
+  for (let j = 0, y = d.y; y < d.y + d.h + stepY; j++, y += stepY) {
+    for (let x = d.x + (j % 2) * size / 2; x < d.x + d.w + size; x += size) {
+      hexagon(x, y, size * .54, light);
+      hexagon(x, y - size * .06, size * .36, back);
+    }
   }
 }
 function slats(d, box, n, { light = '#55595e', dark = '#121315', back = '#060708' } = {}) {
@@ -214,14 +257,18 @@ function slats(d, box, n, { light = '#55595e', dark = '#121315', back = '#060708
   ctx.fillStyle = back; ctx.fillRect(d.x, d.y, d.w, d.h);
   for (let i = 0; i < n; i++) {
     const top = y1 - i * h, bot = top - h * .68;
-    ctx.fillStyle = d.down(top, bot, [[0, light], [1, dark]]);
+    ctx.fillStyle = d.down(top, bot, [[0, light], [.16, light], [.6, dark], [1, dark]]);
     ctx.fillRect(d.x, d.py(top), d.w, h * .68 * d.sy);
   }
 }
 /** Marco negro brillante: una franja gruesa siguiendo el contorno, con filo claro arriba. */
 function frame(d, o, width, { color = '#0d0e10', edge = 'rgba(150,156,162,.5)' } = {}) {
-  d.path(o.outline); d.ctx.strokeStyle = color; d.ctx.lineWidth = width; d.ctx.lineJoin = 'round'; d.ctx.stroke();
-  d.path(o.outline); d.ctx.strokeStyle = edge; d.ctx.lineWidth = 1.6; d.ctx.stroke();
+  // Al espejar una parrilla, el eje del carro queda dentro de ella y no lleva marco.
+  const [first, second] = o.outline;
+  if (first[0] === 0 && second[0] === 0) d.open([...o.outline.slice(1), first]);
+  else d.path(o.outline);
+  d.ctx.strokeStyle = color; d.ctx.lineWidth = width; d.ctx.lineJoin = 'round'; d.ctx.stroke();
+  d.ctx.strokeStyle = edge; d.ctx.lineWidth = 1.6; d.ctx.stroke();
 }
 /** Hueco de exploradora: fondo oscuro, faro redondo pequeño y aro de plástico. */
 function fogPocket(d, o, a, v, r) {
@@ -237,57 +284,61 @@ function fogPocket(d, o, a, v, r) {
 const OPTIC_LIST = {
   // Citadino: faro grande en flecha que nace junto a la parrilla y sube por el guardabarro hacia el pilar.
   citadinoHead: {
-    end: 'nose', flare: true, bulge: .01,
-    outline: [[.26, .665], [.26, .74], [.60, .762], [.90, .812], [1.18, .868], [.96, .745], [.70, .632], [.44, .606]],
-    parts: [{ where: [['a', '<', .80]], lamp: 'HEAD' }, { where: [['a', '>', .80]], lamp: 'signal' }],
+    end: 'nose', flare: true, bulge: .016,
+    outline: [[.310, .717], [.345, .755], [.542, .767], [.724, .795], [.890, .850], [.934, .856], [.895, .777], [.759, .658], [.636, .610], [.477, .610], [.391, .646]],
+    parts: [{ where: [['a', '<', .762]], lamp: 'HEAD' }, { where: [['a', '>', .762]], lamp: 'signal' }],
     art(d, o) {
       base(d, o.box, CLEAR);
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        bay(d, .30, .625, .515, .742, { facets: 8 });
-        bay(d, .535, .648, .755, .768, { facets: 7, tone: .95 });
-        // Visera oscura de la carcasa, que sube con el borde alto.
-        d.line([[.2, .755], [.6, .785], [.9, .838], [1.2, .9]], 11, '#1a1c1f');
-        // La punta es lámina gris; la direccional solo ocupa su parte baja, como reflector detrás de la lente clara.
-        amber(d, [[.80, .60], [.80, .715], [.98, .775], [1.2, .86], [1.2, .6]]);
-        divider(d, [[.80, .6], [.80, .83]], 2.4, '#1d1f22');
+        ovalReflector(d, .512, .683, .114, .063, 15);
+        ovalReflector(d, .684, .721, .067, .045, 9);
+        d.line([[.360, .729], [.535, .747], [.710, .776], [.830, .815], [.911, .844]], 4,
+          d.day ? '#88959f' : '#e1e8ed');
+        // El intermitente ocupa el extremo bajo de la aleta; el resto es la lámina del faro tras el vidrio claro.
+        amber(d, [[.762, .660], [.762, .718], [.887, .791], [.927, .817], [.908, .747]]);
+        d.line([[.766, .746], [.833, .786], [.892, .824]], 3, d.day ? '#71808c' : '#d6e1e5');
         lensFinish(d, o);
         d.ctx.restore();
       });
     },
   },
-  // Sedán popular: rectángulo horizontal grande de esquinas suaves, con dos reflectores claros y direccional al final.
+  // Frente del sedán: la guía bordea el reflector principal y continúa bajo la óptica hacia la parrilla.
   sedanPopularHead: {
-    end: 'nose', flare: true, bulge: .008,
-    outline: [[.39, .745], [.385, .85], [.42, .868], [1.0, .872], [1.13, .842], [1.0, .785], [.78, .735], [.44, .728]],
-    parts: [{ where: [['a', '<', .93]], lamp: 'HEAD' }, { where: [['a', '>', .93]], lamp: 'signal' }],
+    end: 'nose', flare: true, bulge: .012,
+    outline: [[.334, .754], [.365, .812], [.568, .835], [.839, .867], [1.053, .889], [1.107, .865], [1.013, .765], [.860, .700], [.530, .697], [.396, .714]],
+    parts: [{ where: [['a', '<', .881]], lamp: 'HEAD' }, { where: [['a', '>', .881]], lamp: 'signal' }],
     art(d, o) {
       base(d, o.box, CLEAR);
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        bay(d, .415, .742, .665, .858, { facets: 9 });
-        bay(d, .685, .752, .905, .858, { facets: 8, tone: .96 });
-        amber(d, [[.93, .7], [.93, .9], [1.2, .9], [1.2, .7]]);
-        divider(d, [[.93, .7], [.93, .9]], 2.6, '#26292c');
+        bay(d, .385, .721, .560, .803, { facets: 7, r: .017, cap: false });
+        ovalReflector(d, .722, .776, .138, .052, 14);
+        amber(d, [[.882, .751], [.90, .813], [1.055, .847], [1.07, .826], [.956, .768]], { ribs: 7 });
+        const guide = [[.405, .795], [.735, .837], [1.039, .863], [1.013, .814], [.891, .741], [.821, .718], [.500, .714]];
+        d.line(guide, 5.5, d.day ? '#8997a0' : '#e9ecea');
+        d.line([[.413, .799], [.690, .835]], 1.5, 'rgba(255,255,255,.9)');
         lensFinish(d, o);
         d.ctx.restore();
       });
     },
   },
-  // Hatch familiar: faro más alto, con el borde interior subiendo hacia el capó y direccional abajo en la punta.
+  // Hatch compacto: reflector ancho bajo el capó y direccional ámbar en la esquina.
   hatchPopularHead: {
     end: 'nose', flare: true, bulge: .01,
-    outline: [[.38, .785], [.33, .905], [.60, .912], [.98, .895], [1.11, .868], [.98, .805], [.72, .748], [.47, .745]],
-    parts: [{ where: [['a', '<', .90]], lamp: 'HEAD' }, { where: [['a', '>', .90]], lamp: 'signal' }],
+    outline: [[.287, .652], [.270, .674], [.270, .762], [.290, .786], [.728, .786], [.812, .768], [.843, .732], [.81, .676], [.72, .652]],
+    parts: [{ where: [['a', '<', .665]], lamp: 'HEAD' }, { where: [['a', '>', .665]], lamp: 'signal' }],
     art(d, o) {
-      base(d, o.box, [[0, '#2a2d31'], [.2, '#7c838a'], [.55, '#b4bac0'], [1, '#71777e']]);
+      base(d, o.box, [[0, '#3d4143'], [.31, '#879098'], [.55, '#aeb4b7'], [1, '#595c5e']]);
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        bay(d, .40, .752, .655, .888, { facets: 8, r: .03 });
-        bay(d, .675, .778, .86, .886, { facets: 6, tone: .94, r: .026 });
-        d.line([[.3, .925], [.6, .93], [1.0, .91], [1.2, .885]], 9, '#17191c');
-        amber(d, [[.90, .7], [.90, .92], [1.2, .92], [1.2, .7]]);
-        divider(d, [[.90, .7], [.90, .92]], 2.4, '#1d1f22');
+        bay(d, .282, .66, .663, .778, { facets: 14, r: .014, cap: false });
+        // El vidrio prismático separa los campos del reflector y deja una nervadura horizontal baja.
+        const rib = d.day ? 'rgba(28,34,37,.23)' : 'rgba(72,82,84,.41)';
+        for (const a of [.322, .388, .459, .529, .599]) d.line([[a, .668], [a, .773]], 1.6, rib, 'butt');
+        d.line([[.29, .692], [.661, .692]], 2.1, rib, 'butt');
+        amber(d, [[.665, .64], [.665, .80], [.86, .80], [.86, .64]], { ribs: 8 });
+        divider(d, [[.665, .649], [.665, .79]], 3.5, '#191a1c');
         lensFinish(d, o);
         d.ctx.restore();
       });
@@ -313,41 +364,72 @@ const OPTIC_LIST = {
       });
     },
   },
-  // Camioneta compacta: óptica casi cuadrada dentro de un marco oscuro, con tira diurna arriba.
+  // Camioneta compacta: dos cuencos halógenos bajo una sola franja estriada de intermitencia.
   suvHead: {
     end: 'nose', flare: true, bulge: .008,
-    outline: [[.44, .872], [.42, .895], [.42, 1.0], [.45, 1.022], [.98, 1.024], [1.07, 1.0], [1.07, .93], [.96, .872]],
-    parts: [{ where: [['a', '<', .93]], lamp: 'HEAD' }, { where: [['a', '>', .93]], lamp: 'signal' }],
+    outline: [[.413, .809], [.402, .838], [.405, .947], [.441, 1.007], [.728, 1.020], [.931, 1.034], [.974, 1.016], [.954, .943], [.896, .854], [.799, .824]],
+    parts: [{ where: [['y', '<', .978]], lamp: 'HEAD' }, { where: [['y', '>', .978]], lamp: 'signal' }],
     art(d, o) {
       base(d, o.box, DARK);
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        // Tira diurna arriba, de lado a lado, y debajo proyector y reflector.
-        d.line([[.45, 1.0], [.91, 1.003]], 5.5, d.day ? '#777e86' : '#f4f7fb', 'butt');
-        d.fillRound(.60, .93, .17, .07, [[0, 'rgba(150,158,166,.42)'], [1, 'rgba(150,158,166,0)']]);
-        projector(d, .55, .925, .045);
-        bay(d, .645, .885, .89, .975, { facets: 7, tone: .86, r: .018 });
-        amber(d, [[.93, .85], [.93, 1.04], [1.1, 1.04], [1.1, .85]], { ribs: 4 });
-        lensFinish(d, o, { gloss: .18 });
+        for (const [a, y, w, h] of [[.540, .894, .099, .068], [.771, .903, .120, .082]]) {
+          d.ctx.save(); d.ell(a, y, w, h); d.ctx.clip();
+          bay(d, a - w, y - h, a + w, y + h, { facets: 10, r: .035 });
+          if (d.day) {
+            // La media luna recoge el cielo en el polo inferior de la copa, aunque el bombillo esté apagado.
+            d.line([[a - w * .82, y - h * .25], [a - w * .61, y - h * .60], [a - w * .14, y - h * .76], [a + w * .47, y - h * .57]],
+              4.2, '#a1a9ae');
+            d.line([[a - w * .58, y + h * .41], [a - w * .22, y + h * .58]], 3.4, 'rgba(255,255,255,.88)');
+            d.fillRound(a, y, w * .19, h * .24, [[0, '#b5a896'], [.42, '#918d82'], [1, 'rgba(122,124,121,0)']]);
+          }
+          d.ctx.restore();
+          d.ell(a, y, w, h); d.ctx.strokeStyle = d.day ? '#969fa4' : '#a8b1b4'; d.ctx.lineWidth = 2.8; d.ctx.stroke();
+        }
+        const strip = [[.39, .978], [.39, 1.05], [.99, 1.05], [.99, .978]];
+        if (d.day) {
+          d.path(strip); d.ctx.fillStyle = d.down(1.03, .978, [[0, '#858d92'], [.45, '#a5aaab'], [1, '#4e565b']]); d.ctx.fill();
+          for (let a = .44; a < .97; a += .032) d.line([[a, .981], [a + .012, 1.03]], 1.1, '#70787a', 'butt');
+        } else whiteLens(d, strip, { ribs: 20 });
+        d.fillRound(.49, .994, .041, .013, [[0, '#c69662'], [.4, '#bab1a4'], [1, 'rgba(171,172,170,0)']]);
+        divider(d, [[.392, .978], [.969, .978]], 2.1, '#44474b');
+        lensFinish(d, o, { gloss: .13 });
         d.ctx.restore();
       });
     },
   },
-  // Pick-up: faro grande y escalonado, más alto junto a la parrilla, con cromo arriba y direccional en el escalón.
+  // Reflector principal bajo vidrio claro, con la direccional dentro de una segunda cámara que dobla por la aleta.
   pickupHead: {
-    end: 'nose', flare: true, bulge: .01,
-    outline: [[.54, .935], [.50, 1.07], [.52, 1.09], [1.02, 1.098], [1.2, 1.066], [1.2, 1.0], [.99, .99], [.90, .935]],
-    parts: [{ where: [['a', '<', .97]], lamp: 'HEAD' }, { where: [['a', '>', .97]], lamp: 'signal' }],
+    end: 'nose', flare: true, bulge: .015,
+    outline: [[.511, .914], [.536, .984], [.569, 1.078], [.589, 1.092], [.836, 1.106], [1.057, 1.105], [1.229, 1.098], [1.235, 1.083], [1.169, 1.035], [1.088, .989], [.943, .958], [.77, .932], [.572, .913]],
+    parts: [{ where: [['a', '<', .909]], lamp: 'HEAD' }, { where: [['a', '>', .909]], lamp: 'signal' }],
     art(d, o) {
       base(d, o.box, CLEAR);
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        d.ctx.fillStyle = d.down(1.11, 1.05, d.day ? [[0, '#a3aab1'], [.5, '#2c3035'], [1, '#6d747b']] : [[0, '#f4f6f8'], [.5, '#8d949b'], [1, '#dfe3e6']]); d.ctx.fillRect(d.x, d.py(1.11), d.w, .06 * d.sy);
-        bay(d, .545, .948, .735, 1.05, { facets: 7, r: .018 });
-        bay(d, .75, .948, .935, 1.05, { facets: 7, tone: .95, r: .018 });
-        amber(d, [[.97, .9], [.97, 1.1], [1.25, 1.1], [1.25, .9]]);
-        divider(d, [[.97, .9], [.97, 1.1]], 2.6, '#1d1f22');
-        lensFinish(d, o);
+        // Un solo reflector halógeno grande. El borde oblicuo de la cuba llega al cromo central.
+        const bowl = [[.536, .922], [.572, 1.042], [.606, 1.07], [.845, 1.078], [.887, 1.048], [.894, .963], [.837, .945], [.656, .920]];
+        d.ctx.save(); d.path(bowl); d.ctx.clip();
+        bay(d, .526, .906, .902, 1.087, { facets: 16, r: .015 });
+        d.line([[.545, .95], [.625, .946], [.697, .949], [.783, .941], [.873, .957]], 2.7,
+          d.day ? 'rgba(137,151,160,.84)' : 'rgba(239,243,246,.86)');
+        for (let i = 0; i < 4; i++) {
+          const a = .573 + i * .076, inward = .71 - a;
+          d.line([[a, .932], [a + inward * .22, .957], [a + inward * .5, .978]], 1.4,
+            d.day ? 'rgba(154,165,173,.72)' : 'rgba(238,244,247,.76)');
+        }
+        d.ctx.restore();
+        d.path(bowl); d.ctx.strokeStyle = d.day ? '#849099' : '#eaf0f4'; d.ctx.lineWidth = 2.1; d.ctx.stroke();
+        bay(d, .920, .951, 1.218, 1.082, { facets: 11, cap: false, tone: .87, r: .019 });
+        // Se ve el bombillo ámbar dentro del vidrio incoloro, rodeado por el reflector lateral.
+        d.fillRound(1.005, 1.018, .034, .025, [[0, '#c27532'], [.45, '#91603e'], [1, 'rgba(70,48,35,0)']]);
+        for (let n = 0; n < 4; n++) {
+          const y = .974 + n * .024;
+          d.line([[.94, y], [1.08, y + .007], [1.199, y + .023]], 1.1, 'rgba(75,86,95,.48)');
+        }
+        divider(d, [[.897, .935], [.900, 1.051], [.881, 1.092]], 4.8, d.day ? '#47505a' : '#bcc7cd');
+        d.line([[.561, 1.073], [.77, 1.085], [.97, 1.088], [1.23, 1.091]], 3.3, d.day ? '#89939b' : '#e2e8eb');
+        lensFinish(d, o, { gloss: .2 });
         d.ctx.restore();
       });
     },
@@ -373,59 +455,60 @@ const OPTIC_LIST = {
 
   // ----- Colas -----
 
-  // Citadino: stop alto y vertical en el pilar; arriba rojo, luego ámbar y la reversa blanca abajo.
+  // En la esquina del portón, dos cámaras redondas rojas sobre una banda corta de luz clara.
   citadinoTail: {
     end: 'tail', flare: true, bulge: .007,
-    outline: [[.50, .80], [.48, 1.0], [.54, 1.12], [.68, 1.16], [.84, 1.08], [.86, .80]],
-    parts: [{ where: [['y', '>', .945]], lamp: 'TAIL' }, { where: [['y', '<', .945], ['y', '>', .875]], lamp: 'signal' }, { where: [['y', '<', .875]], lamp: 'OFF' }],
+    outline: [[.479, .795], [.466, .903], [.504, 1.071], [.604, 1.161], [.720, 1.193], [.850, 1.143], [.894, 1.017], [.855, .863], [.722, .786], [.576, .770]],
+    parts: [{ where: [['y', '>', .902]], lamp: 'TAIL' }, { where: [['y', '<', .902], ['a', '>', .666]], lamp: 'signal' }, { where: [['y', '<', .902], ['a', '<', .666]], lamp: 'OFF' }],
     art(d, o) {
       redBase(d, o.outline, { ribs: 14 });
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        redCell(d, .50, .96, .84, 1.055, .012);
-        redCell(d, .54, 1.07, .80, 1.13, .022);
-        amber(d, [[.4, .875], [.4, .945], [.9, .945], [.9, .875]], { ribs: 7 });
-        whiteLens(d, [[.4, .75], [.4, .875], [.9, .875], [.9, .75]]);
-        divider(d, [[.4, .945], [.9, .945]]); divider(d, [[.4, .875], [.9, .875]]);
+        for (const [a, v, radius] of [[.705, 1.090, .076], [.646, .965, .058]]) {
+          d.fillRound(a, v, radius * 1.29, radius, [[0, '#e9573b'], [.48, '#991b18'], [.72, '#711619'], [.82, '#df432d'], [.94, '#a4241e'], [1, '#5a151a']]);
+        }
+        amber(d, [[.666, .807], [.666, .881], [.803, .904], [.814, .851]], { ribs: 6 });
+        whiteLens(d, [[.495, .799], [.488, .867], [.657, .880], [.657, .809]], { ribs: 6 });
         lensFinish(d, o, { gloss: .14 });
         d.ctx.restore();
       });
     },
   },
-  // Sedán popular: bloque horizontal que dobla al costado; rojo por fuera, ámbar y reversa hacia el baúl.
+  // El stop trapezoidal dobla sobre la aleta; el freno rodea la cámara clara cercana a la junta del baúl.
   sedanPopularTail: {
     end: 'tail', flare: true, bulge: .006,
-    outline: [[.46, .848], [.455, .968], [.50, .978], [1.06, .978], [1.15, .935], [1.06, .848]],
-    parts: [{ where: [['a', '>', .74]], lamp: 'TAIL' }, { where: [['a', '<', .74], ['y', '>', .912]], lamp: 'signal' }, { where: [['a', '<', .74], ['y', '<', .912]], lamp: 'OFF' }],
+    outline: [[.44, .818], [.475, .968], [.567, .998], [.837, 1.014], [1.019, .987], [1.103, .940], [1.031, .844], [.901, .789], [.532, .793]],
+    parts: [{ where: [['y', '>', .904]], lamp: 'TAIL' }, { where: [['y', '<', .904], ['a', '>', .695]], lamp: 'TAIL' }, { where: [['y', '<', .904], ['a', '<', .695], ['y', '>', .849]], lamp: 'signal' }, { where: [['y', '<', .849], ['a', '<', .695]], lamp: 'OFF' }],
     art(d, o) {
       redBase(d, o.outline, { ribs: 9 });
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        redCell(d, .76, .868, 1.10, .958, .012);
-        d.ctx.strokeStyle = 'rgba(50,0,0,.42)'; d.ctx.lineWidth = 1.1;
-        for (let i = 1; i < 6; i++) { const a = .76 + .34 * i / 6; d.open([[a, .868], [a, .958]]); d.ctx.stroke(); }
-        amber(d, [[.4, .912], [.4, 1], [.74, 1], [.74, .912]], { ribs: 7 });
-        whiteLens(d, [[.4, .82], [.4, .912], [.74, .912], [.74, .82]], { ribs: 7 });
-        divider(d, [[.74, .82], [.74, 1]], 3.2); divider(d, [[.4, .912], [.74, .912]]);
+        redCell(d, .520, .919, 1.048, .981, .027);
+        redCell(d, .719, .822, .974, .898, .020);
+        d.line([[.544, .962], [.831, .975], [.997, .955], [1.032, .934], [.936, .851], [.754, .840]], 4, '#f04a35');
+        amber(d, [[.485, .852], [.495, .904], [.689, .903], [.689, .852]], { ribs: 6 });
+        whiteLens(d, [[.497, .820], [.493, .846], [.689, .847], [.682, .820]], { ribs: 7 });
+        divider(d, [[.702, .812], [.706, .911]], 2);
         lensFinish(d, o, { gloss: .13 });
         d.ctx.restore();
       });
     },
   },
-  // Hatch: grupo vertical corto en la esquina del portón; rojo envolviendo por fuera, ámbar y reversa por dentro.
+  // Hatch compacto: stop horizontal en esquina, con ámbar y reversa hacia el portón.
   hatchPopularTail: {
     end: 'tail', flare: true, bulge: .007,
-    outline: [[.58, .905], [.56, 1.05], [.62, 1.12], [.86, 1.135], [.96, 1.03], [.94, .905]],
-    parts: [{ where: [['a', '>', .74]], lamp: 'TAIL' }, { where: [['a', '<', .74], ['y', '>', 1.015]], lamp: 'TAIL' }, { where: [['a', '<', .74], ['y', '<', 1.015], ['y', '>', .96]], lamp: 'signal' }, { where: [['a', '<', .74], ['y', '<', .96]], lamp: 'OFF' }],
+    outline: [[.405, .721], [.382, .744], [.382, .847], [.411, .87], [.705, .87], [.78, .843], [.791, .76], [.755, .722]],
+    parts: [{ where: [['a', '>', .54]], lamp: 'TAIL' }, { where: [['a', '<', .54], ['y', '>', .796]], lamp: 'signal' }, { where: [['a', '<', .54], ['y', '<', .796]], lamp: 'OFF' }],
     art(d, o) {
-      redBase(d, o.outline, { ribs: 13 });
+      redBase(d, o.outline, { ribs: 10, hi: '#a71914', lo: '#660d08' });
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        redCell(d, .76, .925, .93, 1.10, .018);
-        redCell(d, .60, 1.03, .74, 1.105, .014);
-        amber(d, [[.5, .96], [.5, 1.015], [.74, 1.015], [.74, .96]], { ribs: 5 });
-        whiteLens(d, [[.5, .86], [.5, .96], [.74, .96], [.74, .86]]);
-        divider(d, [[.74, .86], [.74, 1.015]], 3); divider(d, [[.5, 1.015], [.74, 1.015]]); divider(d, [[.5, .96], [.74, .96]]);
+        redCell(d, .55, .801, .785, .871, .011);
+        redCell(d, .55, .721, .785, .79, .011);
+        amber(d, [[.37, .796], [.37, .88], [.54, .88], [.54, .796]]);
+        whiteLens(d, [[.37, .71], [.37, .796], [.54, .796], [.54, .71]]);
+        divider(d, [[.54, .71], [.54, .88]], 3.8);
+        divider(d, [[.37, .796], [.8, .796]], 3);
         lensFinish(d, o, { gloss: .14 });
         d.ctx.restore();
       });
@@ -450,37 +533,41 @@ const OPTIC_LIST = {
       });
     },
   },
-  // Camioneta: grupo en la esquina, inclinado, con marco; reversa y ámbar en el centro y rojo alrededor.
+  // Camioneta: columna estrecha junto al portón, con la direccional circular entre freno y reversa.
   suvTail: {
-    end: 'tail', flare: true, bulge: .007,
-    outline: [[.56, 1.055], [.54, 1.18], [.60, 1.245], [.90, 1.205], [1.03, 1.14], [1.01, 1.045]],
-    parts: [{ where: [['a', '>', .79]], lamp: 'TAIL' }, { where: [['a', '<', .79], ['y', '>', 1.15]], lamp: 'signal' }, { where: [['a', '<', .79], ['y', '<', 1.15]], lamp: 'OFF' }],
+    end: 'tail', flare: true, bulge: .008,
+    outline: [[.619, .873], [.603, .909], [.605, 1.118], [.622, 1.218], [.648, 1.261], [.728, 1.272], [.795, 1.239], [.858, 1.167], [.883, .982], [.85, .898], [.795, .865]],
+    parts: [{ where: [['y', '>', 1.082]], lamp: 'TAIL' }, { where: [['y', '<', 1.082], ['y', '>', .967]], lamp: 'signal' }, { where: [['y', '<', .967]], lamp: 'OFF' }],
     art(d, o) {
-      redBase(d, o.outline, { ribs: 10 });
+      redBase(d, o.outline, { ribs: 15, hi: '#9b201d', lo: '#440a0a' });
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        redCell(d, .81, 1.07, .985, 1.175, .02);
-        amber(d, [[.5, 1.15], [.5, 1.26], [.79, 1.26], [.79, 1.15]], { ribs: 6 });
-        whiteLens(d, [[.5, 1.03], [.5, 1.15], [.79, 1.15], [.79, 1.03]], { ribs: 6 });
-        divider(d, [[.79, 1.03], [.79, 1.26]], 3.2); divider(d, [[.5, 1.15], [.79, 1.15]]);
-        lensFinish(d, o, { gloss: .13 });
+        redCell(d, .634, 1.096, .808, 1.232, .045);
+        d.ctx.save(); d.ell(.716, 1.026, .069, .053); d.ctx.clip();
+        whiteLens(d, [[.636, .966], [.636, 1.085], [.806, 1.085], [.806, .966]], { ribs: 12 });
+        d.fillRound(.714, 1.025, .032, .025, [[0, '#ddaa75'], [.55, '#cfb797'], [1, 'rgba(170,143,115,0)']]);
+        d.ctx.restore();
+        whiteLens(d, [[.654, .899], [.653, .929], [.676, .948], [.775, .951], [.792, .923], [.768, .9]], { ribs: 8 });
+        lensFinish(d, o, { gloss: .11 });
         d.ctx.restore();
       });
     },
   },
-  // Pick-up: columna vertical alta en la esquina de la compuerta: rojo, ámbar, reversa y catadióptrico.
+  // Piloto alto en la esquina del platón. Las dos cámaras rojas envuelven la franja clara de giro y reversa.
   pickupTail: {
-    end: 'tail', flare: true, bulge: .006,
-    outline: [[.70, .875], [.70, 1.17], [.74, 1.195], [.90, 1.195], [.935, 1.17], [.935, .875]],
-    parts: [{ where: [['y', '>', 1.045]], lamp: 'TAIL' }, { where: [['y', '<', 1.045], ['y', '>', .985]], lamp: 'signal' }, { where: [['y', '<', .985], ['y', '>', .925]], lamp: 'OFF' }, { where: [['y', '<', .925]], lamp: 'TAIL' }],
+    end: 'tail', flare: true, bulge: .009,
+    outline: [[.697, .825], [.697, 1.158], [.704, 1.173], [.798, 1.173], [.859, 1.157], [.924, 1.114], [.989, 1.033], [1.013, .909], [1.008, .852], [.99, .824], [.936, .815], [.717, .815]],
+    parts: [{ where: [['y', '>', 1.018]], lamp: 'TAIL' }, { where: [['y', '<', 1.018], ['y', '>', .943], ['a', '>', .818]], lamp: 'signal' }, { where: [['y', '<', 1.018], ['y', '>', .943], ['a', '<', .818]], lamp: 'OFF' }, { where: [['y', '<', .943]], lamp: 'TAIL' }],
     art(d, o) {
-      redBase(d, o.outline, { ribs: 16 });
+      redBase(d, o.outline, { ribs: 21, hi: '#ae1424', lo: '#550816' });
       clipped(d, o, () => {
         d.ctx.save(); d.path(o.outline); d.ctx.clip();
-        redCell(d, .715, 1.06, .92, 1.175, .012);
-        amber(d, [[.65, .985], [.65, 1.045], [.96, 1.045], [.96, .985]], { ribs: 6 });
-        whiteLens(d, [[.65, .925], [.65, .985], [.96, .985], [.96, .925]], { ribs: 6 });
-        for (const v of [1.045, .985, .925]) divider(d, [[.65, v], [.96, v]]);
+        redCell(d, .703, 1.033, .887, 1.16, .022);
+        redCell(d, .713, .855, .903, .933, .018);
+        whiteLens(d, [[.70, .946], [.70, 1.006], [.808, 1.008], [.879, .990], [.867, .948]], { ribs: 10 });
+        amber(d, [[.826, .959], [.829, .990], [.864, .989], [.870, .962]], { ribs: 4 });
+        d.line([[.698, 1.023], [.821, 1.024], [.986, 1.01]], 2.9, '#797a7e');
+        d.line([[.697, .942], [.878, .938], [1.008, .95]], 1.7, '#440714');
         lensFinish(d, o, { gloss: .12 });
         d.ctx.restore();
       });
@@ -509,38 +596,38 @@ const OPTIC_LIST = {
 
   // Citadino: parrilla alta pequeña y toma baja grande.
   citadinoGrille: { end: 'nose', trim: true, metal: .22,
-    outline: [[0, .652], [0, .728], [.235, .722], [.268, .695], [.215, .655]],
-    art(d, o) { slats(d, o.box, 3); frame(d, o, 6); },
+    outline: [[0, .653], [0, .725], [.21, .727], [.328, .740], [.32, .701], [.25, .666]],
+    art(d, o) { slats(d, o.box, 2); frame(d, o, 4); },
   },
   citadinoIntake: { end: 'nose', trim: true, metal: .1,
-    outline: [[0, .305], [0, .452], [.40, .452], [.50, .385], [.42, .315]],
+    outline: [[0, .354], [0, .60], [.394, .605], [.477, .582], [.492, .547], [.444, .396], [.391, .364]],
     art(d, o) { honeycomb(d, 15); frame(d, o, 6, { color: '#111214', edge: 'rgba(90,94,98,.5)' }); },
   },
   citadinoFog: { end: 'nose', trim: true, metal: .1,
-    outline: [[.54, .385], [.53, .50], [.60, .525], [.74, .49], [.76, .42], [.66, .365]],
-    art(d, o) { fogPocket(d, o, .645, .44, .04); },
+    outline: [[.554, .388], [.587, .458], [.733, .515], [.813, .517], [.801, .417], [.753, .380]],
+    art(d, o) { fogPocket(d, o, .713, .442, .041); },
   },
   // Sedán popular: parrilla ancha con barra cromada; toma baja sencilla.
   sedanPopularGrille: { end: 'nose', trim: true, metal: .2,
-    outline: [[0, .735], [0, .868], [.355, .862], [.375, .80], [.31, .74]],
+    outline: [[0, .650], [0, .790], [.197, .791], [.381, .813], [.456, .815], [.533, .714], [.507, .698], [.408, .698], [.320, .689], [.194, .659]],
     art(d, o) { slats(d, o.box, 5, { light: '#4b4f54' }); frame(d, o, 5, { color: '#17191b', edge: 'rgba(120,125,130,.55)' }); },
   },
   sedanPopularIntake: { end: 'nose', trim: true, metal: .1,
-    outline: [[0, .365], [0, .49], [.44, .49], [.52, .425], [.45, .37]],
-    art(d, o) { slats(d, o.box, 3, { light: '#34373a', dark: '#111214' }); frame(d, o, 5, { color: '#111214', edge: 'rgba(90,94,98,.5)' }); },
+    outline: [[0, .334], [0, .553], [.460, .553], [.541, .476], [.578, .363], [.504, .341]],
+    art(d, o) { slats(d, o.box, 4, { light: '#52595e', dark: '#171a1c' }); frame(d, o, 4, { color: '#151719', edge: 'rgba(90,94,98,.5)' }); },
   },
   sedanPopularFog: { end: 'nose', trim: true, metal: .1,
-    outline: [[.57, .405], [.56, .485], [.74, .485], [.78, .435], [.72, .39]],
-    art(d, o) { fogPocket(d, o, .655, .44, .033); },
+    outline: [[.601, .395], [.634, .526], [.722, .563], [.957, .549], [.936, .496], [.791, .404]],
+    art(d, o) { fogPocket(d, o, .758, .477, .042); },
   },
-  // Hatch: parrilla más alta y estrecha con su borde cromado abajo; toma baja en panal.
+  // Dos ranuras bajo el travesaño del capó. La defensa tiene su propia toma de plástico.
   hatchPopularGrille: { end: 'nose', trim: true, metal: .2,
-    outline: [[0, .76], [0, .885], [.31, .88], [.355, .815], [.27, .76]],
-    art(d, o) { honeycomb(d, 13, { light: '#3a3d41' }); frame(d, o, 6, { color: '#101113' }); },
+    outline: [[0, .655], [0, .741], [.207, .74], [.23, .72], [.215, .659]],
+    art(d, o) { slats(d, o.box, 2, { light: '#737778', dark: '#35383a' }); frame(d, o, 8, { color: '#161719' }); },
   },
   hatchPopularIntake: { end: 'nose', trim: true, metal: .1,
-    outline: [[0, .375], [0, .51], [.50, .51], [.585, .44], [.51, .38]],
-    art(d, o) { honeycomb(d, 14); frame(d, o, 6, { color: '#111214', edge: 'rgba(90,94,98,.45)' }); },
+    outline: [[0, .396], [0, .468], [.35, .468], [.405, .439], [.381, .403]],
+    art(d, o) { slats(d, o.box, 2, { light: '#464a4e', dark: '#141618' }); frame(d, o, 8, { color: '#25282b' }); },
   },
   hatchPopularFog: { end: 'nose', trim: true, metal: .1,
     outline: [[.60, .43], [.60, .50], [.68, .535], [.80, .50], [.80, .43], [.70, .405]],
@@ -559,31 +646,64 @@ const OPTIC_LIST = {
     outline: [[.63, .36], [.60, .44], [.72, .50], [.88, .47], [.88, .40], [.78, .345]],
     art(d, o) { fogPocket(d, o, .745, .425, .032); },
   },
-  // Camioneta: parrilla hexagonal alta.
-  suvGrille: { end: 'nose', trim: true, metal: .2,
-    outline: [[0, .79], [0, 1.0], [.385, .99], [.455, .90], [.385, .80]],
-    art(d, o) { slats(d, o.box, 5, { light: '#44484d' }); frame(d, o, 7, { color: '#0e0f11', edge: 'rgba(130,136,142,.5)' }); },
+  // Camioneta: tres travesaños de canto brillante entre los faros, con los soportes al fondo.
+  suvGrille: { end: 'nose', trim: true, metal: .47,
+    outline: [[0, .799], [0, 1.012], [.43, 1.007], [.408, .951], [.397, .823], [.38, .806]],
+    art(d, o) {
+      d.ctx.fillStyle = '#101519'; d.ctx.fillRect(d.x, d.y, d.w, d.h);
+      for (const a of [.084, .228, .358]) d.line([[a, .802], [a + .016, 1.01]], 4.5, '#394044', 'butt');
+      for (const y of [.828, .905, .984]) {
+        const end = y > .96 ? .43 : .403;
+        d.path([[0, y - .018], [0, y + .010], [end, y + .018], [end, y - .008]]);
+        d.ctx.fillStyle = d.down(y + .017, y - .018, [[0, '#c1c8cd'], [.28, '#dbe0df'], [.53, '#a6b0b7'], [.82, '#525e65'], [1, '#242b2f']]); d.ctx.fill();
+      }
+      frame(d, o, 2.7, { color: '#313a40', edge: '#a5acaf' });
+    },
   },
   suvIntake: { end: 'nose', trim: true, metal: .1,
-    outline: [[0, .50], [0, .615], [.44, .615], [.50, .565], [.44, .50]],
-    art(d, o) { honeycomb(d, 14, { light: '#2c2f32' }); frame(d, o, 5, { color: '#0f1012', edge: 'rgba(80,84,88,.4)' }); },
+    outline: [[0, .454], [0, .625], [.415, .623], [.477, .602], [.543, .489], [.519, .459]],
+    art(d, o) {
+      slats(d, o.box, 6, { light: '#424a4e', dark: '#1d2427', back: '#090d0e' });
+      for (let a = .038; a < .55; a += .073) d.line([[a, .45], [a - .018, .63]], 3, '#333b40', 'butt');
+      frame(d, o, 5, { color: '#141617', edge: '#4b5052' });
+    },
   },
   suvFog: { end: 'nose', trim: true, metal: .1,
-    outline: [[.60, .50], [.58, .585], [.64, .615], [.80, .60], [.83, .54], [.74, .49]],
-    art(d, o) { fogPocket(d, o, .70, .55, .038); },
+    outline: [[.625, .528], [.60, .591], [.626, .617], [.815, .636], [.861, .619], [.855, .554], [.806, .503], [.695, .501]],
+    art(d, o) { fogPocket(d, o, .746, .562, .047); },
   },
-  // Pick-up: gran parrilla; las barras gruesas de cromo van en la geometría.
-  pickupGrille: { end: 'nose', trim: true, metal: .2,
-    outline: [[0, .85], [0, 1.09], [.50, 1.085], [.545, .99], [.485, .855]],
-    art(d, o) { honeycomb(d, 16, { light: '#34373a' }); frame(d, o, 5, { color: '#101113' }); },
+  // Trapecio invertido con tres lamas estrechas sobre las costillas del radiador. El marco metálico está en relieve.
+  pickupGrille: { end: 'nose', trim: true, metal: .27,
+    outline: [[0, .873], [0, 1.095], [.34, 1.095], [.399, 1.086], [.568, 1.086], [.540, 1.015], [.509, .922], [.481, .887], [.44, .873]],
+    art(d, o) {
+      d.ctx.fillStyle = '#0d1013'; d.ctx.fillRect(d.x, d.y, d.w, d.h);
+      for (let i = 0; i < 18; i++) {
+        const a = .012 + i * .032;
+        d.line([[a, .873], [a, 1.098]], i % 5 ? .8 : 2.1, i % 5 ? '#262b2e' : '#33383b');
+      }
+      for (const y of [.925, .979, 1.033]) {
+        const top = [[0, y], [.232, y], [.31, y + .008], [.566, y + .011]];
+        d.line(top, 8.5, '#252b30', 'butt'); d.line(top, 5, '#56606a', 'butt');
+        d.line(top.map(([a, v]) => [a, v + .004]), 1.5, '#8a939a', 'butt');
+      }
+      frame(d, o, 4, { color: '#92999e', edge: '#bbc2c6' });
+    },
   },
   pickupIntake: { end: 'nose', trim: true, metal: .1,
-    outline: [[0, .50], [0, .655], [.60, .655], [.70, .585], [.62, .505]],
-    art(d, o) { slats(d, o.box, 3, { light: '#303336', dark: '#0f1012' }); frame(d, o, 5, { color: '#101112', edge: 'rgba(80,84,88,.4)' }); },
+    outline: [[0, .590], [0, .757], [.489, .751], [.466, .647], [.448, .613], [.410, .595]],
+    art(d, o) {
+      slats(d, o.box, 4, { light: '#41474b', dark: '#15191b' });
+      for (let i = 0; i < 6; i++) d.line([[.042 + .079 * i, .59], [.047 + .079 * i, .76]], 1.6, '#25292a');
+      frame(d, o, 5, { color: '#151819', edge: '#41464a' });
+    },
   },
   pickupFog: { end: 'nose', trim: true, metal: .1,
-    outline: [[.72, .60], [.70, .69], [.78, .715], [.90, .70], [.92, .63], [.84, .585]],
-    art(d, o) { fogPocket(d, o, .81, .65, .04); },
+    outline: [[.604, .616], [.622, .67], [.646, .726], [.681, .744], [.772, .772], [.815, .767], [.843, .741], [.85, .703], [.835, .659], [.806, .640], [.746, .634]],
+    art(d, o) {
+      fogPocket(d, o, .783, .701, .049);
+      for (let i = 0; i < 3; i++) d.line([[.617, .638 + i * .021], [.717, .655 + i * .022]], 1.6, '#34393c');
+      d.ell(.783, .701, .054); d.ctx.strokeStyle = '#8a9297'; d.ctx.lineWidth = 3; d.ctx.stroke();
+    },
   },
   // Furgón: parrilla angosta entre los faros y gran parte baja negra.
   furgonGrille: { end: 'nose', trim: true, metal: .15,
