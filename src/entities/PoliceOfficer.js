@@ -694,7 +694,7 @@ export class PoliceOfficer extends Npc {
   _underVehicle(point) {
     const car = this.fit?.car;
     for (const entry of this.collisions?.dynamicColliders ?? []) {
-      if (!entry.vehicle || entry.obb) continue;
+      if (!entry.vehicle || entry.isBus) continue;
       if (entry.vehicle === car) {
         if (this._outsideCar(car, point, _probe.copy(point)).distanceToSquared(point) > 1e-6) return true;
         continue;

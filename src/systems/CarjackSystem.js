@@ -7,6 +7,7 @@ import { proyectarHazJugador } from '../world/bogota/carBeam.js';
 import { distanceToCarBody, pathToDriverDoor } from './boardingPath.js';
 import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { LlantasEnCharcos } from './LlantasEnCharcos.js';
+import { OrientedBox, horizontalBoxDepth } from '../utils/OrientedBox.js';
 
 export const CARJACK = {
   key: 'KeyY',
@@ -46,18 +47,22 @@ const smooth = t => t * t * (3 - 2 * t);
 /** ¿Está mirando alrededor con las flechas? Mientras tanto la cámara no se devuelve detrás del carro. */
 const lookingAround = input => ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].some(code => input.isDown?.(code));
 
-const box = new THREE.Box3();
 const NO_INPUT = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () => false };
-const homeBox = new THREE.Box3();
+const body = new OrientedBox(), bounds = new THREE.Box3();
+const previousBody = new OrientedBox(), previousBounds = new THREE.Box3();
+const pedestrian = new OrientedBox(), pedestrianBounds = new THREE.Box3();
+pedestrian.halfSize.set(.4, .7, .4);
 
 const cargarChasis = () => import('./CarroFisico.js').then(modulo => modulo.prepararCarroFisico());
 
 export { distanceToCarBody };
 
-/** Medias extensiones de la caja alineada a los ejes que ocupa un carro con rumbo `h`. */
-function carExtent(car, h) {
-  const c = Math.abs(Math.cos(h)), s = Math.abs(Math.sin(h));
-  return { x: (c * car.length + s * car.width) / 2, z: (s * car.length + c * car.width) / 2 };
+/** El bajo de la carrocería libra el sardinel y el techo queda a 1,5 m sobre el apoyo. */
+function setCarBody(shape, broad, car, x, y, z, heading) {
+  shape.center.set(x, y + .9, z);
+  shape.halfSize.set(car.length / 2, .6, car.width / 2);
+  shape.setYaw(heading);
+  shape.getBounds(broad);
 }
 
 export class CarjackSystem {
@@ -372,11 +377,9 @@ export class CarjackSystem {
 
   /** ¿Hay otro vehículo encima del puesto? */
   _homeTaken(car, home) {
-    const e = carExtent(car, home.h);
-    homeBox.min.set(home.x - e.x, home.y + .3, home.z - e.z);
-    homeBox.max.set(home.x + e.x, home.y + 1.5, home.z + e.z);
+    setCarBody(body, bounds, car, home.x, home.y, home.z, home.h);
     for (const entry of this.game.collisions?.dynamicColliders ?? []) {
-      if (entry.vehicle !== car && entry.box && homeBox.intersectsBox(entry.box)) return true;
+      if (entry.vehicle !== car && horizontalBoxDepth(body, bounds, entry) > 0) return true;
     }
     return false;
   }
@@ -588,14 +591,15 @@ export class CarjackSystem {
 
   _pointBlocked(x, z, y, ignoreCar = this.car) {
     const collisions = this.game.collisions;
-    const hits = b => !!b && x + .4 > b.min.x && x - .4 < b.max.x && z + .4 > b.min.z && z - .4 < b.max.z &&
-      b.max.y > y + .2 && b.min.y < y + 1.6;
+    pedestrian.center.set(x, y + .9, z);
+    pedestrian.getBounds(pedestrianBounds);
+    const hits = entry => horizontalBoxDepth(pedestrian, pedestrianBounds, entry) > 0;
     const candidates = collisions?.queryStatic?.(x - .4, z - .4, x + .4, z + .4, []) ?? [];
-    if (candidates.some(({ box }) => hits(box))) return true;
+    if (candidates.some(hits)) return true;
     // Los carros parqueados, el tráfico y el bus son cajas dinámicas: no se baja dentro de otro vehículo.
     for (const entry of collisions?.dynamicColliders ?? []) {
       if (entry.vehicle === ignoreCar) continue;
-      if (hits(entry.box)) return true;
+      if (hits(entry)) return true;
     }
     // Ni al agua honda del lago, si hay otra puerta en seco.
     return this._waterDepth(x, z, y) > CARJACK.maxWade;
@@ -619,23 +623,23 @@ export class CarjackSystem {
     return ahead >= now;
   }
 
-  /** Metros cuadrados de planta que la carrocería en (x, z) con rumbo h mete dentro de cosas sólidas; 0 si nada. */
-  _bodyOverlap(x, z, y, h) {
+  /** Mayor penetración horizontal en un sólido. Al salir de un solape, cada obstáculo se evalúa por separado. */
+  _bodyOverlap(x, z, y, h, allowEscape = false) {
     const car = this.car, collisions = this.game.collisions;
     if (!collisions) return 0;
-    const e = carExtent(car, h);
-    box.min.set(x - e.x, y + .3, z - e.z);
-    box.max.set(x + e.x, y + 1.5, z + e.z);
-    let area = 0;
-    const add = ({ box: b }) => {
-      if (!(b.max.y > box.min.y && b.min.y < box.max.y)) return;
-      const ox = Math.min(b.max.x, box.max.x) - Math.max(b.min.x, box.min.x);
-      const oz = Math.min(b.max.z, box.max.z) - Math.max(b.min.z, box.min.z);
-      if (ox > 0 && oz > 0) area += ox * oz;
+    setCarBody(body, bounds, car, x, y, z, h);
+    if (allowEscape) setCarBody(previousBody, previousBounds, car, car.position.x, car.position.y, car.position.z, car.group.rotation.y);
+    let deepest = 0;
+    const check = entry => {
+      const depth = horizontalBoxDepth(body, bounds, entry);
+      if (depth <= 0) return;
+      if (allowEscape && depth < horizontalBoxDepth(previousBody, previousBounds, entry) - 1e-7) return;
+      deepest = Math.max(deepest, depth);
     };
-    for (const entry of collisions.queryStatic?.(box.min.x, box.min.z, box.max.x, box.max.z, []) ?? []) add(entry);
-    for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) add(entry);
-    return area;
+    const statics = collisions.queryStatic?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, this._nearby ??= []);
+    for (const entry of statics ?? []) check(entry);
+    for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) check(entry);
+    return deepest;
   }
 
   /**
@@ -643,10 +647,7 @@ export class CarjackSystem {
    * cualquier paso que lo meta menos de lo que ya está metido, pero nunca uno que lo meta más.
    */
   _stepBlocked(nx, nz, ny, h) {
-    const ahead = this._bodyOverlap(nx, nz, ny, h);
-    if (ahead <= 0) return false;
-    const car = this.car;
-    return ahead >= this._bodyOverlap(car.position.x, car.position.z, car.position.y, car.group.rotation.y) - 1e-6;
+    return this._bodyOverlap(nx, nz, ny, h, true) > 0;
   }
 
   _drive(dt, input) {

@@ -289,10 +289,9 @@ export class Bogota {
     this._buildCollisions(map, collisions);
     this._buildEastSquares(map, collisions);
     this._buildBorder(map, collisions);
-    const viaduct = buildColpatriaViaduct(map, { pavement: this.groundMaterials.road,
+    const viaduct = buildColpatriaViaduct(map, { collisions, pavement: this.groundMaterials.road,
       groundHeight: (x, z) => this.getWaterInfo(x, z)?.bottomY ?? 0 });
     this.group.add(viaduct);
-    for (const box of viaduct.userData.colliders) collisions?.colliders.push({ box, mesh: new THREE.Object3D(), layered: true });
     this.stationGroup = buildTransitTerminal({ createSign: signTexture, asphalt: this.groundMaterials.road });
     this.group.add(this.stationGroup);
     for (const entry of this.stationGroup.userData.colliders) collisions?.colliders.push(entry);

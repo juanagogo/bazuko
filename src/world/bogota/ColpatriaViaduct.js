@@ -3,6 +3,7 @@ import { busPathX, bridgeCenter, bridgeNormal } from './Colpatria.js';
 import { BRIDGE_RISE, BRIDGE_DECK_HEIGHT } from './BridgeElevation.js';
 import { LAKE_BRIDGE, bridgeHeight } from './LakePark.js';
 import { vestirDeConcreto, vestirTablero, vestirBarrera, vestirPilar } from './concretoViaducto.js';
+import { OrientedBox } from '../../utils/OrientedBox.js';
 
 export const VIADUCT = Object.freeze({ start: 15.43, crestStart: 39, rampEase: 1, crestEnd: 280, join: 220, end: LAKE_BRIDGE.z1, rise: BRIDGE_RISE, connectionHeight: BRIDGE_DECK_HEIGHT, width: 14, landingWidth: 14, thickness: .65 });
 export function viaductHeight(z) {
@@ -86,17 +87,17 @@ export function viaductSurface(x, z) {
   return null;
 }
 
-export function buildColpatriaViaduct(map, { pavement: streetAsphalt = null, groundHeight = null } = {}) {
+export function buildColpatriaViaduct(map, { pavement: streetAsphalt = null, groundHeight = null, collisions = null } = {}) {
   const group = new THREE.Group(); group.name = 'Puente continuo Colpatria–Lago';
   const concrete = vestirDeConcreto(new THREE.MeshStandardMaterial({ color: '#a5aaa5', roughness: .9 }));
   const pavement = streetAsphalt ?? new THREE.MeshStandardMaterial({ color: '#343434', roughness: .82 });
   const yellow = new THREE.MeshStandardMaterial({ color: '#d9b735', roughness: .7 });
-  const colliders = [];
+  const solids = [];
   const beam = (a, b, w, h, material, name, solid = true) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, a.distanceTo(b)), material);
     mesh.position.copy(a).add(b).multiplyScalar(.5); mesh.lookAt(b);
     mesh.castShadow = mesh.receiveShadow = true; mesh.name = name; group.add(mesh);
-    if (solid) colliders.push(new THREE.Box3().setFromObject(mesh));
+    if (solid) solids.push(mesh);
     return mesh;
   };
   for (let z = VIADUCT.start; z < VIADUCT.end; z = Math.min(Math.floor(z) + 1, VIADUCT.end)) {
@@ -140,7 +141,7 @@ export function buildColpatriaViaduct(map, { pavement: streetAsphalt = null, gro
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.3, h, 1.3), concrete);
     vestirPilar(mesh.geometry, pilares++);
     mesh.position.set(x,bottom+h/2,z); mesh.castShadow = mesh.receiveShadow = true; mesh.name = 'Pilar'; group.add(mesh);
-    colliders.push(new THREE.Box3().setFromObject(mesh));
+    solids.push(mesh);
   }
   for (let z = VIADUCT.start + 4; z < VIADUCT.end - 3; z += 4) {
     const a = edge(z - .8, -1).add(edge(z - .8, 1)).multiplyScalar(.5);
@@ -148,6 +149,21 @@ export function buildColpatriaViaduct(map, { pavement: streetAsphalt = null, gro
     a.y += .035; b.y += .035;
     beam(a, b, .14, .02, yellow, 'Marca de carril', false);
   }
-  group.userData.colliders = colliders;
+  group.userData.colliders = solids.map(mesh => {
+    const box = new THREE.Box3().setFromObject(mesh);
+    if (collisions) {
+      const entry = { box, mesh: new THREE.Object3D(), layered: true };
+      // La baranda sigue la tangente y la pendiente del tablero en cada tramo. Su envolvente
+      // serviría de barrera dentro de la calzada en las curvas si se usara como forma sólida.
+      if (mesh.quaternion.w !== 1) {
+        const obb = entry.obb = new OrientedBox();
+        mesh.geometry.boundingBox.getSize(obb.halfSize).multiplyScalar(.5);
+        obb.center.copy(mesh.position);
+        obb.setRotation(mesh.quaternion);
+      }
+      collisions.colliders.push(entry);
+    }
+    return box;
+  });
   return group;
 }

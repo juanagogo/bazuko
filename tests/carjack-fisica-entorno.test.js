@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CARJACK } from '../src/systems/CarjackSystem.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { Bogota } from '../src/world/districts/Bogota.js';
-import { VIADUCT, viaductSurface } from '../src/world/bogota/ColpatriaViaduct.js';
+import { buildColpatriaViaduct, VIADUCT, viaductSurface } from '../src/world/bogota/ColpatriaViaduct.js';
 import { BusService } from '../src/world/bogota/BusService.js';
 import { CURB_HEIGHT } from '../src/world/bogota/parkedCars.js';
 import { alVolante, caja, carroDePrueba, entrada, escenario, manejar } from './helpers/carjack-fisica.js';
@@ -196,4 +197,30 @@ test('el relevo invisible de la Caracas libera el carril de la rampa del lago en
   registrar();
   escena.sistema.update(1 / 60, entrada());
   assert.ok(enLaTroncal(), 'el bus recupera su colisionador al aparecer de nuevo');
+});
+
+test('la camioneta mantiene su trayectoria junto a las dos curvas de Colpatria y se detiene contra la baranda', async t => {
+  const ciudad = new Bogota(), colisiones = new CollisionSystem();
+  ciudad.map = ciudad._layout();
+  ciudad._buildCollisions(ciudad.map, colisiones);
+  buildColpatriaViaduct(ciudad.map, { collisions: colisiones });
+  // Las dos tangentes pasan junto a las barandas. La última maniobra apunta de frente al concreto.
+  for (const [x, z, rumbo, frontal] of [
+    [89.825, 118.005, -.73115, false],
+    [105.268, 220.788, -2.38328, false],
+    [93.56, 113.9, .8344, true]
+  ]) {
+    const carro = carroDePrueba({ x, z, y: viaductSurface(x, z), rumbo, largo: 5.3, ancho: 1.85 });
+    const escena = escenario(t, { carro, suelo: ciudad.getMovementGroundHeight.bind(ciudad), estaticas: colisiones.colliders });
+    await alVolante(escena);
+    manejar(escena, 1.75, entrada(1));
+    const dx = carro.position.x - x, dz = carro.position.z - z;
+    const avance = dx * Math.cos(rumbo) - dz * Math.sin(rumbo);
+    if (frontal) {
+      assert.ok(avance > 4 && avance < 4.45 && Math.abs(escena.sistema.speed) < .3, `frente a la baranda: ${avance} m`);
+    } else {
+      const desvio = Math.abs(dx * Math.sin(rumbo) + dz * Math.cos(rumbo));
+      assert.ok(avance > 9 && desvio < .03, `curva Z=${z}: avance ${avance} m, desvío ${desvio} m`);
+    }
+  }
 });
