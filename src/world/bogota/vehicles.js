@@ -7,6 +7,7 @@ import { radialSprite } from './textures.js';
 import { getCarBody, getCarGeometry, getParkedTrim, makeWipers, wheelSeats } from './VehicleBody.js';
 import { CAR_MODELS, CAR_MODEL_IDS, PRIVATE_MIX, MODEL_PAINTS, TAXI_COLOR, POLICE_COLOR } from './carModels.js';
 import { getCarAtlas, plateCell, ATLAS_SIZE, ATLAS_HEIGHT } from './carAtlas.js';
+import { aplicarPinturaPatrulla } from './pinturaPatrulla.js';
 import { getDetailMap } from './carDetail.js';
 import { acabadoConEdad, edadDe, leerPolvo, mugreDe, polvoDeCalle, sinGastarAzar, EDAD_RIN_DE_ACERO, REFLEJO_CALLE, SIN_MATIZ } from './carUso.js';
 import { amarilloDe, conRinDeAcero, matizDe } from './carVariantes.js';
@@ -126,9 +127,14 @@ const glassWithShadow = material => {
 // estado en cada carro. No se liberan: viven lo que dura la sesión, como el atlas y las geometrías.
 const PAINTS = new Map();
 function createPaint(modelId, color, spec, body, edad = 0, variante = '', mugre = 1, matiz = SIN_MATIZ) {
-  // El mapa del modelo nace como siempre; el del taxi o la patrulla, con el polvo de su edad, se suma con azar propio.
-  const propia = edad !== edadDe(modelId), delModelo = getDetailMap(spec, body, variante, undefined, { sinPintar: propia });
-  const map = propia ? sinGastarAzar(() => getDetailMap(spec, body, variante, edad)) : delModelo;
+  let map;
+  if (spec.patrolFinishes) {
+    // Las unidades pasan por el mismo lavadero y comparten el mapa de polvo. La laca sí envejece por unidad.
+    map = sinGastarAzar(() => getDetailMap(spec, body, variante, edadDe(modelId, 'police')));
+  } else {
+    const propia = edad !== edadDe(modelId), delModelo = getDetailMap(spec, body, variante, undefined, { sinPintar: propia });
+    map = propia ? sinGastarAzar(() => getDetailMap(spec, body, variante, edad)) : delModelo;
+  }
   const paint = new THREE.MeshPhysicalMaterial({ color, map, vertexColors: true });
   // La laca depende del tono y de los años del carro (carUso.js).
   Object.assign(paint, acabadoConEdad(finishOf(paint.color), edad));
@@ -143,7 +149,8 @@ function createPaint(modelId, color, spec, body, edad = 0, variante = '', mugre 
 const TONES = new Set();
 function sharedPaint(modelId, color, spec, body, edad = 0, variante = '', mugre = 1, familia = color, matiz = SIN_MATIZ) {
   // Los tonos llegan como texto o como Color; la clave usa su hexadecimal. Una variante (una librea) suma su nombre.
-  const toneOf = c => `${modelId}:${c?.isColor ? c.getHexString() : c}${variante ? `:${variante}` : ''}`;
+  const acabado = spec.patrolFinishes ? `${modelId}@${edad}` : modelId;
+  const toneOf = c => `${acabado}:${c?.isColor ? c.getHexString() : c}${variante ? `:${variante}` : ''}`;
   const tone = toneOf(color), key = `${tone}${mugre === 1 ? '' : `@${mugre}`}${matiz === SIN_MATIZ ? '' : `~${matiz}`}`;
   let paint = PAINTS.get(key);
   if (!paint) {
@@ -279,11 +286,11 @@ function finishOf(color) {
 /** Revuelve la semilla para que modelo y color no queden atados entre sí. */
 const mix = seed => { let h = Math.imul(seed + 0x9e37, 0x9e3779b1); h ^= h >>> 15; h = Math.imul(h, 0x85ebca77); h ^= h >>> 13; return h >>> 0; };
 // Placas por turno: cada vehículo que se arma, parqueado o de tráfico, toma la siguiente de su clase. No gasta azar.
-const turnoDePlaca = { carro: 0, publico: 0 };
+const turnoDePlaca = { carro: 0, publico: 0, police: 0 };
 
 function pickModel(kind, seed, h) {
   if (kind === 'buseta') return 'buseta';
-  if (kind === 'police') return seed % 2 ? 'suv' : 'sedanPopular';
+  if (kind === 'police') return 'todoterrenoPatrulla';
   if (kind === 'taxi') return h % 4 === 3 ? 'sedanPopular' : 'citadino';
   let roll = h % 100;
   for (const [id, weight] of PRIVATE_MIX) { if (roll < weight) return id; roll -= weight; }
@@ -300,18 +307,21 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   const buseta = modelId === 'buseta';
   // Al elegir la buseta por modelo, sus franjas también tienen que seguir el tablero.
   variante = libreaDe(buseta ? 'buseta' : kind, h, variante);
-  const geo = getCarGeometry(modelId, kind), spec = geo.spec, body = getCarBody(modelId);
+  const acabados = kind === 'police' && CAR_MODELS[modelId].patrolFinishes;
+  const acabado = acabados ? acabados[seed % acabados.length] : null;
+  const geo = getCarGeometry(modelId, kind, acabado), spec = geo.spec, body = getCarBody(modelId);
   const { L, W } = spec, isPolice = kind === 'police', isTaxi = kind === 'taxi';
   const paints = MODEL_PAINTS[modelId], color = isTaxi ? amarilloDe(h) : isPolice ? POLICE_COLOR : paints[(h >>> 7) % paints.length];
 
   // Quien pinta su carrocería a su manera (la camioneta de limpieza) lleva materiales propios: si no, cambiaría los de toda la flota.
   // El taxi y la patrulla tienen tono propio: su edad no se cruza con la de un particular del mismo modelo.
-  const edad = edadDe(modelId, kind), particular = kind === 'carro' && !ownMaterials;
+  const edad = acabado?.age ?? edadDe(modelId, kind), particular = kind === 'carro' && !ownMaterials;
   const acero = edad >= EDAD_RIN_DE_ACERO || (particular && edad >= .3 && conRinDeAcero(h));
   const trim = ownMaterials || !acero ? s.trim : s.oldTrim;
   // No todos pasan por el lavadero el mismo día: de dos carros iguales, uno va más limpio y otro más sucio.
   const mugre = ownMaterials || isPolice ? 1 : mugreDe(h);
   const paint = ownMaterials ? createPaint(modelId, color, spec, body, edad, variante) : sharedPaint(modelId, color, spec, body, edad, variante, mugre, isTaxi ? TAXI_COLOR : color, particular ? matizDe(h) : SIN_MATIZ);
+  if (isPolice) aplicarPinturaPatrulla(paint, body, getCarAtlas(), ATLAS_SIZE, ATLAS_HEIGHT);
   // El ahumado nace con el primer vehículo, sea cual sea, como cuando era el único vidrio.
   const ahumado = ownMaterials ? null : sharedGlass();
   const glass = ownMaterials ? createGlass(buseta ? VIDRIO_BUSETA : undefined) : buseta ? sharedBusGlass() : ahumado;
@@ -323,7 +333,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   const headlightMaterial = new LampChannel('Faros', '#fff1d3', .02, sign);
   const policeLights = isPolice ? { blue: { color: new THREE.Color('#1a6cff').multiplyScalar(1.8), name: 'Azul' }, red: { color: new THREE.Color('#ff1a2a').multiplyScalar(1.8), name: 'Rojo' } } : null;
   const off = { color: new THREE.Color(0, 0, 0) };
-  const clasePlaca = kind === 'carro' && modelId !== 'buseta' ? 'carro' : 'publico';
+  const clasePlaca = isPolice ? 'police' : kind === 'carro' && modelId !== 'buseta' ? 'carro' : 'publico';
   const [px, py] = plateCell(clasePlaca, turnoDePlaca[clasePlaca]++);
   const plateOffset = new THREE.Vector2(px / ATLAS_SIZE, -py / ATLAS_HEIGHT);
   // Con la semilla revuelta: la cruda de las busetas es múltiplo de cuatro y siempre daba la misma ruta.
@@ -404,7 +414,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
 
   return {
     group, length: L, width: W, height: spec.H, model: modelId, wheels, tailMat, get beam() { return beam; }, prepararHaz,
-    flares: [flareMesh], policeLights, dispose,
+    flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
     separarRuedas, asientosRuedas: () => wheelSeats(spec, body),
     frontWheelPivots, bodyVisual, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
     perfilRueda: geo.wheelRight.userData.perfilApoyo,

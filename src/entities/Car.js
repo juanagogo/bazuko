@@ -6,6 +6,7 @@ import { layCarLight } from '../world/bogota/carBeam.js';
 import { getDriverGeometry } from '../world/bogota/VehicleBody.js';
 import { ponerPasajeros } from '../world/bogota/pasajerosBuseta.js';
 import { markerGeometry, markerMaterial } from '../world/bogota/carMarker.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 import { createImportedModel, disposeImportedInstance } from '../utils/ImportedModels.js';
 
 const SHIRTS = ['#8a2b2b', '#2b4a8a', '#3a3a3a', '#c9b27a', '#2f6b45', '#e0e0e0'];
@@ -39,6 +40,11 @@ const MIRROR_REACH_PENALTY = .8;
 // El contorno sale unos pasos antes que el aviso, para ver a cuál carro se está llegando, y se esconde algo más lejos de donde
 // salió: quien se queda parado en el límite no lo ve entrar y salir.
 const MARKER_SHOW = INTERACT_RANGE + 2.2, MARKER_HIDE = MARKER_SHOW + .6, MARKER_FADE = .3;
+
+function carOutline(car, curbZ) {
+  const build = () => markerGeometry(car.length, car.width, curbZ);
+  return car.vehicle.model === 'todoterrenoPatrulla' ? withVisualRandom(build) : build();
+}
 
 export class Car {
   constructor(scene, position, rotation = 0, { traffic = false, kind = null, variant = null, model = null } = {}) {
@@ -100,7 +106,7 @@ export class Car {
     this.mirrors[0].add(this._mirrorMesh);
 
     // Contorno en el piso: solo en un parqueado y con el jugador cerca (`_updateMarker`).
-    this.marker = new THREE.Mesh(markerGeometry(v.length, v.width), markerMaterial(1));
+    this.marker = new THREE.Mesh(carOutline(this), markerMaterial(1));
     this.marker.name = 'Contorno del carro';
     this.marker.visible = false;
     this._markerNear = false;
@@ -352,7 +358,7 @@ export class Car {
 
   /** Dobla el contorno sobre el sardinel, que queda a `distance` metros del centro hacia `side` en la Z local. */
   setCurb(side, distance) {
-    this.marker.geometry = markerGeometry(this.length, this.width, distance);
+    this.marker.geometry = carOutline(this, distance);
     this.marker.rotation.y = side > 0 ? 0 : Math.PI;
   }
 

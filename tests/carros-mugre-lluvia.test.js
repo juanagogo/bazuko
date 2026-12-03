@@ -47,7 +47,7 @@ for (let seed = 0; seed < 48; seed++) FLOTA.push(['carro', seed]);
 for (let seed = 0; seed < 12; seed++) FLOTA.push(['taxi', seed], ['police', seed], ['buseta', seed]);
 for (const model of CAR_MODEL_IDS) FLOTA.push(['carro', 3, model]);
 
-test('la flota gasta el mismo azar del juego, con las mismas medidas, mallas, programas y mapas', () => {
+test('la flota conserva el azar, las mallas y los mapas con la huella física y la pintura de su patrulla cerrada', () => {
   const vehiculos = [];
   const gastado = azarGastado(() => {
     for (const [kind, seed, model] of FLOTA) vehiculos.push(makeVehicle(kind, seed, { beams: false, model, parked: seed % 3 === 0 }));
@@ -83,7 +83,7 @@ test('pintar el uso de cada modelo no gasta azar del juego y dibuja lo mismo dos
     };
     return ctx;
   };
-  for (const id of CAR_MODEL_IDS) {
+  for (const id of [...CAR_MODEL_IDS, 'todoterrenoPatrulla']) {
     const spec = CAR_MODELS[id], body = getCarBody(id);
     const W = 64, H = 32, L = spec.L;
     const carta = { sx: x => (x - body.xTail) / L * W, sy: y => H - .7 * y / body.chartH * H, tx: x => (x - body.xTail) / L * W, ty: z => H * .28 * (1 - z / body.chartZ), pxX: W / L, pxY: .7 * H / body.chartH, W, H };
@@ -106,7 +106,7 @@ const compilar = material => {
 };
 
 test('con aguacero la chapa se oscurece, se alisa, refleja el cielo y chorrea por los costados', () => {
-  for (const [kind, model] of [['carro', 'sedanPopular'], ['taxi', 'citadino'], ['buseta', 'buseta'], ['carro', 'cajaSetentera']]) {
+  for (const [kind, model] of [['carro', 'sedanPopular'], ['taxi', 'citadino'], ['buseta', 'buseta'], ['carro', 'cajaSetentera'], ['police', 'todoterrenoPatrulla']]) {
     const v = makeVehicle(kind, 5, { model, beams: false }), [esmalte, vidrio] = v.wetMaterials;
     const chapa = compilar(esmalte).fragmentShader, luna = compilar(vidrio).fragmentShader;
     assert.equal(compilar(esmalte).uniforms.uMojado, streetWetness);
@@ -129,4 +129,4 @@ test('hasta el carro recién lavado lleva su película de calle, y los hay de cu
 });
 
 // La buseta elegida por modelo comparte el mapa de la ruta con las que circulan.
-const HUELLA = { gastado: 7800, medidas: 2270706608, mallas: 806, programas: 'reflejo-calle-polvo-matiz|campo-sol,vidrio-con-sombra-reflejo-panoramico|campo-sol', mapas: 16 };
+const HUELLA = { gastado: 7800, medidas: 628638224, mallas: 806, programas: 'reflejo-calle-polvo-matiz|campo-sol,reflejo-calle-polvo-matiz|campo-sol|librea-patrulla,vidrio-con-sombra-reflejo-panoramico|campo-sol', mapas: 16 };

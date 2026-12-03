@@ -42,6 +42,21 @@ test('cada modelo tiene sus medidas, su silueta y el primer Mesh contractual', (
   for(let i=0;i<shapes.length;i++)for(let j=i+1;j<shapes.length;j++)assert.notDeepEqual(shapes[i],shapes[j]);
 });
 
+test('la todoterreno de patrulla conserva la batalla, el techo de la tercera fila y su cristal de custodia', () => {
+  const v = makeVehicle('police', 3, { beams: false });
+  v.group.updateMatrixWorld(true);
+  try {
+    assert.deepEqual([v.length, v.width, v.height, v.wheelbase, v.wheelRadius], [4.795, 1.855, 1.835, 2.745, .388]);
+    const roofRay = new THREE.Raycaster(new THREE.Vector3(-1.57, 3, .22), new THREE.Vector3(0, -1, 0));
+    assert.ok(roofRay.intersectObject(v.bodyVisual, false)[0]?.point.y > 1.75, 'el techo cierra el área de carga');
+    const glass = v.bodyVisual.getObjectByName('Vidrios');
+    const sideRay = new THREE.Raycaster(new THREE.Vector3(-1.70, 1.55, 2), new THREE.Vector3(0, 0, -1));
+    assert.ok(sideRay.intersectObject(glass, false)[0]?.point.z > .6, 'la tercera fila tiene su propio cristal lateral');
+  } finally {
+    v.dispose();
+  }
+});
+
 test('los pasos de rueda son vacíos reales de la carrocería, con forro oscuro y no neumáticos incrustados', () => {
   for(const id of CAR_MODEL_IDS) {
     const v=makeVehicle('carro',1,{beams:false,model:id}), spec=CAR_MODELS[id]; v.group.updateMatrixWorld(true);
@@ -91,7 +106,7 @@ test('dirección y rodadura tienen ejes independientes; el vidrio y las sombras 
 });
 
 test('cada vehículo completo, con conductor y espejos, cabe en el presupuesto de geometría y llamadas', () => {
-  const fleet=[...CAR_MODEL_IDS.map(id=>['carro',id]),['taxi','citadino'],['taxi','sedanPopular'],['police','sedanPopular'],['police','suv'],['buseta','buseta']];
+  const fleet=[...CAR_MODEL_IDS.map(id=>['carro',id]),['taxi','citadino'],['taxi','sedanPopular'],['police','sedanPopular'],['police','suv'],['police','todoterrenoPatrulla'],['buseta','buseta']];
   for(const [kind,model] of fleet) {
     const car=new Car(new THREE.Scene(),new THREE.Vector3(),0,{kind,model,traffic:true,variant:1}), v=car.vehicle;
     let calls=0,triangles=0;
@@ -140,7 +155,11 @@ test('la mezcla de particulares y los colores siguen lo que se ve en la calle', 
   for(let seed=0;seed<300;seed++){const taxi=makeVehicle('taxi',seed,{beams:false});amarillos.add(taxi.wetMaterials[0].color.getHexString());taxi.dispose();}
   assert.deepEqual([...amarillos].sort(),['#e8b321','#d9ab35','#e9a312'].map(hex=>new THREE.Color(hex).getHexString()).sort(),'los taxis llevan solo los tres amarillos: nuevo, asoleado y anaranjado viejo');
   assert.ok(['citadino','sedanPopular'].includes(makeVehicle('taxi',4,{beams:false}).model));
-  assert.ok(['sedanPopular','suv'].includes(makeVehicle('police',5,{beams:false}).model));
+  for (const seed of [0, 1, 5, 22, 37, 1017]) {
+    const patrol = makeVehicle('police', seed, { beams: false });
+    assert.equal(patrol.model, 'todoterrenoPatrulla', 'la patrulla normal tiene siempre la carrocería cerrada');
+    patrol.dispose();
+  }
 });
 
 test('frenos, direccionales, lluvia y patrulla se animan por instancia; dispose es idempotente y no toca lo compartido', () => {

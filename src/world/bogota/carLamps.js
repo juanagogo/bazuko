@@ -705,6 +705,31 @@ const OPTIC_LIST = {
       d.ell(.783, .701, .054); d.ctx.strokeStyle = '#8a9297'; d.ctx.lineWidth = 3; d.ctx.stroke();
     },
   },
+  // Todoterreno cerrado: lente rasgada, tres diodos junto a la parrilla y un proyector bajo la ceja cromada.
+  todoterrenoPatrullaHead: {
+    end: 'nose', flare: true, dayY: 2272, bulge: .006,
+    outline: [[.465, 1.098], [.515, 1.145], [.665, 1.152], [.856, 1.172], [1.025, 1.192], [1.156, 1.215],
+      [1.123, 1.176], [1.006, 1.129], [.875, 1.066], [.814, 1.047], [.711, 1.043], [.555, 1.065]],
+    parts: [{ where: [['a', '<', 1.021]], lamp: 'HEAD' }, { where: [['a', '>', 1.021]], lamp: 'signal' }],
+    art(d, o) {
+      base(d, o.box, DARK);
+      clipped(d, o, () => {
+        d.ctx.save(); d.path(o.outline); d.ctx.clip();
+        bay(d, .525, 1.078, .691, 1.128, { facets: 7, r: .014, cap: false });
+        d.line([[.473, 1.105], [.557, 1.079], [.718, 1.055], [.814, 1.056], [.874, 1.077], [1.01, 1.147], [1.146, 1.201]],
+          4.1, d.day ? '#939ea4' : '#edf4fd');
+        for (const a of [.542, .599, .656]) {
+          const y = 1.101 + (a - .542) * .055;
+          d.path([[a - .020, y - .011], [a - .004, y + .015], [a + .026, y + .018], [a + .014, y - .008]]);
+          d.ctx.fillStyle = d.day ? '#a0abb0' : '#edf4ff'; d.ctx.fill();
+        }
+        projector(d, .783, 1.106, .043);
+        d.line([[.506, 1.137], [.790, 1.154], [1.011, 1.181], [1.140, 1.205]], 4.3, d.day ? '#969fa5' : '#e2eaf2');
+        lensFinish(d, o, { gloss: .14 });
+        d.ctx.restore();
+      });
+    },
+  },
   // Furgón: parrilla angosta entre los faros y gran parte baja negra.
   furgonGrille: { end: 'nose', trim: true, metal: .15,
     outline: [[0, .815], [0, .945], [.33, .94], [.36, .88], [.31, .82]],
@@ -714,6 +739,73 @@ const OPTIC_LIST = {
     outline: [[0, .40], [0, .535], [.40, .535], [.46, .47], [.40, .40]],
     art(d, o) { honeycomb(d, 15, { light: '#2a2d30' }); frame(d, o, 5, { color: '#0f1012', edge: 'rgba(70,74,78,.4)' }); },
   },
+  // El piloto ocupa portón y aleta; la guía LED superior llega hasta el canto de la luneta.
+  todoterrenoPatrullaTail: {
+    end: 'tail', flare: true, bulge: .006,
+    outline: [[.327, 1.133], [.321, 1.161], [.417, 1.203], [.672, 1.220], [.907, 1.225], [1.121, 1.240],
+      [1.249, 1.247], [1.191, 1.210], [1.042, 1.113], [.969, 1.073], [.742, 1.066], [.620, 1.087], [.487, 1.112]],
+    parts: [{ where: [['y', '>', 1.162]], lamp: 'TAIL' }, { where: [['y', '<', 1.162], ['a', '<', .607]], lamp: 'OFF' },
+      { where: [['y', '<', 1.162], ['a', '>', .607], ['a', '<', .913]], lamp: 'signal' }, { where: [['y', '<', 1.162], ['a', '>', .913]], lamp: 'TAIL' }],
+    art(d, o) {
+      redBase(d, o.outline, { ribs: 8, hi: '#9f1720', lo: '#490b12' });
+      clipped(d, o, () => {
+        d.ctx.save(); d.path(o.outline); d.ctx.clip();
+        d.line([[.336, 1.157], [.438, 1.189], [.736, 1.199], [1.056, 1.207], [1.226, 1.234]], 6.9, '#ea383e');
+        whiteLens(d, [[.393, 1.145], [.485, 1.161], [.944, 1.171], [1.062, 1.187],
+          [.967, 1.138], [.738, 1.133], [.622, 1.129], [.480, 1.131]], { ribs: 19 });
+        d.line([[.383, 1.140], [.620, 1.120], [.752, 1.089], [.954, 1.090], [1.162, 1.195]], 4.3, '#bd292d');
+        divider(d, [[.686, 1.051], [.690, 1.233]], 2.4, '#3e141a');
+        lensFinish(d, o, { gloss: .13 });
+        d.ctx.restore();
+      });
+    },
+  },
+  // Las dos piezas pequeñas aprovechan la celda libre al lado del faro de día; no crece el atlas de la flota.
+  todoterrenoPatrullaGrille: {
+    end: 'nose', trim: true, metal: .38, atlas: [256, 2272, 181, 112],
+    outline: [[0, .841], [0, 1.151], [.485, 1.151], [.568, 1.159], [.548, 1.127], [.508, 1.101],
+      [.442, .994], [.393, .889], [.408, .864], [.468, .857], [.461, .840]],
+    art(d, o) {
+      honeycomb(d, 10.4, { light: '#3d464c', back: '#13191c', row: .72 });
+      for (const [y, a] of [[.871, .333], [.951, .363], [1.031, .405], [1.110, .469]]) {
+        d.path([[0, y - .008], [0, y + .016], [.21, y + .015], [a, y + .024], [a, y + .004], [.21, y - .008]]);
+        d.ctx.fillStyle = d.down(y + .023, y - .009, [[0, '#a1abb2'], [.22, '#74818a'], [.40, '#55616a'], [.60, '#293239'], [1, '#1d2428']]);
+        d.ctx.fill();
+      }
+      // En la lámina estampada se reflejan el cielo, el horizonte y el suelo. El filete tiene
+      // un reflejo largo independiente que todavía separa la rejilla de una carrocería blanca en sombra.
+      const bordes = [[.842, .311, .461], [.861, .321, .408], [.905, .336, .408],
+        [.996, .374, .444], [1.074, .413, .489], [1.122, .458, .535], [1.153, .494, .571]];
+      const fascia = t => bordes.map(([y, dentro, fuera]) => [dentro + t * (fuera - dentro), y]);
+      for (const [izq, der, reflejos] of [
+        [0, .13, [[0, '#222c33'], [.32, '#6d7881'], [.49, '#2c3841'], [1, '#263139']]],
+        [.13, .32, [[0, '#f3f7fa'], [.25, '#c9d3db'], [.48, '#a2b2bf'], [.54, '#647683'], [.83, '#e4eaf0'], [1, '#acb9c4']]],
+        [.32, .90, [[0, '#b7c6d0'], [.24, '#9caebc'], [.43, '#7b8b97'], [.49, '#4d606d'], [.63, '#687c89'], [.85, '#91a2ae'], [1, '#d2dae0']]],
+        [.90, 1, [[0, '#59676f'], [.4, '#444f57'], [.6, '#63737e'], [1, '#8b969e']]],
+      ]) {
+        d.path([...fascia(izq), ...fascia(der).reverse()]);
+        d.ctx.fillStyle = d.down(1.153, .842, reflejos); d.ctx.fill();
+      }
+    },
+  },
+  todoterrenoPatrullaFog: {
+    end: 'nose', trim: true, metal: .28, atlas: [441, 2272, 71, 112],
+    outline: [[.570, .817], [.603, .858], [.685, .873], [.858, .876], [.904, .861], [.923, .830],
+      [.916, .674], [.894, .636], [.835, .624], [.746, .638], [.714, .664], [.659, .768]],
+    art(d, o) {
+      const { ctx } = d;
+      base(d, o.box, [[0, '#414a52'], [.11, '#1c252b'], [.47, '#101519'], [.82, '#263039'], [1, '#444c54']]);
+      const hojas = [[.656, .814, .876], [.682, .778, .847], [.711, .743, .793]];
+      for (const [a, y, fin] of hojas) {
+        d.line([[a, y], [fin, y + .006]], 3, '#101519', 'butt');
+        d.line([[a + .012, y + .003], [fin, y + .009]], 1.2, '#586269', 'butt');
+      }
+      d.fillRound(.832, .703, .070, .061, [[0, '#222b31'], [.72, '#0c1115'], [.80, '#77838c'], [.87, '#2c363d'], [1, '#151b1f']]);
+      d.rect(.786, .683, .877, .726, .010); ctx.fillStyle = d.down(.728, .681, [[0, '#4d5964'], [.32, '#83949e'], [.51, '#c6d7df'], [.70, '#93a2a9'], [1, '#424f58']]); ctx.fill();
+      d.fillRound(.826, .704, .017, .010, [[0, '#f6f9f9'], [.58, '#d8e2e7'], [1, 'rgba(156,178,192,0)']]);
+      frame(d, o, 3.8, { color: '#1c2227', edge: '#5f6970' });
+    },
+  },
 };
 
 // Las celdas van después del atlas original: cuatro por fila de 256 × 112 desde la fila 1024.
@@ -721,13 +813,13 @@ const CELL = [256, 112], ORIGIN = 1024;
 // El dibujo de día de cada faro queda a la misma X y justo esto más abajo, en el último piso del atlas.
 const DAY_DROP = 1024;
 export const OPTICS = Object.freeze(Object.fromEntries(Object.entries(OPTIC_LIST).map(([name, o], i) => {
-  const rect = [(i % 4) * CELL[0], ORIGIN + Math.floor(i / 4) * CELL[1], CELL[0], CELL[1]];
+  const rect = o.atlas ?? [(i % 4) * CELL[0], ORIGIN + Math.floor(i / 4) * CELL[1], CELL[0], CELL[1]];
   const box = bboxOf(o.outline);
   const parts = (o.parts ?? [{ lamp: 'OFF' }]).map(({ where = [], lamp }) => ({
     lamp,
     outline: where.reduce((poly, [axis, side, t]) => clip(poly, axis === 'a' ? 'a' : 'y', side, t), o.outline),
   })).filter(p => p.outline.length >= 3);
-  const day = o.end === 'nose' && parts.some(p => p.lamp === 'HEAD') ? [rect[0], rect[1] + DAY_DROP, rect[2], rect[3]] : null;
+  const day = o.end === 'nose' && parts.some(p => p.lamp === 'HEAD') ? [rect[0], o.dayY ?? rect[1] + DAY_DROP, rect[2], rect[3]] : null;
   return [name, { ...o, name, rect, box, parts, day }];
 })));
 

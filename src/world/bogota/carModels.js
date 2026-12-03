@@ -11,7 +11,9 @@ import { OPTICS } from './carLamps.js';
 import { addSuvWindows } from './carSuvWindows.js';
 import { TECHO, TUBOS, TUBO_LARGO } from './pasajerosBuseta.js';
 import { addBusetaInterior } from './BusetaInterior.js';
+import { TODOTERRENO_PATRULLA } from './carTodoterreno.js';
 import { pickupDetail, pickupParts } from './carPickup.js';
+import { ESMALTE_PATRULLA, VERDE_PATRULLA } from './pinturaPatrulla.js';
 
 // Canales de lámpara del material de luces.
 // PLATE (10) desplaza la UV a la celda de placa del carro; ROUTE (27) al tablero de su ruta y se enciende como SIGN.
@@ -231,7 +233,7 @@ export function dameroDe(spec, body) {
 }
 
 /** Distintivos que dependen del tipo: capacete y calcomanías de taxi, franja y luces de patrulla. */
-export function addKindParts(k, kind) {
+export function addKindParts(k, kind, finish) {
   const { body, b, spec } = k;
   if (kind === 'taxi') {
     const rx = spec.taxiRoofX ?? (spec.windshield[0] - .45);
@@ -276,28 +278,52 @@ export function addKindParts(k, kind) {
     patchTop(b.lamp, body, { x0: rx - .66, x1: rx - .26, z0: .40, z1: -.40, cols: 2, rows: 4, off: .005, color: [1, 1, 1], lamp: LAMP.PLATE,
       uvFn: (u, v) => rectUv(RECT.roof, v, u) });
   }
-  if (kind === 'police') {
-    // Franja verde con la leyenda, proyectada sobre la puerta: sigue la chapa, no es un plano suelto.
-    const x0 = spec.axleR + spec.archR + .05, x1 = spec.axleF - spec.archR - .05;
-    // Va bajo las manijas: encima de ellas, una manija oscura se come una letra de la leyenda.
-    const mid = x => (spec.policeY ?? (body.shoulder(x) - .29));
-    patchSide(b.lamp, body, { x0, x1, bot: mid, top: x => mid(x) + .22, rect: RECT.police, lamp: LAMP.OFF, off: .003, cols: 10, rows: 1, color: [1, 1, 1] });
-    const rx = spec.windshield[0] - .55, y = body.topY(rx, 0);
-    box(b.trim, [.26, .05, 1.12], [rx, y + .04, 0], { color: COLOR.trim });
-    for (const [z, lamp] of [[.29, LAMP.BLUE], [-.29, LAMP.RED]]) {
-      const g = new THREE.BoxGeometry(.22, .10, .50);
-      g.translate(rx, y + .115, z);
-      addLampGeo(b.lamp, g, lamp, lamp === LAMP.BLUE ? [.03, .08, .5] : [.42, .02, .02]);
-    }
-  }
+  if (kind === 'police') montarDistintivosPatrulla(k, finish);
 }
 
-function addLampGeo(batch, geometry, lamp, color) {
-  const p = geometry.attributes.position, n = geometry.attributes.normal, base = batch.count, w = rectUv(RECT.white, .5, .5);
-  for (let i = 0; i < p.count; i++) batch.v(p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i), w[0], w[1], color[0], color[1], color[2], 0, lamp);
-  const idx = geometry.index;
-  for (let i = 0; i < idx.count; i += 3) batch.tri(base + idx.getX(i), base + idx.getX(i + 1), base + idx.getX(i + 2));
-  geometry.dispose();
+function montarDistintivosPatrulla({ body, b, spec }, finish) {
+  const tinta = VERDE_PATRULLA.toArray(), capot = spec.windshield[1] + .07;
+  const hueco = Math.max(.26, (spec.gaps?.hood ?? body.xNose - .15) - capot);
+  const sobreCapot = (inicio, fin, ancho, rect, lamp, color) => patchTop(b.lamp, body, {
+    x0: capot + inicio * hueco, x1: capot + fin * hueco, z0: -ancho / 2, z1: ancho / 2,
+    cols: 2, rows: 4, off: .005, color, lamp, uvFn: (u, v) => rectUv(rect, 1 - v, u),
+  });
+  sobreCapot(.50, .66, .32, RECT.policeUnit, LAMP.PLATE, tinta);
+  const [inicio, fin] = spec.windshield;
+  patchTop(b.lamp, body, { x0: lerp(inicio, fin, .09), x1: lerp(inicio, fin, .25), z0: -.42, z1: .42,
+    cols: 2, rows: 4, off: .012, color: [1, 1, 1], lamp: LAMP.OFF, uvFn: (u, v) => rectUv(RECT.police, 1 - v, u) });
+  const yCola = body.belt(body.xTail) - .057;
+  patchAround(b.lamp, body, 'tail', { a0: -.27, a1: .27, top: yCola + .035, bot: yCola - .035,
+    rows: 1, off: .006, rect: RECT.police, lamp: LAMP.OFF, color: tinta });
+  const cuarto = spec.axleR - .18, yCuarto = body.belt(cuarto) - .16;
+  patchSide(b.lamp, body, { x0: cuarto - .13, x1: cuarto + .13, bot: yCuarto - .046, top: yCuarto + .046,
+    cols: 2, rows: 2, off: .004, rect: RECT.policeUnit, lamp: LAMP.PLATE, color: tinta });
+
+  // Puente bajo de lentes biseladas. La misma malla de las ópticas conserva ambos extremos en el LOD lejano.
+  const x = spec.windshield[0] - .53, y = body.topY(x, 0) + .025, mitad = Math.min(.64, spec.W * .35);
+  for (const lado of [-1, 1]) {
+    const z = lado * mitad * .65, pie = body.topY(x, z) - .01;
+    box(b.trim, [.145, y - pie, .12], [x, (pie + y) / 2, z], { color: finish?.mounts ?? COLOR.rubber });
+  }
+  box(b.trim, [.205, .033, 1.92 * mitad], [x, y, 0], { color: COLOR.trim });
+  const estaciones = [[0, .11], [.32, .114], [.86, .107], [.97, .081], [1, .035]];
+  const acrilico = rect => (u, v) => rectUv(rect, u, 1 - v);
+  const lenteClara = finish?.lens ?? [.63, .70, .75];
+  for (const lado of [-1, 1]) {
+    const canal = lado > 0 ? LAMP.BLUE : LAMP.RED;
+    const lente = lado > 0 ? [.055, .35, .94] : [.94, .066, .092];
+    for (const [i, [a, radio]] of estaciones.slice(0, -1).entries()) {
+      const [c, punta] = estaciones[i + 1], claro = i === 0;
+      const punto = (u, v, cara) => {
+        const fondo = lerp(radio, punta, u);
+        return [x + cara * (fondo - (v ? .014 : 0)), y + .012 + v * .064, lado * mitad * lerp(a, c, u)];
+      };
+      const opts = { mirror: false, color: claro ? lenteClara : lente, lamp: claro ? LAMP.OFF : canal, uv: acrilico(RECT.policeLed) };
+      for (const cara of [-1, 1]) addGrid(b.lamp, 1, 1, (u, v) => punto(u, v, cara), { ...opts, out: [cara, 0, 0] });
+      addGrid(b.lamp, 1, 1, (u, v) => punto(u, 1, 2 * v - 1), { ...opts, out: [0, 1, 0] });
+      if (c === 1) addGrid(b.lamp, 1, 1, (u, v) => punto(1, v, 2 * u - 1), { ...opts, out: [0, 0, lado] });
+    }
+  }
 }
 
 /** Defensa envolvente con cantos que se recogen en la chapa y una cara abombada que recoge la luz. */
@@ -383,6 +409,7 @@ function define(s) {
 const taxiYellow = TAXI_YELLOWS;
 
 export const CAR_MODELS = {
+  todoterrenoPatrulla: define(TODOTERRENO_PATRULLA),
   // Cinco puertas en cuña. El hombro trasero sube hacia la manija escondida al pie del pilar.
   citadino: define({
     sillCut: .092,
@@ -999,7 +1026,7 @@ for (const spec of Object.values(CAR_MODELS)) {
   };
 }
 
-export const CAR_MODEL_IDS = Object.keys(CAR_MODELS).filter(id => id !== 'camionetaNegra');
+export const CAR_MODEL_IDS = Object.keys(CAR_MODELS).filter(id => id !== 'camionetaNegra' && id !== 'todoterrenoPatrulla');
 
 // Mezcla de particulares que se ve en la calle: suma 100. La buseta circula por su cuenta y no entra aquí.
 export const PRIVATE_MIX = [['citadino', 18], ['sedanPopular', 18], ['hatchPopular', 14], ['suv', 14], ['sedanDeportivo', 12], ['sedanNoventero', 8], ['pickup', 6], ['furgon', 5], ['cajaSetentera', 5]];
@@ -1008,6 +1035,7 @@ export const PRIVATE_MIX = [['citadino', 18], ['sedanPopular', 18], ['hatchPopul
 // El blanco de un carro no es blanco puro: si lo fuera se quema al sol y se pierde la forma de la carrocería.
 const STREET = ['#cdd0d0', '#cdd0d0', '#cdd0d0', '#b6bbc0', '#b6bbc0', '#b6bbc0', '#7e8388', '#7e8388', '#1b1d20', '#1b1d20', '#5e1218', '#16294d', '#a11915'];
 export const MODEL_PAINTS = {
+  todoterrenoPatrulla: [ESMALTE_PATRULLA],
   citadino: [...STREET, '#a11915', '#2f6d9c'],
   sedanPopular: [...STREET, '#3b3a35'],
   hatchPopular: [...STREET, '#a35322', '#2d4f6b'],
@@ -1021,4 +1049,4 @@ export const MODEL_PAINTS = {
   camionetaNegra: ['#07080a'],
 };
 export const TAXI_COLOR = taxiYellow[0];
-export const POLICE_COLOR = '#cfd2d2';
+export const POLICE_COLOR = ESMALTE_PATRULLA;

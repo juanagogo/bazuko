@@ -5,6 +5,7 @@ import { LAMP } from '../src/world/bogota/carModels.js';
 import { PLACAS_MOTO, makeParkedMotos } from '../src/world/bogota/motos.js';
 import * as THREE from 'three';
 import { ATLAS_HEIGHT, ATLAS_SIZE, PRIVATE_PLATES, PUBLIC_PLATES, RECT, plateCell } from '../src/world/bogota/carAtlas.js';
+import { UNIDADES } from '../src/world/bogota/pinturaPatrulla.js';
 
 const contarTiradas = crear => {
   const delJuego = Math.random;
@@ -21,35 +22,35 @@ const FILA = Array.from({ length: 60 }, (_, i) => ({
 
 const mallas = object => { let n = 0; object.traverse(child => { if (child.isMesh) n++; }); return n; };
 
-// Medido antes de repartir las placas por turno: si cambia, el tráfico sembrado recibe otras tiradas, o cambian la caja que
-// choca o las piezas que se dibujan.
+// La primera patrulla del puesto 5 antes estrenaba también la geometría del sedán particular. Sus 128 tiradas frías
+// pasan al primer sedán civil del puesto 10. Las matrículas y el resto de filas conservan su coste.
 const TIRADAS = [
-  272, 64, 236, 248, 260, 200, 224, 92, 96, 52, 104, 108, 96, 28, 280, 92, 248, 48, 96, 96, 96, 28, 96, 96, 96, 72, 92, 92, 96, 52,
+  272, 64, 236, 248, 260, 72, 224, 92, 96, 52, 232, 108, 96, 28, 280, 92, 248, 48, 96, 96, 96, 28, 96, 96, 96, 72, 92, 92, 96, 52,
   92, 92, 92, 28, 96, 92, 96, 28, 240, 92, 96, 28, 96, 92, 96, 72, 92, 92, 92, 28, 96, 92, 96, 28, 92, 92, 92, 28, 92, 92,
 ];
 const CAJAS = [
   'citadino 3.640 1.600 1.520', 'citadino 3.640 1.600 1.520', 'sedanDeportivo 4.460 1.790 1.440', 'buseta 7.600 2.300 3.000',
-  'suv 4.340 1.820 1.680', 'sedanPopular 4.350 1.730 1.520', 'furgon 4.050 1.600 1.900', 'citadino 3.640 1.600 1.520',
+  'suv 4.340 1.820 1.680', 'todoterrenoPatrulla 4.795 1.855 1.835', 'furgon 4.050 1.600 1.900', 'citadino 3.640 1.600 1.520',
   'citadino 3.640 1.600 1.520', 'buseta 7.600 2.300 3.000', 'sedanPopular 4.350 1.730 1.520', 'sedanPopular 4.350 1.730 1.520',
-  'suv 4.340 1.820 1.680', 'buseta 7.600 2.300 3.000', 'pickup 5.300 1.850 1.800', 'sedanPopular 4.350 1.730 1.520',
+  'suv 4.340 1.820 1.680', 'buseta 7.600 2.300 3.000', 'pickup 5.300 1.850 1.800', 'todoterrenoPatrulla 4.795 1.855 1.835',
   'cajaSetentera 3.670 1.510 1.550', 'sedanPopular 4.350 1.730 1.520', 'sedanPopular 4.350 1.730 1.520', 'furgon 4.050 1.600 1.900',
   'citadino 3.640 1.600 1.520', 'citadino 3.640 1.600 1.520', 'sedanDeportivo 4.460 1.790 1.440', 'buseta 7.600 2.300 3.000',
-  'pickup 5.300 1.850 1.800', 'suv 4.340 1.820 1.680', 'buseta 7.600 2.300 3.000', 'citadino 3.640 1.600 1.520',
+  'pickup 5.300 1.850 1.800', 'todoterrenoPatrulla 4.795 1.855 1.835', 'buseta 7.600 2.300 3.000', 'citadino 3.640 1.600 1.520',
   'sedanPopular 4.350 1.730 1.520', 'citadino 3.640 1.600 1.520', 'citadino 3.640 1.600 1.520', 'sedanPopular 4.350 1.730 1.520',
-  'furgon 4.050 1.600 1.900', 'buseta 7.600 2.300 3.000', 'citadino 3.640 1.600 1.520', 'suv 4.340 1.820 1.680',
+  'furgon 4.050 1.600 1.900', 'buseta 7.600 2.300 3.000', 'citadino 3.640 1.600 1.520', 'todoterrenoPatrulla 4.795 1.855 1.835',
   'sedanDeportivo 4.460 1.790 1.440', 'citadino 3.640 1.600 1.520', 'hatchPopular 4.060 1.730 1.550', 'sedanDeportivo 4.460 1.790 1.440',
   'sedanPopular 4.350 1.730 1.520', 'citadino 3.640 1.600 1.520', 'suv 4.340 1.820 1.680', 'buseta 7.600 2.300 3.000',
   'suv 4.340 1.820 1.680', 'furgon 4.050 1.600 1.900', 'sedanPopular 4.350 1.730 1.520', 'citadino 3.640 1.600 1.520',
   'suv 4.340 1.820 1.680', 'citadino 3.640 1.600 1.520', 'suv 4.340 1.820 1.680', 'citadino 3.640 1.600 1.520',
-  'cajaSetentera 3.670 1.510 1.550', 'buseta 7.600 2.300 3.000', 'suv 4.340 1.820 1.680', 'suv 4.340 1.820 1.680',
+  'cajaSetentera 3.670 1.510 1.550', 'buseta 7.600 2.300 3.000', 'suv 4.340 1.820 1.680', 'todoterrenoPatrulla 4.795 1.855 1.835',
   'suv 4.340 1.820 1.680', 'sedanPopular 4.350 1.730 1.520', 'furgon 4.050 1.600 1.900', 'citadino 3.640 1.600 1.520',
 ];
 // Vértices de la malla que reúne ópticas, placas y rótulos. Incluye el capacete del taxi y el techo iluminado de la buseta.
 const MALLAS = [
-  '12/298', '5/417', '12/232', '12/322', '12/272', '5/412', '12/266', '12/417', '12/298', '5/322', '12/320', '12/439', '12/272', '5/322', '12/308',
-  '12/412', '12/140', '5/439', '12/320', '12/266', '12/298', '5/417', '12/232', '12/322', '12/308', '5/364', '12/322', '12/417', '12/320', '5/298',
-  '12/298', '12/439', '12/266', '5/322', '12/298', '12/364', '12/232', '5/417', '12/188', '12/232', '12/320', '5/417', '12/272', '12/322', '12/272',
-  '5/358', '12/320', '12/417', '12/272', '5/298', '12/272', '12/417', '12/140', '5/322', '12/272', '12/364', '12/272', '5/439', '12/266', '12/298',
+  '12/298', '5/417', '12/232', '12/322', '12/272', '5/474', '12/266', '12/417', '12/298', '5/322', '12/320', '12/439', '12/272', '5/322', '12/308',
+  '12/474', '12/140', '5/439', '12/320', '12/266', '12/298', '5/417', '12/232', '12/322', '12/308', '5/474', '12/322', '12/417', '12/320', '5/298',
+  '12/298', '12/439', '12/266', '5/322', '12/298', '12/474', '12/232', '5/417', '12/188', '12/232', '12/320', '5/417', '12/272', '12/322', '12/272',
+  '5/424', '12/320', '12/417', '12/272', '5/298', '12/272', '12/417', '12/140', '5/322', '12/272', '12/474', '12/272', '5/439', '12/266', '12/298',
 ];
 
 test('armar la flota gasta el mismo azar y deja las mismas cajas y piezas', () => {
@@ -106,6 +107,8 @@ function placaDe(vehiculo) {
     const i = lista.findIndex((_, k) => plateCell(clase, k).join() === punto);
     if (i >= 0) return lista[i].code;
   }
+  const unidad = UNIDADES.find((_, i) => plateCell('police', i).join() === punto);
+  if (unidad) return 'BZ ' + unidad;
   return null;
 }
 
@@ -163,7 +166,8 @@ test('ninguna placa se repite entre los vehículos de un arranque: 44 particular
   assert.equal(new Set(particulares).size, particulares.length, 'particulares sin placa repetida');
   assert.equal(new Set(publicos).size, publicos.length, 'públicos sin placa repetida');
   assert.ok(particulares.every(code => PRIVATE_PLATES.some(p => p.code === code)), 'los particulares llevan placa amarilla');
-  assert.ok(publicos.every(code => PUBLIC_PLATES.some(p => p.code === code)), 'taxis, busetas y patrullas llevan placa blanca');
+  assert.equal(publicos.filter(code => PUBLIC_PLATES.some(p => p.code === code)).length, 11, 'taxis y busetas llevan placa blanca');
+  assert.equal(publicos.filter(code => UNIDADES.some(id => code === 'BZ ' + id)).length, 2, 'las dos patrullas llevan su placa de ficción');
   // Una buseta armada como particular sigue llevando placa de servicio público.
   const deBuseta = armar('carro', 5, { model: 'buseta' });
   assert.ok(PUBLIC_PLATES.some(p => p.code === deBuseta));
@@ -181,6 +185,25 @@ test('con más vehículos que placas la vuelta empieza de nuevo, sin dos iguales
   const publicos = Array.from({ length: 40 }, (_, i) => armar(i % 2 ? 'taxi' : 'buseta', 9));
   for (let i = 1; i < publicos.length; i++) assert.notEqual(publicos[i], publicos[i - 1]);
   for (let i = 16; i < publicos.length; i++) assert.equal(publicos[i], publicos[i - 16]);
+});
+
+test('cada patrulla comparte la matrícula con el capó y los dos costados, y las seis unidades dan la vuelta', () => {
+  const ronda = [];
+  for (let i = 0; i <= UNIDADES.length; i++) {
+    const v = makeVehicle('police', i, { beams: false }), { geometry } = v.bodyVisual.getObjectByName('Lámparas y placas');
+    const { position, uv, lamp } = geometry.attributes, marcas = new Set();
+    for (let j = 0; j < position.count; j++) {
+      if (lamp.getX(j) !== LAMP.PLATE) continue;
+      const x = position.getX(j), z = position.getZ(j), fila = Math.floor((1 - uv.getY(j)) * ATLAS_HEIGHT / 32);
+      if (fila === 0) marcas.add(x > 0 ? 'placa delantera' : 'placa trasera');
+      if (fila === 1) marcas.add(Math.abs(z) < .3 ? 'capó' : z < 0 ? 'izquierda' : 'derecha');
+    }
+    assert.deepEqual(marcas, new Set(['placa delantera', 'placa trasera', 'capó', 'izquierda', 'derecha']));
+    ronda.push(placaDe(v));
+    v.dispose();
+  }
+  assert.deepEqual(new Set(ronda), new Set(UNIDADES.map(id => 'BZ ' + id)));
+  assert.equal(ronda.at(-1), ronda[0]);
 });
 
 test('las motos llevan placas distintas: cada una de un lote con la suya y en la ciudad dan la vuelta', () => {

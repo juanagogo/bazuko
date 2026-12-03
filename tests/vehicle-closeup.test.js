@@ -212,7 +212,7 @@ const isGlint = ([r, g, b, a]) => r === 255 && g === 255 && b === 255 && a > .75
 
 test('un faro moderno apagado es una cavidad oscura sin facetas, con un brillo definido', () => {
   const drawn = Object.values(OPTICS).filter(o => o.day);
-  assert.equal(drawn.length, 7);
+  assert.equal(drawn.length, 8);
   for (const o of drawn) {
     const night = recorder(), day = recorder();
     drawOptic(night.ctx, o); drawOptic(day.ctx, o, true);

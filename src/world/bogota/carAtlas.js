@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { drawOptics } from './carLamps.js';
 import { drawUpholstery } from './carUpholstery.js';
 import { drawWheelAtlas } from './carWheelAtlas.js';
+import { UNIDADES, ROTULOS_PATRULLA, celdaPlacaPatrulla, dibujarRotulosPatrulla } from './pinturaPatrulla.js';
 import { BUS_LIBREAS, TAXI_EMPRESAS, drawBusConduzco, drawBusDoor, drawBusLivery, drawBusRoute, drawTaxiCompany, drawTaxiDoor, drawTaxiRoof, drawTaxiSign } from './carLibreas.js';
 
 export const ATLAS_SIZE = 1024;
@@ -92,7 +93,11 @@ const DOOR_Y = 192, ROOF_Y = 256 + 64; // dos filas por rejilla paralela
 const PUBLIC_CELLS = PUBLIC_PLATES.map((_, i) => [(i % 8) * STEP_W, Math.floor(i / 8) * STEP_H]);
 const PRIVATE_CELLS = [];
 for (let row = 0; row < 4; row++) for (let col = 0; col < 16; col++) if (col % 2 || row % 2) PRIVATE_CELLS.push([col * CELL_W, row * CELL_H]);
-export const plateCell = (kind, index) => kind === 'carro' ? PRIVATE_CELLS[index % PRIVATE_CELLS.length] : PUBLIC_CELLS[index % PUBLIC_CELLS.length];
+export const plateCell = (kind, index) => {
+  if (kind === 'police') return celdaPlacaPatrulla(index);
+  const cells = kind === 'carro' ? PRIVATE_CELLS : PUBLIC_CELLS;
+  return cells[index % cells.length];
+};
 
 // Rectángulos del atlas en píxeles, desde arriba a la izquierda. Son datos puros: la geometría los usa también en Node.
 export const RECT = Object.freeze({
@@ -100,7 +105,7 @@ export const RECT = Object.freeze({
   door: [0, DOOR_Y, STEP_W, STEP_H],
   roof: [0, ROOF_Y, STEP_W, STEP_H],
   sign: [0, 448, 128, 64],
-  police: [128, 448, 512, 128],
+  ...ROTULOS_PATRULLA,
   white: [644, 452, 24, 24],
   headFlecha: [0, 576, 256, 128],
   headAncho: [256, 576, 256, 128],
@@ -490,17 +495,10 @@ export function drawAtlas(ctx) {
   // Capacete de taxi y rótulos de empresa de las puertas.
   drawTaxiSign(ctx, RECT.sign);
   drawTaxiCompany(ctx, RECT.taxiEmpresa0, TAXI_EMPRESAS[0], 0); drawTaxiCompany(ctx, RECT.taxiEmpresa1, TAXI_EMPRESAS[1], 1);
-  // Franja de patrulla.
-  const [px, py, pw, ph] = RECT.police;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#0b5c2e'; ctx.fillRect(px, py, pw, ph);
-  ctx.fillStyle = '#ffd100'; ctx.fillRect(px, py, pw, 6); ctx.fillRect(px, py + ph - 6, pw, 6);
-  ctx.fillStyle = '#fff'; ctx.font = '900 46px "Arial Black", Arial, sans-serif';
-  ctx.fillText('POLICÍA', px + pw / 2, py + 48);
-  ctx.font = '800 19px "Arial Black", Arial, sans-serif';
-  ctx.fillText('NACIONAL · DIOS Y PATRIA', px + pw / 2, py + 92);
-  ctx.font = '900 26px sans-serif'; ctx.fillText('CAI', px + 60, py + ph / 2);
-  ctx.font = '800 22px sans-serif'; ctx.fillText('123', px + pw - 60, py + ph / 2);
+  for (const [i, numero] of UNIDADES.entries()) {
+    drawPlate(ctx, ...celdaPlacaPatrulla(i), { code: 'BZ ' + numero, city: 'BOGOTÁ D.C.' }, false);
+  }
+  dibujarRotulosPatrulla(ctx);
   // Ópticas.
   drawHead(ctx, RECT.headFlecha, 'flecha'); drawHead(ctx, RECT.headAncho, 'ancho');
   drawHead(ctx, RECT.headFino, 'fino'); drawHead(ctx, RECT.headRect, 'rect');

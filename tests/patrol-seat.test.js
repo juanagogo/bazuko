@@ -24,7 +24,7 @@ const models = new URL('../public/models/', import.meta.url);
 const SCALE = 1.08;        // la talla del juego
 const CAP = .03;           // m que la gorra sube sobre la coronilla
 const ROOF_SKIN = .03;     // m de grueso del techo
-const PATROL_MODELS = ['suv', 'sedanPopular'];
+const PATROL_MODELS = ['todoterrenoPatrulla', 'suv', 'sedanPopular'];
 const LEVELS = [[1, 1.4], [2, .95]];
 const FPS = 60;
 

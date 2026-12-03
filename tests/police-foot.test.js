@@ -1665,14 +1665,30 @@ test('arrancando desde quieta no queda «trabada»: al que corre por la calzada 
 
 test('trabada de verdad (un muro atravesado en la calle), pasado el arranque frena y se bajan', () => {
   const collisions = new CollisionSystem();
-  // De andén a andén, 6 m adelante de la patrulla: el carro no pasa; el agente, por el andén de arriba, sí.
-  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(29, 0, -6), new THREE.Vector3(30, 3, 6)) });
   const world = setup({ collisions, environment: { collisions, getGroundHeight: () => 0 }, player: [55, 0] });
+  // La pared cierra los 10 m de calzada y los dos andenes de 4 m. Queda a 3,63 m del parachoques al partir.
+  const car = world.vehicle.car, muroX = car.position.x + car.length / 2 + 3.63;
+  const ancho = ROAD_EDGE + 4;
+  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(muroX, 0, -ancho), new THREE.Vector3(muroX + 1, 3, ancho)) });
   world.traffic._startChase(world.vehicle);
   const brake = runUntil(world, () => world.unit.phase !== 'carro', 15);
   assert.ok(brake >= 2, `frenó a los ${brake.toFixed(2)} s, todavía arrancando`);
   assert.ok(brake <= 2 + POLICE_FOOT.stuckTime + .8, `frenó a los ${brake.toFixed(2)} s`);
+  assert.ok(car.position.x < muroX, 'el conductor se detuvo del lado del que venía');
   assert.ok(Number.isFinite(runUntil(world, () => world.unit.partner.state !== 'dentro', 10)), 'se bajaron');
+});
+
+test('con espacio para rodear un muro corto, la patrulla pasa por el extremo y frena frente al jugador', () => {
+  const collisions = new CollisionSystem(), muro = [29, -6, 30, 6];
+  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(29, 0, -6), new THREE.Vector3(30, 3, 6)) });
+  const world = setup({ collisions, environment: { collisions, getGroundHeight: () => 0 }, player: [55, 0] });
+  const car = world.vehicle.car;
+  world.traffic._startChase(world.vehicle);
+  const t = runUntil(world, () => world.unit.phase !== 'carro', 10, () => {
+    assert.equal(bodyOver(car, muro), false, 'el vehículo cortó por el muro');
+  });
+  assert.ok(Number.isFinite(t) && car.position.x > muro[2], 'salió por un extremo y frenó al otro lado');
+  assert.ok(car.position.distanceTo(world.player.position) <= POLICE_FOOT.dismountRange);
 });
 
 test('con un carro parqueado pegado al costado, aunque el rumbo pida irse hacia él no frena en seco: sigue derecho', () => {

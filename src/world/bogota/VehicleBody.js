@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { CarBody, ROW, lerp } from './carLoft.js';
 import { Batch, COLOR, emitBody, box, bar, tube, addGeo, addGrid, addWheelWells, makeWheelGeometry } from './carParts.js';
 import { CAR_MODELS, addKindParts, makeKit } from './carModels.js';
+import { withVisualRandom } from './VisualRandom.js';
 
 const bodies = new Map(), bases = new Map(), kinds = new Map();
 const aoOf = (spec, body) => (x, y, r) => {
@@ -84,17 +85,21 @@ function buildBase(modelId) {
 }
 
 /** Geometrías del modelo; trim y lámparas llevan además los distintivos del tipo (taxi, patrulla). */
-export function getCarGeometry(modelId, kind = 'carro') {
+export function getCarGeometry(modelId, kind = 'carro', finish = kind === 'police' ? CAR_MODELS[modelId].patrolFinishes?.[0] : null) {
   let base = bases.get(modelId);
-  if (!base) bases.set(modelId, base = buildBase(modelId));
+  if (!base) {
+    // La carrocería exclusiva de policía ya no se comparte con los particulares. Sus UUID son visuales.
+    base = CAR_MODELS[modelId].patrolFinishes ? withVisualRandom(() => buildBase(modelId)) : buildBase(modelId);
+    bases.set(modelId, base);
+  }
   const distinct = kind === 'taxi' || kind === 'police';
-  const key = `${modelId}:${distinct ? kind : 'base'}`;
+  const key = `${modelId}:${distinct ? kind : 'base'}${finish ? ':' + finish.age : ''}`;
   let entry = kinds.get(key);
   if (entry) return entry;
   let { trim, lamp } = base.batches;
   if (distinct) {
     const extra = newBatches();
-    addKindParts(makeKit(base.body, extra, base.spec), kind);
+    addKindParts(makeKit(base.body, extra, base.spec), kind, finish);
     const merged = newBatches();
     appendBatch(merged.trim, trim); appendBatch(merged.trim, extra.trim);
     appendBatch(merged.lamp, lamp); appendBatch(merged.lamp, extra.lamp);
@@ -159,7 +164,8 @@ function mirrorGeometry(spec, body) {
     sp.setXYZ(i, Math.max(squash(sp.getX(i)) * sx, -sx * .45), squash(sp.getY(i)) * sy, squash(sp.getZ(i)) * sz);
   }
   shell.computeVertexNormals();
-  addGeo(b, shell, { position: [x + .006, y, anchorZ], color: COLOR.plastic, mirror: true });
+  const shellColor = spec.mirror.cap ? (px, py) => py > y - .004 ? spec.mirror.cap : COLOR.plastic : COLOR.plastic;
+  addGeo(b, shell, { position: [x + .006, y, anchorZ], color: shellColor, mirror: true });
   // Cara de espejo: mira hacia atrás del carro, un poco por fuera de la carcasa para que no la atraviese.
   const face = new THREE.PlaneGeometry(sz * 1.62, sy * 1.62);
   face.rotateY(-Math.PI / 2);

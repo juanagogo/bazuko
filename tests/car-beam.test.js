@@ -37,7 +37,7 @@ test('la luz sobre el piso se comparte entre carros del mismo largo, no viste al
 });
 
 test('con el haz vestido cada vehículo sigue dentro del presupuesto de geometría y llamadas', () => {
-  const fleet = [...CAR_MODEL_IDS.map(id => ['carro', id]), ['taxi', 'citadino'], ['taxi', 'sedanPopular'], ['police', 'sedanPopular'], ['police', 'suv'], ['buseta', 'buseta']];
+  const fleet = [...CAR_MODEL_IDS.map(id => ['carro', id]), ['taxi', 'citadino'], ['taxi', 'sedanPopular'], ['police', 'sedanPopular'], ['police', 'suv'], ['police', 'todoterrenoPatrulla'], ['buseta', 'buseta']];
   for (const [kind, model] of fleet) {
     const car = new Car(new THREE.Scene(), new THREE.Vector3(), 0, { kind, model, traffic: true, variant: 1 });
     car.setNight(true, false);

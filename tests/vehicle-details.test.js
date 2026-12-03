@@ -142,7 +142,7 @@ test('el retrovisor enseña la luna a quien lo mira desde atrás y la carcasa de
   const ray = new THREE.Raycaster();
   for (const id of Object.keys(CAR_MODELS)) {
     const v = makeVehicle(kindOf(id), 3, { beams: false, model: id }), anchor = v.mirrorAnchors[1];
-    const mirror = new THREE.Mesh(v.mirrorGeometry, v.trimMaterial), red = v.mirrorGeometry.attributes.color;
+    const mirror = new THREE.Mesh(v.mirrorGeometry, v.trimMaterial), color = v.mirrorGeometry.attributes.color;
     mirror.updateMatrixWorld(true);
     const count = from => {
       const seen = { glass: 0, shell: 0 };
@@ -153,7 +153,8 @@ test('el retrovisor enseña la luna a quien lo mira desde atrás y la carcasa de
         mirror.raycast(ray, hits);
         if (!hits.length) continue;
         hits.sort((a, b) => a.distance - b.distance);
-        seen[red.getX(hits[0].face.a) > .3 ? 'glass' : 'shell']++;
+        // El alfa distingue la luna metálica de la carcasa de plástico, aun cuando la tapa esté pintada de blanco.
+        seen[color.getW(hits[0].face.a) > .9 ? 'glass' : 'shell']++;
       }
       return seen;
     };
