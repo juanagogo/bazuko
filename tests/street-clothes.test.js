@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRealisticCharacter, loadCatalog, normalizeReal, optionsFor } from '../src/character/RealisticCharacter.js';
 import { GARMENTS, streetWetness } from '../src/character/streetMaterials.js';
 import { personLook } from '../src/character/archetypes.js';
+import { PoliceOfficer } from '../src/entities/PoliceOfficer.js';
 
 // Con los cuerpos y las prendas reales del catálogo: es donde un plano de cintura o un filtro de medias fallaría.
 globalThis.ProgressEvent ??= class { constructor(type, values) { Object.assign(this, { type }, values); } };
@@ -462,5 +463,61 @@ test('los acabados civiles siguen a la persona al cambiar de modelo y de ropa', 
     assert.notEqual(boots.uStreetRubber.value.getHexString(), oldRubber);
   } finally {
     for (const character of [near, far, player, assigned, uniform]) character.dispose();
+  }
+});
+
+test('el uniforme azul comparte sus gráficos entre agentes y LOD, y deja intacta la camisa del civil al reaparecer', async () => {
+  const texts = [];
+  const ctx = new Proxy({ fillText(word) { texts.push(word); } }, { get: (target, key) => target[key] ?? (() => {}) });
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ctx }) };
+  const scene = new THREE.Scene();
+  const agents = [];
+  let civilian;
+  const worn = (character, name) => character.group.getObjectByName(name);
+  const shirt = character => worn(character, 'personajemale_casualsuit01').material;
+  const cap = character => worn(character, 'Gorra de patrulla');
+  const spawn = async role => {
+    const officer = new PoliceOfficer(scene, { role });
+    agents.push(officer);
+    await officer.preload();
+    return officer;
+  };
+  try {
+    const real = { sexo: 'hombre', edad: 'adulto', ropa: 'camisa', pelo: 'rapado', calzado: 'botas', tonos: TONOS };
+    civilian = await createRealisticCharacter({ real, accesorios: ['gorra'] }, { acabadoCivil: true });
+    const base = shirt(civilian), baseMap = base.map, baseVersion = baseMap.version, baseKey = base.customProgramCacheKey();
+    const partner = await spawn('acompanante'), driver = await spawn('conductor');
+    const crown = cap(partner.fullChar), atlas = compiled(crown.material).uniforms.uPatrolFabric.value;
+    assert.ok(texts.includes('POLICÍA') && texts.includes('BZ-07') && texts.includes('BOGOTÁ'));
+    assert.ok(crown.geometry.index.count > cap(partner.lodChar).geometry.index.count);
+    for (const officer of agents) for (const model of [officer.fullChar, officer.lodChar]) {
+      const cloth = compiled(shirt(model));
+      assert.equal(cloth.uniforms.uPatrolFabric.value, atlas);
+      assert.equal(cap(model).material, crown.material);
+      assert.equal(worn(model, officer === driver ? 'Micrófono de solapa' : 'Radio al pecho').parent.name.endsWith('Spine2'), true);
+    }
+    assert.notEqual(shirt(partner.fullChar), base);
+    assert.equal(shirt(partner.fullChar).map, baseMap);
+    const disposed = [];
+    for (const [name, resource] of Object.entries({ atlas, baseMap, crown: crown.material, shape: crown.geometry, own: shirt(partner.fullChar) })) {
+      resource.addEventListener('dispose', () => disposed.push(name));
+    }
+    partner.dispose();
+    const replacement = await spawn('acompanante');
+    assert.deepEqual(disposed, ['own']);
+    assert.equal(cap(replacement.fullChar).geometry, crown.geometry);
+    assert.equal(compiled(shirt(driver.lodChar)).uniforms.uPatrolFabric.value, atlas);
+    assert.equal(compiled(shirt(replacement.fullChar)).uniforms.uPatrolFabric.value, atlas);
+    assert.equal(base.map, baseMap);
+    assert.equal(baseMap.version, baseVersion);
+    assert.equal(base.customProgramCacheKey(), baseKey);
+    assert.equal(compiled(base).uniforms.uPatrolFabric, undefined);
+    assert.equal(cap(civilian), undefined);
+  } finally {
+    for (const officer of agents) officer.dispose();
+    civilian?.dispose();
+    if (oldDocument === undefined) delete globalThis.document;
+    else globalThis.document = oldDocument;
   }
 });

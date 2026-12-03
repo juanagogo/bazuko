@@ -1,175 +1,28 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Batch, addGeo, addGrid, tube } from '../world/bogota/carParts.js';
-import { chainSunField } from '../world/bogota/SunFieldShader.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
+import { PATCH, patrolUv } from './patrolFabricAtlas.js';
+import { coatPatrolCloth, createPatrolCapMaterial } from './patrolTextile.js';
 
 export const PATROL_COLORS = {
-  uniforme: '#46533d',
-  pantalon: '#394735',
-  gorra: '#303b30',
-  chaleco: '#b7c849',
-  chalecoConductor: '#a7b94c',
-  cinta: '#c2cbbd'
+  uniforme: '#304b64',
+  pantalon: '#23364b',
+  gorra: '#254058',
+  chaleco: '#283e54',
+  chalecoConductor: '#23384e',
+  cinta: '#d6ed69'
 };
 
 export const patrolSkinIndex = (index) => 1 + (index * 3 + 1) % 4;
 
-// Corte en los ejes de la camisa en reposo. Así los paneles y pespuntes se doblan con
-// el torso completo y con su malla simplificada, incluso al salir del vehículo.
-const VEST_CUT = /* glsl */ `
-float patrolVestEdge(vec3 p) {
-  float side = abs(p.x);
-  float armhole = mix(.185, .137, smoothstep(1.17, 1.38, p.y));
-  float front = smoothstep(-.015, .044, p.z);
-  float neckFront = 1.309 + .218 * pow(clamp(side / .137, 0., 1.), 1.65);
-  float neckBack = 1.405 + .114 * smoothstep(.042, .125, side);
-  float neck = mix(neckBack, neckFront, front);
-  vec2 hem = vec2(side - armhole + .018, 1.057 - p.y + .018);
-  return max(length(max(hem, 0.)) + min(max(hem.x, hem.y), 0.) - .018, p.y - neck);
-}
-`;
-
-const VEST_CLOTH = /* glsl */ `
-uniform vec3 uPatrolVest;
-uniform vec3 uPatrolTape;
-uniform sampler2D uPatrolLettering;
-
-float patrolFill(float distanceToEdge, float antialias) {
-  return 1. - smoothstep(-antialias, antialias, distanceToEdge);
-}
-
-float patrolHem(vec2 p, vec2 size, float radius) {
-  vec2 q = abs(p) - size + radius;
-  return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - radius;
-}
-`;
-
-const VEST_SURFACE = /* glsl */ `
-// Las medidas de la prenda corresponden al cuerpo adulto de la patrulla, en metros.
-vec3 patrolPos = vStreetRest * 1.686;
-float patrolPixel = max(length(dFdx(patrolPos)), length(dFdy(patrolPos)));
-float patrolAA = clamp(patrolPixel * .65, .00065, .013);
-float patrolX = abs(patrolPos.x);
-float patrolY = patrolPos.y;
-float patrolFront = smoothstep(.035, .074, patrolPos.z);
-float patrolBack = 1. - smoothstep(-.082, -.036, patrolPos.z);
-float patrolEdge = patrolVestEdge(patrolPos);
-float patrolVest = patrolFill(patrolEdge, patrolAA);
-float patrolTrim = patrolFill(patrolEdge + .010, patrolAA);
-
-// Cinta textil gris cosida al paño. Los laterales de la prenda son de malla oscura.
-vec3 patrolBinding = vec3(.027, .038, .025);
-vec3 patrolAirMesh = vec3(.092, .115, .035);
-float patrolVent = smoothstep(.134, .162, patrolX) * (1. - max(patrolFront, patrolBack));
-vec3 patrolCloth = mix(uPatrolVest, patrolAirMesh, patrolVent * .82);
-float patrolHorizontal = patrolFill(abs(patrolY - 1.117) - .017, patrolAA);
-float patrolShoulderOrigin = mix(.094, .104, smoothstep(1.21, 1.41, patrolY));
-float patrolShoulder = patrolFill(abs(patrolX - patrolShoulderOrigin) - .013, patrolAA)
-  * smoothstep(1.25, 1.28, patrolY) * (1. - patrolVent);
-float patrolTape = max(patrolHorizontal, patrolShoulder);
-patrolCloth = mix(patrolCloth, uPatrolTape, patrolTape);
-float patrolTapeHem = patrolFill(abs(abs(patrolY - 1.117) - .0175) - .0013, patrolAA);
-patrolCloth *= 1. - patrolTapeHem * .17;
-
-// Cierre y bolsillo de pecho derecho; la solapa queda por encima de la cinta.
-float patrolZip = patrolFill(patrolX - .009, patrolAA) * patrolFront;
-float patrolZipTooth = patrolFill(patrolX - .0018, patrolAA) * patrolFront;
-float patrolPocket = patrolHem(vec2(patrolPos.x + .087, patrolY - 1.204), vec2(.048, .045), .010);
-float patrolPocketFlap = patrolFill(abs(patrolY - 1.235) - .009, patrolAA);
-float patrolPocketArea = patrolFill(patrolPocket, patrolAA) * patrolFront;
-float patrolPocketSeam = patrolFill(abs(patrolPocket + .001) - .0015, patrolAA) * patrolFront;
-patrolCloth = mix(patrolCloth, uPatrolVest * .82, patrolPocketArea * (.55 + patrolPocketFlap * .45));
-patrolCloth = mix(patrolCloth, patrolBinding, max(patrolPocketSeam * .35, patrolZip));
-patrolCloth = mix(patrolCloth, uPatrolTape * .51, patrolZipTooth);
-
-// La misma palabra de la carrocería, sobre dos rótulos de tela.
-vec2 patrolRearPanel = vec2(-patrolPos.x, patrolY - 1.246);
-vec2 patrolChestPanel = vec2(patrolPos.x + .079, patrolY - 1.261);
-float patrolRearPatch = patrolFill(patrolHem(patrolRearPanel, vec2(.121, .030), .004), patrolAA) * patrolBack;
-float patrolChestPatch = patrolFill(patrolHem(patrolChestPanel, vec2(.045, .013), .003), patrolAA) * patrolFront;
-float patrolPatch = max(patrolRearPatch, patrolChestPatch);
-vec2 patrolPanel = mix(patrolRearPanel / vec2(.240, .059), patrolChestPanel / vec2(.090, .026), patrolFront) + .5;
-patrolCloth = mix(patrolCloth, patrolBinding, patrolPatch);
-patrolCloth = mix(patrolCloth, vec3(.76, .81, .54), texture2D(uPatrolLettering, clamp(patrolPanel, .002, .998)).r * patrolPatch);
-
-float patrolTopstitch = patrolFill(abs(patrolEdge + .013) - .0012, patrolAA);
-patrolCloth = mix(patrolBinding, patrolCloth, patrolTrim) * (1. - .17 * patrolTopstitch);
-// Solo parte del sombreado de la camisa pasa al chaleco, que es de una tela más firme.
-float patrolFolds = clamp(dot(diffuseColor.rgb, vec3(.2126, .7152, .0722)) / .081, .64, 1.34);
-float patrolGrain = streetNoise(vec2(patrolPos.x + .61 * patrolPos.z, patrolY) * 385.);
-patrolGrain = mix(patrolGrain, .5, smoothstep(.0015, .005, patrolPixel));
-diffuseColor.rgb = mix(diffuseColor.rgb, patrolCloth * mix(.93, 1.07, patrolGrain)
-  * mix(1., patrolFolds, .31) * (1. - uStreetWet * .29), patrolVest);
-streetRoughness = mix(streetRoughness, mix(.88, .58, patrolTape) * (1. - uStreetWet * .17), patrolVest);
-
-// Cinturón de lona sobre la pretina existente y bolsillos de fuelle al costado.
-float patrolBelt = patrolFill(abs(patrolY - .968 + patrolPos.z * .03) - .026, patrolAA)
-  * patrolFill(patrolX - .192, patrolAA);
-float patrolBuckle = patrolFill(patrolHem(vec2(patrolPos.x, patrolY - .964), vec2(.024, .016), .004), patrolAA) * patrolFront;
-diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(.021, .025, .022), vec3(.074, .086, .077), patrolBuckle), patrolBelt);
-float patrolThigh = smoothstep(.152, .180, patrolX);
-float patrolCargo = patrolHem(vec2(patrolPos.z - .048, patrolY - .744), vec2(.054, .081), .012);
-float patrolCargoEdge = patrolFill(abs(patrolCargo) - .0018, patrolAA);
-float patrolCargoFlap = patrolFill(abs(patrolY - .804) - .013, patrolAA);
-diffuseColor.rgb *= 1. - patrolThigh * (.22 * patrolCargoEdge + .23 * patrolFill(patrolCargo, patrolAA) * patrolCargoFlap);
-`;
-
-let lettering;
-function patrolLettering() {
-  if (lettering) return lettering;
-  const canvas = document.createElement('canvas');
-  canvas.width = 384;
-  canvas.height = 96;
-  const ink = canvas.getContext('2d');
-  ink.fillStyle = '#000';
-  ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.fillStyle = '#fff';
-  ink.textAlign = 'center';
-  ink.textBaseline = 'alphabetic';
-  ink.font = 'bold 72px sans-serif';
-  ink.fillText('POLICÍA', canvas.width / 2, 77, 342);
-  lettering = new THREE.CanvasTexture(canvas);
-  lettering.name = 'Letras del chaleco de patrulla';
-  return lettering;
-}
-
-function coatVest(material, role) {
-  const vest = new THREE.Color(role === 'conductor' ? PATROL_COLORS.chalecoConductor : PATROL_COLORS.chaleco);
-  const tape = new THREE.Color(PATROL_COLORS.cinta);
-  const previous = material.onBeforeCompile;
-  const key = material.customProgramCacheKey();
-  material.onBeforeCompile = (shader, renderer) => {
-    previous.call(material, shader, renderer);
-    shader.uniforms.uPatrolVest = { value: vest };
-    shader.uniforms.uPatrolTape = { value: tape };
-    shader.uniforms.uPatrolLettering = { value: patrolLettering() };
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${VEST_CUT}`)
-      .replace('#include <morphtarget_vertex>', `
-        #include <morphtarget_vertex>
-        transformed += normal * (.008 * (1. - smoothstep(-.023, 0., patrolVestEdge(vStreetRest * 1.686))));
-      `);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${VEST_CUT}\n${VEST_CLOTH}`)
-      .replace('#include <roughnessmap_fragment>', `${VEST_SURFACE}\n#include <roughnessmap_fragment>`)
-      .replace('#include <normal_fragment_maps>', `
-        vec3 patrolSmoothNormal = normal;
-        #include <normal_fragment_maps>
-        normal = normalize(mix(normal, patrolSmoothNormal, .67 * patrolVest));
-      `);
-  };
-  material.customProgramCacheKey = () => `${key}|chaleco-patrulla`;
-  chainSunField(material);
-  material.needsUpdate = true;
-}
-
-let kitMaterial, capShape;
+let kitMaterial, capMaterial;
+const capShapes = [];
 const equipment = new Map();
 const rgb = color => new THREE.Color(color).toArray();
 
-function capGeometry() {
-  const cap = new Batch({ uv: false, colorSize: 3 });
-  const fabric = new THREE.Color(PATROL_COLORS.gorra), seam = new THREE.Color('#435041');
+function capGeometry(far) {
+  const cap = new Batch({ colorSize: 3 });
   // Copa de seis paneles. El borde baja por detrás y la visera curva continúa por delante.
   // [altura, medio ancho, punta delantera, borde trasero], con respecto al hueso de cabeza.
   const rows = [
@@ -178,31 +31,67 @@ function capGeometry() {
     [.193, .076, .130, -.075], [.209, .066, .110, -.063], [.220, .049, .084, -.047],
     [.228, .026, .064, -.027], [.232, .0001, .0221, .0219]
   ];
-  const around = 36;
-  addGrid(cap, around, rows.length - 1, (i, j) => {
-    const angle = i / around * Math.PI * 2, front = Math.cos(angle);
-    const [y, halfWidth, tip, back] = rows[j], bend = (1 - j / (rows.length - 1)) ** 2;
+  const rings = far ? [0, 2, 4, 6, 8, 10] : rows.map((_, i) => i);
+  const around = far ? 18 : 36, visorWidth = far ? 12 : 20, visorDepth = far ? 2 : 4;
+  addGrid(cap, around, rings.length - 1, (i, j) => {
+    const angle = (i / around - .5) * Math.PI * 2, front = Math.cos(angle);
+    const [y, halfWidth, tip, back] = rows[rings[j]], bend = (1 - rings[j] / (rows.length - 1)) ** 2;
     return [Math.sin(angle) * halfWidth, y + .009 * front * bend, .022 + front * (front > 0 ? tip - .022 : .022 - back)];
-  }, { mirror: false, out: [0, 0, -1], color: (u, v) => {
-    const edge = Math.round(v * (rows.length - 1));
-    const topstitch = Math.abs(u * 6 - Math.round(u * 6)) < .004;
-    return fabric.clone().lerp(seam, edge === 1 ? .58 : topstitch && edge >= 3 ? .3 : .04).toArray();
+  }, { mirror: false, out: [0, 0, 1], color: [1, 1, 1], uv: (u, v) => {
+    const row = rings[Math.round(v * (rings.length - 1))];
+    return patrolUv(PATCH.crown, u, (rows[row][0] - .100) / .132);
   } });
   const visorPoint = (i, j, face) => {
-    const theta = (i / 20 - .5) * 2.25, outer = j / 4;
+    const theta = (i / visorWidth - .5) * 2.25, outer = j / visorDepth;
     const x = Math.sin(theta) * (.081 + .015 * outer);
     const z = .023 + Math.cos(theta) * (.111 + .068 * outer);
     const y = .116 - .012 * outer - .019 * (x / .096) ** 2;
     return [x, y + face * .0022, z];
   };
-  for (const face of [1, -1]) addGrid(cap, 20, 4, (i, j) => visorPoint(i, j, face), {
-    mirror: false, out: [0, face, 0], color: (u, v) => v > .88 ? rgb('#374639') : fabric.toArray()
+  for (const face of [1, -1]) addGrid(cap, visorWidth, visorDepth, (i, j) => visorPoint(i, j, face), {
+    mirror: false, out: [0, face, 0], color: face > 0 ? [1, 1, 1] : [.54, .60, .68],
+    uv: (u, v) => patrolUv(PATCH.brim, u, v)
   });
-  addGrid(cap, 20, 1, (i, j) => visorPoint(i, 4, j === 0 ? -1 : 1), {
-    mirror: false, out: [0, 0, 1], color: rgb('#222d26')
+  addGrid(cap, visorWidth, 1, (i, j) => visorPoint(i, visorDepth, j === 0 ? -1 : 1), {
+    mirror: false, out: [0, 0, 1], color: [.58, .62, .68], uv: (u, v) => patrolUv(PATCH.brim, u, .45 + v * .03)
   });
-  addGeo(cap, new THREE.SphereGeometry(.004, 8, 4), { position: [0, .231, .022], color: rgb(PATROL_COLORS.gorra) });
+  if (!far) addGeo(cap, new THREE.SphereGeometry(.004, 8, 4), {
+    position: [0, .231, .022], color: [.80, .85, .91], uv: () => patrolUv(PATCH.brim, .5, .5)
+  });
   return cap.toGeometry('Gorra de patrulla');
+}
+
+// Cuello de pie abierto bajo la barbilla. Comparte lote con la pieza de la solapa
+// porque ambos se mueven con el pecho, incluso cuando el agente gira la cabeza.
+function addStandingCollar(batch) {
+  // Pechera interior bajo el escote de la camisa. La curva se apoya en el
+  // esternón y entra por detrás de las solapas al acercarse a los hombros.
+  const facing = [
+    [1.30, .057, .130], [1.335, .086, .117], [1.375, .095, .104],
+    [1.408, .079, .095], [1.435, .065, .088], [1.449, .056, .085]
+  ];
+  const across = [-1, -.65, -.28, -.065, -.025, 0, .025, .065, .28, .65, 1];
+  const fabric = rgb('#344d61'), seam = rgb('#263c50'), thread = rgb('#617381');
+  addGrid(batch, across.length - 1, facing.length - 1, (i, j) => {
+    const [y, width, z] = facing[j], u = across[i];
+    return [u * width, y - .004 * u * u, z - .028 * u * u];
+  }, { mirror: false, out: [0, 0, 1], color: u => {
+    const edge = Math.abs(across[Math.round(u * (across.length - 1))]);
+    return edge < .02 ? seam : edge < .04 ? thread : fabric;
+  } });
+  const rows = [
+    [.094, .089, 1.403, '#263d51'], [.077, .076, 1.428, '#344d61'],
+    [.069, .070, 1.453, '#354c60'], [.069, .070, 1.455, '#556876'],
+    [.067, .068, 1.454, '#263b4c']
+  ];
+  const colors = rows.map(row => rgb(row[3]));
+  addGrid(batch, 28, 4, (i, j) => {
+    const angle = .10 + i / 28 * (Math.PI * 2 - .20), front = Math.cos(angle);
+    const [rx, rz, y] = rows[j];
+    const opening = Math.max(0, front) ** 4;
+    const corner = Math.max(0, 1 - Math.min(i, 28 - i) / 1.5);
+    return [Math.sin(angle) * rx, y - opening * .013 - corner * (j / 4) ** 2 * .014, .012 + front * rz];
+  }, { mirror: false, out: [0, 0, -1], color: (_, v) => colors[Math.round(v * 4)] });
 }
 
 function fieldEquipment(kind) {
@@ -212,6 +101,7 @@ function fieldEquipment(kind) {
     position: center, color: rgb(color)
   });
   let name;
+  if (kind !== 'pouch') addStandingCollar(detail);
   if (kind === 'radio') {
     name = 'Radio al pecho';
     box([.052, .091, .036], [.101, 1.270, .140], .006, '#282c28');
@@ -254,14 +144,20 @@ export function dressPatrolOfficer(character, role) {
   if (!cap || cap.userData.patrulla) return;
   const clothing = group.getObjectByName('personajemale_casualsuit01');
   if (!clothing?.isSkinnedMesh) return;
-  coatVest(clothing.material, role);
+  const driver = role === 'conductor';
+  coatPatrolCloth(clothing.material, driver ? PATROL_COLORS.chalecoConductor : PATROL_COLORS.chaleco, PATROL_COLORS.cinta);
   const boots = group.getObjectByName('personajetoigo_ankle_boots_male');
-  boots?.material.color.set('#adbfc9');
+  boots?.material.color.set('#91a3b2');
 
   kitMaterial ??= new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .89 });
   kitMaterial.userData.shared = true;
-  capShape ??= capGeometry();
-  const mesh = new THREE.Mesh(capShape, kitMaterial);
+  // El material y la geometría reducida se suman al modelo previo. Sus UUID no
+  // adelantan la secuencia aleatoria con la que se forman las calles y sus vecinos.
+  capMaterial ??= withVisualRandom(createPatrolCapMaterial);
+  capShapes[0] ??= capGeometry(false);
+  const far = !clothing.castShadow;
+  const capShape = far ? (capShapes[1] ??= withVisualRandom(() => capGeometry(true))) : capShapes[0];
+  const mesh = new THREE.Mesh(capShape, capMaterial);
   mesh.name = capShape.name;
   mesh.castShadow = clothing.castShadow;
   mesh.receiveShadow = true;
@@ -271,7 +167,6 @@ export function dressPatrolOfficer(character, role) {
   cap.add(mesh);
   cap.userData.patrulla = true;
   // El gesto de radio lleva la mano a la solapa izquierda.
-  const driver = role === 'conductor';
   putOnBone(clothing, 'Spine2', fieldEquipment(driver ? 'microfono' : 'radio'));
   if (driver) putOnBone(clothing, 'Hips', fieldEquipment('pouch'));
 }

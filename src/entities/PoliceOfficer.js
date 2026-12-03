@@ -176,7 +176,7 @@ const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 const lerpAngle = (from, to, k) => from + wrap(to - from) * k;
 const pick = (list, random) => list[Math.floor(random() * list.length) % list.length];
 
-/** Camisa y pantalón oliva, con chaleco de patrulla y gorra en los dos modelos. */
+/** Uniforme urbano azul de la patrulla, con las mismas prendas en ambos niveles de detalle. */
 export function policeLook(index = 0) {
   return {
     ...DEFAULT_LOOK,
