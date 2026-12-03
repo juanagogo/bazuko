@@ -1,6 +1,7 @@
 import { Body, ConvexPolyhedron, Heightfield, Plane, Quaternion, Vec3 } from 'cannon-es';
 
 const cell = .5, radius = 7, centerStep = 3;
+const contactTravel = .01, deckMargin = .18, maxContactSteps = 6;
 const groundContext = { grounded: false };
 const deckLayer = { layer: 'viaduct' };
 const up = new Quaternion().setFromEuler(-Math.PI / 2, 0, 0);
@@ -33,6 +34,22 @@ export class RagdollGround {
     from.x = pelvis.x; from.y = pelvis.y; from.z = pelvis.z;
     return this.district?.getPlayerGroundSurface?.(from.x, from.z, this.support)
       ?? { height: this.height(from.x, from.z), layer: 'ground' };
+  }
+
+  /** Al aproximarse a la cara inferior, el extremo de una pieza también sube por el giro del cuerpo. */
+  deckContactSteps(parts, dt) {
+    if (!this.deck.size || this.beneath(parts[0].body.position).ceilingY == null) return 1;
+    let steps = 1;
+    for (const { body } of parts) {
+      const radius = body.boundingRadius;
+      const travel = dt * (body.velocity.y + radius * body.angularVelocity.length());
+      if (travel <= steps * contactTravel) continue;
+      const underside = this.beneath(body.position).ceilingY;
+      if (underside == null || underside - body.position.y - radius >= deckMargin + travel) continue;
+      steps = Math.min(maxContactSteps, Math.ceil(travel / contactTravel));
+      if (steps === maxContactSteps) break;
+    }
+    return steps;
   }
 
   update(point) {

@@ -188,7 +188,8 @@ export class PlayerRagdoll {
     while (this.accumulator + 1e-10 >= step) {
       this.ground.update(this.parts[0].body.position);
       this._syncEnvironment(collisions);
-      this.world.step(step);
+      const contactSteps = this.ground.deckContactSteps(this.parts, step);
+      for (let i = 0; i < contactSteps; i++) this.world.step(step / contactSteps);
       this.accumulator = Math.max(0, this.accumulator - step);
       this.elapsed += step;
     }

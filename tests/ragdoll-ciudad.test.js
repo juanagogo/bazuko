@@ -24,11 +24,11 @@ function fall(t, hz, { x, z, layer = 'ground', airborne = 0, fatal = false, dire
   if (airborne) { player.isGrounded = false; player.jumpVelocity = 4; }
   player.receiveVehicleImpact(new Vector3(...direction), speed, { collisions });
   const ragdoll = player.ragdoll;
+  if (observe) ragdoll.world.addEventListener('postStep', () => observe(ragdoll));
   let time = 0;
   while (ragdoll.active && time < 6) {
     player.update(1 / hz, null, collisions);
     time += 1 / hz;
-    if (ragdoll.world) observe?.(ragdoll);
   }
   assert.ok(time > 2 && time < 5.5, `fin de la caída a ${time} segundos (${hz} Hz)`);
   assert.equal(ragdoll.world, null);
@@ -66,26 +66,26 @@ for (const hz of [30, 60, 144]) {
     assert.ok(hit);
     assert.ok(player.position.x < bench.box.min.x, 'se levanta por el lado del golpe');
   });
-}
 
-test('un cuerpo lanzado por debajo de la rampa encuentra su cara inferior y permanece en la calle', t => {
-  let top = -Infinity;
-  const vertex = new Vec3();
-  const player = fall(t, 60, { x: 71.5, z: 24.5, direction: [1, 0, 0], speed: 8 }, ragdoll => {
-    for (const { body } of ragdoll.parts) {
-      const h = body.shapes[0].halfExtents;
-      for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
-        vertex.set(sx * h.x, sy * h.y, sz * h.z);
-        body.pointToWorldFrame(vertex, vertex);
-        const deck = viaductSurface(vertex.x, vertex.z);
-        if (deck !== null) top = Math.max(top, vertex.y - (deck - VIADUCT.pavementDepth - VIADUCT.thickness));
+  test(`la cara inferior de la rampa limita a menos de 1,2 cm la penetración de las piezas (${hz} Hz)`, t => {
+    let top = -Infinity;
+    const vertex = new Vec3();
+    const player = fall(t, hz, { x: 71.5, z: 24.5, direction: [1, 0, 0], speed: 8 }, ragdoll => {
+      for (const { body } of ragdoll.parts) {
+        const h = body.shapes[0].halfExtents;
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+          vertex.set(sx * h.x, sy * h.y, sz * h.z);
+          body.pointToWorldFrame(vertex, vertex);
+          const deck = viaductSurface(vertex.x, vertex.z);
+          if (deck !== null) top = Math.max(top, vertex.y - (deck - VIADUCT.pavementDepth - VIADUCT.thickness));
+        }
       }
-    }
+    });
+    assert.ok(top > -.03 && top < .012, `contacto con la losa a ${top} m`);
+    assert.equal(player.groundSurface.layer, 'ground');
+    assert.ok(player.position.y < .2);
   });
-  assert.ok(top > -.03 && top < .06, `contacto con la losa a ${top} m`);
-  assert.equal(player.groundSurface.layer, 'ground');
-  assert.ok(player.position.y < .2);
-});
+}
 
 test('si la pelvis queda sobre la banca, el jugador pone los pies en un lado libre para levantarse', t => {
   const bench = collisions.queryFallObstacles(104, 98, 104, 98).find(e => e.box.containsPoint(new Vector3(104, .4, 98)));
