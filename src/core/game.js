@@ -2047,6 +2047,7 @@ export class Game {
     this.player?.polvoGolpes?.dispose();
     this.sangre?.dispose();
     this.waterEffects?.dispose();
+    this.renderer?.disposeEnvironment?.();
     this.contactShadows?.dispose();
     this.gpsBeacon?.dispose();
     this.rebusqueVisual?.dispose();

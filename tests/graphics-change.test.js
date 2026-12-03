@@ -214,15 +214,16 @@ test('una compilación que falla, o que no termina nunca, no deja la calidad ata
 
 test('al recuperar un contexto perdido se vuelven a hornear los mapas y se repite la mezcla', () => {
   const baked = () => {
-    const texture = new THREE.Texture({ width: 384, height: 512 });
-    texture.mapping = THREE.CubeUVReflectionMapping;
-    return texture;
+    const target = new THREE.WebGLCubeRenderTarget(8);
+    target.texture.mipmaps = [{ width: 8, height: 8 }];
+    return target;
   };
   let bakes = 0;
   const drawn = [], scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const instance = {
     domElement: new EventTarget(), shadowMap: { enabled: false }, info: { reset() {} }, target: null,
     getRenderTarget() { return this.target; }, setRenderTarget(target) { this.target = target; },
+    getActiveCubeFace() { return 0; }, getActiveMipmapLevel() { return 0; },
     render(what) { drawn.push(what === scene ? 'escena' : 'mezcla'); }
   };
   const renderer = Object.assign(Object.create(Renderer.prototype), {
@@ -232,7 +233,9 @@ test('al recuperar un contexto perdido se vuelven a hornear los mapas y se repit
   const texture = renderer.createEnvironment(), mix = renderer.environmentMix;
   scene.userData.environmentDay = 1;
   assert.equal(bakes, 1);
-  assert.deepEqual(drawn, ['mezcla']);
+  const caras = Array(6).fill('mezcla');
+  assert.deepEqual(drawn, caras);
+  assert.equal(renderer.createEnvironment(), texture, 'una segunda petición reutiliza los recursos');
   drawn.length = 0;
   renderer.render(scene, camera);
   assert.deepEqual(drawn, ['escena'], 'la misma hora no vuelve a mezclar');
@@ -244,12 +247,16 @@ test('al recuperar un contexto perdido se vuelven a hornear los mapas y se repit
   assert.equal(bakes, 2);
   assert.notEqual(mix.material.uniforms.dayMap.value, oldDay);
   assert.notEqual(mix.material.uniforms.nightMap.value, oldNight);
-  assert.deepEqual(drawn, ['mezcla', 'escena'], 'antes de dibujar la escena y aunque la hora no cambie');
+  assert.deepEqual(drawn, [...caras, 'escena'], 'antes de dibujar la escena y aunque la hora no cambie');
   assert.equal(renderer.environmentMix.texture, texture, 'los materiales siguen con la misma textura');
   drawn.length = 0;
   renderer.render(scene, camera);
   assert.equal(bakes, 2, 'una sola vez por recuperación');
   assert.deepEqual(drawn, ['escena']);
+  renderer.disposeEnvironment();
+  instance.domElement.dispatchEvent(new Event('webglcontextrestored'));
+  renderer.render(scene, camera);
+  assert.equal(bakes, 2, 'terminar el juego retira el listener');
 });
 
 test('Ajustes se vuelve a pintar al terminar de compilar, si sigue abierto', async () => {

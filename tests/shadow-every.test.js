@@ -23,9 +23,9 @@ beforeEach(() => {
 afterEach(() => mock.restoreAll());
 
 const baked = () => {
-  const texture = new THREE.Texture({ width: 384, height: 512 });
-  texture.mapping = THREE.CubeUVReflectionMapping;
-  return texture;
+  const target = new THREE.WebGLCubeRenderTarget(8);
+  target.texture.mipmaps = [{ width: 8, height: 8 }];
+  return target;
 };
 
 /**
@@ -50,6 +50,7 @@ function partida({ saved = null } = {}) {
     shadowMap, domElement: new EventTarget(), info, setPixelRatio() {},
     compileAsync: () => Promise.resolve(), target: null,
     getRenderTarget() { return this.target; }, setRenderTarget(target) { this.target = target; },
+    getActiveCubeFace() { return 0; }, getActiveMipmapLevel() { return 0; },
     render(what) {
       if (what !== scene) return; // la mezcla de los mapas de entorno no tiene luces
       huesos();
