@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { test } from 'node:test';
 
-test('el interruptor apagado no carga Rapier y reproduce exactamente la maniobra de e704d59', async t => {
+test('la conducción habitual completa la misma maniobra con la física omitida o apagada y nunca carga Rapier', async t => {
   const cargas = new Int32Array(new SharedArrayBuffer(4));
   const observador = `
     let cargas;
@@ -20,16 +20,17 @@ test('el interruptor apagado no carga Rapier y reproduce exactamente la maniobra
     [3, 30, entrada(1)], [.5, 60, entrada(1, 1)], [.5, 144, entrada(0, -1)],
     [.5, 30, entrada(0, 0, true)], [2, 60, entrada(-1)], [1, 144, entrada(-1, 1)], [.5, 60, entrada(1)]
   ];
-  // Posición XYZ, rumbo y velocidad al final de cada tramo en e704d59.
+  // XYZ, rumbo y velocidad. La recta conserva la trayectoria de e704d59; en curva manda el eje delantero.
   const referencia = [
     [29.05077991514195, 1.4041139538354306, -12.104137861487631, .37, 15],
-    [33.75775252156133, 1.7019255633634025, -17.580773125047465, 1.32, 15],
-    [38.45184083372479, 1.9949007317269658, -22.841354918898716, .3700000000000002, 14.299999999999955],
-    [42.70636128750697, 2.1980849849689217, -24.491526673432148, .3700000000000002, 4.599999999999957],
-    [38.16908666818791, 1.9813971666131591, -22.731684994282148, .3700000000000002, -5],
-    [34.60360789889191, 1.8861731100709238, -25.101439705762377, -1.530000000000001, -5],
-    [34.56858377048819, 1.9019328543948126, -25.959475178764254, -1.530000000000001, .8500000000000023]
+    [35.77843, 1.73867, -15.37655, .59529, 15],
+    [41.51901, 2.05913, -19.91840, .65488, 14.3],
+    [45.18866, 2.26016, -22.63082, .63432, 4.6],
+    [42.28745, 2.10142, -20.49624, .63432, -5],
+    [37.69212, 1.88441, -18.83603, -.04359, -5],
+    [36.77563, 1.84932, -18.91493, -.09927, 0]
   ];
+  let sinOpcion;
   for (const opciones of [{}, { fisica: false }]) {
     const carro = carroDePrueba({ x: 3, y: suelo(3, -2), z: -2, rumbo: .37 });
     const escena = escenario(t, { opciones, suelo, carro });
@@ -40,7 +41,12 @@ test('el interruptor apagado no carga Rapier y reproduce exactamente la maniobra
       muestras.push(estado(escena));
     }
     await escena.sistema.fisicaLista;
-    assert.deepEqual(muestras, referencia);
+    assert.deepEqual(muestras[0], referencia[0]);
+    if (sinOpcion) assert.deepEqual(muestras, sinOpcion);
+    else sinOpcion = muestras;
+    for (let i = 1; i < muestras.length; i++) {
+      assert.ok(muestras[i].every((v, j) => Math.abs(v - referencia[i][j]) < .00001), `tramo ${i}: ${muestras[i]}`);
+    }
   }
   assert.equal(Atomics.load(cargas, 0), 0, 'ningún módulo intentó importar Rapier');
 });

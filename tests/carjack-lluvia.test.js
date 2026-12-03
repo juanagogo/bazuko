@@ -31,12 +31,12 @@ async function recorrido(t, fisica, humedad, maniobra, cubierta, piso = 0) {
 for (const fisica of [true, false]) {
   const modelo = fisica ? 'Rapier' : 'normal';
   test(`freno y giro del sedán ${modelo} con los mismos mandos desde 54 km/h, en seco y con humedad residual`, async t => {
-    for (const [mando, secoAnterior] of [['pedal', fisica ? 8.51 : 8.53], ['mano', fisica ? 10.97 : 5.67],
-      ['giro', fisica ? 2.60 : 4.71]]) {
+    for (const [mando, referenciaSeco] of [['pedal', fisica ? 8.51 : 8.53], ['mano', fisica ? 10.97 : 5.67],
+      ['giro', fisica ? 1.33 : 1.00]]) {
       const seco = await recorrido(t, fisica, 0, mando);
       const humedo = await recorrido(t, fisica, .5, mando);
       const mojado = await recorrido(t, fisica, 1, mando);
-      assert.ok(Math.abs(seco - secoAnterior) < .06, `${mando} en seco: ${seco} m`);
+      assert.ok(Math.abs(seco - referenciaSeco) < .06, `${mando} en seco: ${seco} m`);
       if (mando === 'giro') {
         assert.ok(mojado < humedo && humedo < seco && mojado < seco * .85, `desplazamiento lateral: ${[seco, humedo, mojado]}`);
       } else {

@@ -119,7 +119,7 @@ test('si sale mientras carga Rapier, la promesa tardía no crea un chasis huérf
   assert.equal(registro.contar().mundos, 1, 'una nueva subida sí crea su propio chasis');
 });
 
-test('se puede arrancar durante la carga y el chasis toma la posición, el rumbo y la velocidad que ya lleva', async t => {
+test('al terminar la carga el chasis conserva el recorrido, la velocidad y el ángulo de las ruedas del jugador', async t => {
   const pendiente = Promise.withResolvers();
   const escena = escenario(t, { opciones: { fisica: true, cargarFisica: () => pendiente.promise } });
   const { sistema, carro } = escena;
@@ -128,9 +128,11 @@ test('se puede arrancar durante la carga y el chasis toma la posición, el rumbo
   assert.equal(sistema.chasis, null);
   assert.ok(sistema.speed > 4 && carro.position.length() > 1 && carro.group.rotation.y > .1);
   const antes = estado(escena), origen = carro.position.clone();
+  const giroAntes = sistema.mandos.giro;
   pendiente.resolve(await prepararCarroFisico());
-  const { chasis } = await sistema.fisicaLista;
+  const { chasis, vehiculo } = await sistema.fisicaLista;
   assert.deepEqual(estado(escena), antes);
+  assert.ok(giroAntes > .05 && [0, 1].every(i => Math.abs(vehiculo.wheelSteering(i) - giroAntes) < .00001));
   const velocidad = chasis.linvel(), centro = chasis.translation(), rumbo = carro.group.rotation.y;
   assert.ok(Math.abs(centro.x - carro.position.x) < .001 && Math.abs(centro.z - carro.position.z) < .001);
   assert.ok(Math.abs(velocidad.x * Math.cos(rumbo) - velocidad.z * Math.sin(rumbo) - sistema.speed) < .001);

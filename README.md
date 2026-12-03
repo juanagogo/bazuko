@@ -101,7 +101,7 @@ Abre la dirección que indique Vite en la terminal, normalmente **http://localho
 
 En la primera partida se abre el creador de personaje. El juego se sirve con Vite; para ejecutarlo utiliza el servidor de desarrollo en lugar de abrir `index.html` directamente.
 
-Para probar la suspensión, el derrape y los choques con Rapier en la ciudad, añade `/?carro=fisica&aspecto=realista` a la dirección de Vite. Acércate a la puerta de un carro estacionado y pulsa `Y`. Acelera con `W`, gira con `A` y `D` y usa `Espacio` para el freno de mano. Una vez detenido, baja con `Y`. A pie, pulsa `G` y vuelve a pulsarla al final de cada golpe para encadenar hasta tres. Para comparar la conducción habitual en la misma ciudad, abre `/?aspecto=realista`.
+Para probar la suspensión, el derrape y los choques con Rapier en la ciudad, añade `/?carro=fisica&aspecto=realista` a la dirección de Vite. Acércate a la puerta de un carro estacionado y pulsa `Y`. Acelera con `W` y gira con `A` y `D`. Un toque corto corrige el rumbo y mantener la tecla cierra la curva. Usa `S` para frenar y mantenla después de la parada para dar reversa. `Espacio` acciona el freno de mano. Una vez detenido, baja con `Y`. A pie, pulsa `G` y vuelve a pulsarla al final de cada golpe para encadenar hasta tres. Para comparar la conducción habitual en la misma ciudad, abre `/?aspecto=realista`.
 
 En PowerShell, si una política de ejecución impide usar `npm`, ejecuta los mismos comandos con `npm.cmd`.
 

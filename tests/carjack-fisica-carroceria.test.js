@@ -73,6 +73,8 @@ for (const fisica of [false, true]) {
     assert.ok(v.wheels.every(rueda => rueda.rotation.z < -1), 'las cuatro llantas ruedan con la distancia recorrida');
     manejar(escena, .08, entrada(1, 1));
     assert.ok(v.frontWheelPivots.every(eje => eje.rotation.y > .04), 'la dirección se ve en los dos ejes delanteros');
+    assert.ok(v.frontWheelPivots.every(eje => Math.abs(eje.rotation.y - sistema.mandos.giro) < .00001),
+      'el ángulo visible y el que gobierna la curva coinciden');
   });
 
   test(`el carro del jugador proyecta los faros con el clima de la ciudad y apaga los stops al quedar vacío con conducción ${modo}`, async t => {

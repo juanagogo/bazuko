@@ -8,6 +8,7 @@ import { distanceToCarBody, pathToDriverDoor } from './boardingPath.js';
 import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { LlantasEnCharcos } from './LlantasEnCharcos.js';
 import { OrientedBox, horizontalBoxDepth } from '../utils/OrientedBox.js';
+import { MandosCarro } from './MandosCarro.js';
 
 export const CARJACK = {
   key: 'KeyY',
@@ -20,7 +21,6 @@ export const CARJACK = {
   handbrake: 18,
   drag: 1.4,
   wetGrip: .66,          // fracción del agarre en seco sobre pavimento empapado
-  steerRate: 1.9,        // rad/s a plena dirección
   alarmChance: 0.55,
   cameraDistance: 8.5,
   cooldown: 1.2,
@@ -191,6 +191,7 @@ export class CarjackSystem {
     car._puesto ??= { x: car.position.x, y: car.position.y, z: car.position.z, h: car.group.rotation.y,
       tilt: body?.rotation.x ?? 0, lift: body?.position.y ?? 0, liftFlat: (body?.position.y ?? 0) - (body?.rotation.x ? CURB_HEIGHT / 2 : 0) };
     this._ruedasApoyo = huellaRuedas(car);
+    this.mandos = new MandosCarro(this._ruedasApoyo[0].x - this._ruedasApoyo[2].x);
     if (game.player) {
       game.player.atWheel = true;
       game.player.stowBasket?.();
@@ -665,22 +666,22 @@ export class CarjackSystem {
       return;
     }
 
-    // Aceleración, freno al invertir el sentido, roce y freno de mano.
     const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
-    const frenado = CARJACK.braking * adherencia;
-    if (throttle > 0) this.speed += (this.speed < 0 ? frenado : CARJACK.acceleration) * dt;
-    else if (throttle < 0) this.speed -= (this.speed > 0 ? frenado : CARJACK.acceleration * .7) * dt;
-    else this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.drag * dt);
-    if (handbrake) this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.handbrake * adherencia * dt);
+    const giroAnterior = this.mandos.giro;
+    const { giro, motor, freno, batalla } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
+    this.speed += motor * (motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * dt;
+    const frenado = freno * CARJACK.braking * adherencia + (handbrake ? CARJACK.handbrake * adherencia : 0)
+      + (throttle ? 0 : CARJACK.drag);
+    this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), frenado * dt);
     this.speed = THREE.MathUtils.clamp(this.speed, -CARJACK.reverseSpeed, CARJACK.maxSpeed);
 
-    // La dirección solo gira el carro si avanza; en reversa se invierte.
-    const grip = THREE.MathUtils.clamp(Math.abs(this.speed) / 4, 0, 1);
-    const yawRate = steer * CARJACK.steerRate * grip * Math.sign(this.speed) * adherencia;
-    const h = car.group.rotation.y + yawRate * dt;
+    // Modelo bicicleta: la distancia entre ejes y el ángulo de las ruedas determinan la curva.
     const step = this.speed * dt;
-    const nx = car.position.x + Math.cos(h) * step;
-    const nz = car.position.z - Math.sin(h) * step;
+    const cambioRumbo = step * Math.tan((giroAnterior + giro) / 2) / batalla * adherencia;
+    const h = car.group.rotation.y + cambioRumbo;
+    const rumboMedio = car.group.rotation.y + cambioRumbo / 2;
+    const nx = car.position.x + Math.cos(rumboMedio) * step;
+    const nz = car.position.z - Math.sin(rumboMedio) * step;
     const ground = this._ground(nx, nz, car.position.y);
     const ny = Number.isFinite(ground) ? ground : car.position.y;
 
@@ -697,8 +698,8 @@ export class CarjackSystem {
     } else {
       car.group.rotation.y = h;
       car.position.set(nx, ny, nz);
-      car.animateDrive?.(step, (throttle < 0 && this.speed > 0) || handbrake, { dt, speed: this.speed, steering: steer * .34 });
-      if (step || steer) this._apoyarModelo();
+      car.animateDrive?.(step, !!freno || handbrake, { dt, speed: this.speed, steering: giro });
+      if (step || giro !== giroAnterior) this._apoyarModelo();
       this._llantasEnCharcos.actualizar(step);
     }
     this._seguirCarro(dt, input);
@@ -717,7 +718,7 @@ export class CarjackSystem {
       const stats = this.game.stats;
       if (stats) stats.salud = Math.max(1, stats.salud - Math.round(golpe * .4));
     }
-    const frenando = frenoMano || acelerador * velocidad < 0;
+    const frenando = frenoMano || this.mandos.freno > 0;
     this.car.animateDrive?.(distancia, frenando, { dt, speed: velocidad, steering: giro });
     this._llantasEnCharcos.actualizar(distancia);
   }

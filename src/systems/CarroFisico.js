@@ -29,6 +29,7 @@ class CarroFisico {
   constructor(rapier, sistema) {
     this.sistema = sistema;
     this.carro = sistema.car;
+    this.mandos = sistema.mandos;
     this.mundo = new rapier.World({ x: 0, y: -GRAVEDAD, z: 0 });
     this.mundo.timestep = PASO_FISICO;
     this.mundo.maxCcdSubsteps = 4;
@@ -56,16 +57,15 @@ class CarroFisico {
       this.rotacion.multiply(apoyo.rotacion);
       this.centro.set(0, ALTURA_MASA, 0).applyQuaternion(this.rotacion).add(this.carro.position);
       this.centro.y += apoyo.altura - y;
-      this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion);
+      this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, this.mandos.giro);
       // La primera consulta de las ruedas necesita que las superficies ya estén en el índice.
       this.mundo.step();
       this._crearChasis(rapier, sistema.speed);
       this._crearRuedas();
       this.acumulado = 0;
       this.volcado = 0;
-      this.giro = 0;
       this.inmovil = false;
-      this.estado = { velocidad: sistema.speed, distancia: 0, giro: 0, golpe: 0, agua: false };
+      this.estado = { velocidad: sistema.speed, distancia: 0, giro: this.mandos.giro, golpe: 0, agua: false };
     } catch (error) {
       this.mundo.free();
       throw error;
@@ -96,6 +96,7 @@ class CarroFisico {
     for (let i = 0; i < this.ruedas.length; i++) {
       const { anclaje, radio } = this.ruedas[i];
       this.vehiculo.addWheel(anclaje, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: 1 }, REPOSO, radio);
+      if (i < 2) this.vehiculo.setWheelSteering(i, this.mandos.giro);
       this.vehiculo.setWheelMaxSuspensionTravel(i, .22);
       this.vehiculo.setWheelSuspensionStiffness(i, RIGIDEZ);
       this.vehiculo.setWheelSuspensionCompression(i, 3.2);
@@ -133,23 +134,21 @@ class CarroFisico {
   }
 
   _mandos({ acelerador, direccion, frenoMano }, velocidad) {
-    const giroMax = .49 - .15 * Math.min(Math.abs(velocidad) / CARJACK.maxSpeed, 1);
-    this.giro += limitar(direccion * giroMax - this.giro, -2.5 * PASO_FISICO, 2.5 * PASO_FISICO);
-    const invierte = acelerador * velocidad < 0 && Math.abs(velocidad) > .22;
-    const empuje = (acelerador < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * acelerador;
-    const motor = invierte || frenoMano ? 0 : empuje * MASA / 4;
-    const freno = invierte ? CARJACK.braking * Math.abs(acelerador) : acelerador ? 0 : CARJACK.drag;
+    const mando = this.mandos.actualizar(PASO_FISICO, velocidad, acelerador, direccion, frenoMano);
+    const fuerzaPorRueda = mando.motor * (mando.motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * MASA / 4;
+    const freno = mando.freno ? CARJACK.braking * mando.freno : acelerador ? 0 : CARJACK.drag;
     const impulso = MASA * PASO_FISICO / 4;
     for (let i = 0; i < 4; i++) {
       const delante = i < 2, bloqueada = !delante && frenoMano;
       const rueda = this.ruedas[i], pista = this.entorno.pistas[i] ?? this.pie;
       const agarre = this.sistema._agarrePiso(pista.x, pista.y, pista.z);
-      if (delante) this.vehiculo.setWheelSteering(i, this.giro);
-      this.vehiculo.setWheelEngineForce(i, motor);
+      if (delante) this.vehiculo.setWheelSteering(i, mando.giro);
+      this.vehiculo.setWheelEngineForce(i, fuerzaPorRueda);
       const esfuerzo = bloqueada ? CARJACK.handbrake * 2 : freno;
-      this.vehiculo.setWheelBrake(i, impulso * esfuerzo * (bloqueada || invierte ? agarre : 1));
+      this.vehiculo.setWheelBrake(i, impulso * esfuerzo * (bloqueada || mando.freno ? agarre : 1));
       if (agarre !== rueda.agarre || bloqueada !== rueda.bloqueada) {
-        this.vehiculo.setWheelSideFrictionStiffness(i, (bloqueada ? .30 : 1) * agarre);
+        // La goma mojada tarda más en corregir el deslizamiento lateral; la trasera bloqueada apenas guía.
+        this.vehiculo.setWheelSideFrictionStiffness(i, bloqueada ? .03 * agarre : agarre * agarre);
         this.vehiculo.setWheelFrictionSlip(i, (bloqueada ? 1.65 : AGARRE) * agarre);
         rueda.agarre = agarre;
         rueda.bloqueada = bloqueada;
@@ -157,14 +156,14 @@ class CarroFisico {
     }
     // El controlador por rayos carece de fricción estática longitudinal en una pendiente.
     // El freno de estacionamiento retiene X/Z únicamente al detenerse; los muelles siguen libres.
-    const reposar = (!acelerador || frenoMano) && Math.hypot(this.lineal.x, this.lineal.z) < .16 &&
+    const reposar = !mando.motor && Math.hypot(this.lineal.x, this.lineal.z) < .16 &&
       this.vehiculo.wheelIsInContact(0) && this.vehiculo.wheelIsInContact(3);
     if (reposar !== this.inmovil) {
       this.inmovil = reposar;
       if (reposar) this.chasis.setLinvel({ x: 0, y: this.lineal.y, z: 0 }, true);
       this.chasis.setEnabledTranslations(!reposar, true, !reposar, true);
     }
-    if (acelerador && !frenoMano) this.chasis.wakeUp();
+    if (mando.motor) this.chasis.wakeUp();
   }
 
   _lago(x, z, sentido) {
@@ -198,7 +197,7 @@ class CarroFisico {
     this.nivel = this.suelo(x, z, this.nivel);
     this.entorno.actualizar(x, z, this.nivel);
     this._mandos(mandos, this._limitarVelocidad());
-    this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, this.giro);
+    this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, this.mandos.giro);
     if (!this.chasis.isSleeping()) this.vehiculo.updateVehicle(PASO_FISICO, undefined, RAYO_RUEDA);
     this._limitarVelocidad();
     const rapidez = Math.hypot(this.lineal.x, this.lineal.z);
@@ -228,7 +227,7 @@ class CarroFisico {
     this.volcado = vertical < .42 ? this.volcado + PASO_FISICO : 0;
     if (this.volcado > .65) { this._enderezar(); velocidad = 0; }
     this.estado.velocidad = velocidad;
-    this.estado.giro = this.giro;
+    this.estado.giro = this.mandos.giro;
   }
 
   _mostrar() {

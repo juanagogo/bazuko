@@ -386,7 +386,8 @@ export class Car {
     this._previousSpeed = velocity;
     const damp = -Math.expm1(-9 * step);
     const giro = Number.isFinite(steering) ? steering : 0;
-    if (this._suspensionFisica) this._steering = giro;
+    // Al volante, la simulación ya entrega el ángulo que alcanzaron las ruedas este cuadro.
+    if (this.driven || this._suspensionFisica) this._steering = giro;
     else this._steering += (THREE.MathUtils.clamp(giro, -.34, .34) - this._steering) * damp;
     for (const pivot of v.frontWheelPivots ?? []) pivot.rotation.y = this._steering;
     this._motionWeight += (Math.min(Math.abs(velocity) / 5, 1) - this._motionWeight) * damp;
