@@ -78,6 +78,39 @@ test('la bicicleta frena en el fuste real del semáforo y rueda para apartarse',
   assert.ok(player.position.x < before - 1, 'se puede retroceder desde el semáforo');
 });
 
+test('al volver a montar junto a la fachada, los puños conservan la holgura mientras se endereza la dirección', t => {
+  const { bike, player, input, step } = streetRide(t, 56, 58.15, -Math.PI / 2);
+  input.isRunning = false;
+  input.axis.x = -1;
+  for (let i = 0; i < 75; i++) step(1 / 60);
+  input.axis.x = 1;
+  for (let i = 0; i < 24; i++) step(1 / 60);
+  input.axis.x = 0;
+  input.consumePress = key => key === 'KeyE';
+  step(1 / 60);
+  input.consumePress = () => false;
+  assert.equal(player.ridingBike, null);
+
+  player.clearVehicleImpact();
+  player.resetGrounding();
+  player.position.set(53.39, .12, 58.15);
+  player.root.position.copy(player.position);
+  player.root.rotation.set(0, 0, 0);
+  bike.position.copy(player.position);
+  bike.rotationY = 0;
+  bike.mount(player);
+  bike.update(1 / 60, player);
+  input.axis.x = -1;
+  const bounds = new Box3();
+  let closest = Infinity;
+  for (let i = 0; i < 75; i++) {
+    step(1 / 60);
+    for (const grip of bike.grips) closest = Math.min(closest, bounds.setFromObject(grip, true).min.x - 53);
+  }
+  assert.ok(Math.abs(bike.steerAngle) < .001, 'la horquilla terminó de enderezarse');
+  assert.ok(closest >= 0 && closest < .012, `holgura mínima del puño: ${closest} m`);
+});
+
 test('el barrido distingue las dos ruedas, el ancho del manubrio y la altura del obstáculo', t => {
   const from = new Vector3(), to = new Vector3();
   const bike = new Bicycle(new Scene(), from, 0, { locked: false });

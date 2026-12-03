@@ -97,6 +97,14 @@ export class BicycleContact {
     return Math.max(this.front.overlap(entry), this.rear.overlap(entry), this.bar.overlap(entry));
   }
 
+  hasClearance() {
+    for (let i = 0; i < this.near.length; i++) {
+      const depth = this.overlap(this.near[i]);
+      if (depth > 0 && depth >= this.depth[i] - 1e-8) return false;
+    }
+    return true;
+  }
+
   checkPath(bike, from, to, yaw, collisions, dt) {
     if (!collisions?.queryStatic) return null;
     const x0 = Math.min(from.x, to.x) - reach, x1 = Math.max(from.x, to.x) + reach;
@@ -119,11 +127,11 @@ export class BicycleContact {
       const rolling = Math.hypot(x - from.x, z - from.z) > .1 * dt;
       bike.rideSteering(dt, rolling, dt > 0 ? (angle - yaw) / dt : 0, this.steering);
       this.pose(bike, x, from.y, z, angle, this.steering.angle, this.steering.lean);
-      for (let i = 0; i < count; i++) {
-        const depth = this.overlap(this.near[i]);
-        if (depth > 0 && depth >= this.depth[i] - 1e-8) return false;
-      }
-      return true;
+      if (!this.hasClearance()) return false;
+      if (rolling || (!this.steering.angle && !this.steering.lean)) return true;
+      // Al frenar contra la pared, los puños todavía se desplazan mientras se centra la horquilla.
+      this.pose(bike, x, from.y, z, angle, 0, 0);
+      return this.hasClearance();
     };
   }
 
