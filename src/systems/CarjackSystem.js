@@ -3,6 +3,12 @@
 import * as THREE from 'three';
 import { modoEntrada } from '../core/modoEntrada.js';
 import { CURB_HEIGHT } from '../world/bogota/parkedCars.js';
+import { proyectarHazJugador } from '../world/bogota/carBeam.js';
+import { distanceToCarBody, pathToDriverDoor } from './boardingPath.js';
+import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
+import { LlantasEnCharcos } from './LlantasEnCharcos.js';
+import { OrientedBox, horizontalBoxDepth } from '../utils/OrientedBox.js';
+import { MandosCarro } from './MandosCarro.js';
 
 export const CARJACK = {
   key: 'KeyY',
@@ -14,7 +20,7 @@ export const CARJACK = {
   braking: 13,
   handbrake: 18,
   drag: 1.4,
-  steerRate: 1.9,        // rad/s a plena dirección
+  wetGrip: .66,          // fracción del agarre en seco sobre pavimento empapado
   alarmChance: 0.55,
   cameraDistance: 8.5,
   cooldown: 1.2,
@@ -41,29 +47,31 @@ const smooth = t => t * t * (3 - 2 * t);
 /** ¿Está mirando alrededor con las flechas? Mientras tanto la cámara no se devuelve detrás del carro. */
 const lookingAround = input => ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].some(code => input.isDown?.(code));
 
-const box = new THREE.Box3();
 const NO_INPUT = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () => false };
-const homeBox = new THREE.Box3();
+const body = new OrientedBox(), bounds = new THREE.Box3();
+const previousBody = new OrientedBox(), previousBounds = new THREE.Box3();
+const pedestrian = new OrientedBox(), pedestrianBounds = new THREE.Box3();
+pedestrian.halfSize.set(.4, .7, .4);
 
-/** Distancia horizontal desde un punto hasta la carrocería orientada de un carro. */
-export function distanceToCarBody(point, car) {
-  const h = car.group.rotation.y, fx = Math.cos(h), fz = -Math.sin(h);
-  const dx = point.x - car.position.x, dz = point.z - car.position.z;
-  const along = dx * fx + dz * fz, side = -dx * fz + dz * fx;
-  const ox = Math.max(0, Math.abs(along) - car.length / 2);
-  const oz = Math.max(0, Math.abs(side) - car.width / 2);
-  return Math.hypot(ox, oz);
-}
+const cargarChasis = () => import('./CarroFisico.js').then(modulo => modulo.prepararCarroFisico());
 
-/** Medias extensiones de la caja alineada a los ejes que ocupa un carro con rumbo `h`. */
-function carExtent(car, h) {
-  const c = Math.abs(Math.cos(h)), s = Math.abs(Math.sin(h));
-  return { x: (c * car.length + s * car.width) / 2, z: (s * car.length + c * car.width) / 2 };
+export { distanceToCarBody };
+
+/** El bajo de la carrocería libra el sardinel y el techo queda a 1,5 m sobre el apoyo. */
+function setCarBody(shape, broad, car, x, y, z, heading) {
+  shape.center.set(x, y + .9, z);
+  shape.halfSize.set(car.length / 2, .6, car.width / 2);
+  shape.setYaw(heading);
+  shape.getBounds(broad);
 }
 
 export class CarjackSystem {
-  constructor(game) {
+  constructor(game, { fisica = false, cargarFisica = cargarChasis } = {}) {
     this.game = game;
+    this.fisica = fisica;
+    this._cargarFisica = cargarFisica;
+    this.fisicaLista = null;
+    this.chasis = null;
     this.car = null;       // carro que maneja el jugador
     this.stolen = null;    // último carro robado
     this.speed = 0;        // m/s a lo largo del frente (+X local); negativo en reversa
@@ -81,6 +89,9 @@ export class CarjackSystem {
     // Carros que dejó lejos de su puesto: vuelven a él cuando el jugador se aleja y no los ve.
     this._away = [];
     this._homeTimer = 0;
+    this._sueloCarro = (x, z, y) => this._ground(x, z, y);
+    this._poseApoyo = { rotacion: new THREE.Quaternion() };
+    this._llantasEnCharcos = new LlantasEnCharcos(this, CARJACK.maxSpeed);
     this._buildUI();
   }
 
@@ -163,38 +174,35 @@ export class CarjackSystem {
   }
 
   enter({ car }) {
+    if (this.fisica && this.car) return;
     const game = this.game;
-    // Ya es suyo: abre y se sube, sin forzar nada ni volver a contar el robo.
-    const own = this._isOwn(car);
-    this.speed = 0;
-    if (!own) {
-      if (Math.random() < CARJACK.alarmChance) {
-        game.audio?.playCarAlarm?.(car);
-        this._toast('Forcé la puerta y saltó la alarma.', 'death');
-      } else {
-        this._toast('Forcé la puerta sin hacer ruido.', 'rare');
-      }
-      this._raiseWanted();
-      game.stats?.addXP?.(CARJACK.xp, game.talents);
+    const boarding = this._planBoarding(car);
+    if (boarding === false) {
+      this._toast('No hay paso. Tengo que acercarme a la puerta del conductor.', 'warn');
+      return false;
     }
+    // Si da un rodeo, la alarma y el robo esperan hasta que alcance la puerta.
+    this.speed = 0;
+    if (!boarding?.detour) this._takeCar(car);
     this.car = car;
-    this.stolen = car;
-    this._owned.add(car);
     this._remove(car);
-    // Su puesto, para devolverlo si lo deja botado; y se endereza: ya no está montado en el sardinel.
+    // Guarda su puesto para devolverlo si lo deja botado. Sigue apoyado mientras el jugador camina hasta la puerta.
     const body = car.vehicle?.group;
     car._puesto ??= { x: car.position.x, y: car.position.y, z: car.position.z, h: car.group.rotation.y,
       tilt: body?.rotation.x ?? 0, lift: body?.position.y ?? 0, liftFlat: (body?.position.y ?? 0) - (body?.rotation.x ? CURB_HEIGHT / 2 : 0) };
-    if (body) { body.rotation.x = 0; body.position.y = car._puesto.liftFlat; }
-    if (game.player) game.player.atWheel = true;
-    car.robado = true; // ya no tiene dueño que lo parquee: nadie lo cuida por propina (CarGuarding)
+    this._ruedasApoyo = huellaRuedas(car);
+    this.mandos = new MandosCarro(this._ruedasApoyo[0].x - this._ruedasApoyo[2].x);
+    if (game.player) {
+      game.player.atWheel = true;
+      game.player.stowBasket?.();
+    }
     // La patrulla lo ve por los vidrios: la caja del carro que maneja no tapa su línea de vista (CombatGeometry).
     car.driven = true;
     car.traffic = true; // luces encendidas mientras se maneja
     if (car.marker) car.marker.visible = false;
-    car.setNight?.(game.clock?.isNight ?? false, game.weather?.isRaining ?? false);
+    this._actualizarLuces(car);
     game.player?.velocity?.set?.(0, 0, 0);
-    this._startBoarding(car);
+    this.transition = boarding;
     const rig = game.cameraRig;
     if (rig) {
       // Si se vuelve a subir mientras la cámara aún regresaba, la distancia a pie es la de destino.
@@ -208,10 +216,34 @@ export class CarjackSystem {
     if (!this.transition) this._finishBoarding();
   }
 
+  _takeCar(car) {
+    if (!this._isOwn(car)) {
+      if (Math.random() < CARJACK.alarmChance) {
+        this.game.audio?.playCarAlarm?.(car);
+        this._toast('Forcé la puerta y saltó la alarma.', 'death');
+      } else {
+        this._toast('Forcé la puerta sin hacer ruido.', 'rare');
+      }
+      this._raiseWanted();
+      this.game.stats?.addXP?.(CARJACK.xp, this.game.talents);
+    }
+    this.stolen = car;
+    this._owned.add(car);
+    car.robado = true;
+  }
+
   /** Se baja por el primer lado libre (izquierda, derecha, delante, detrás). Sin ninguno libre no se baja: devuelve false. */
   exit() {
     const game = this.game, car = this.car;
     if (!car) return false;
+    if (this.fisica && Math.abs(this.speed) > CARJACK.exitSpeed) return false;
+    if (this.fisica && this.transition?.kind === 'enter') {
+      const { from } = this.transition;
+      game.player.position.copy(from);
+      game.player.root.position.copy(from);
+      this.reset();
+      return true;
+    }
     const h = car.group.rotation.y;
     const fx = Math.cos(h), fz = -Math.sin(h);
     const lx = -Math.sin(h), lz = -Math.cos(h); // izquierda del conductor
@@ -220,6 +252,7 @@ export class CarjackSystem {
       [fx * endOffset, fz * endOffset], [-fx * endOffset, -fz * endOffset]];
     const spot = options.find(([dx, dz]) => !this._pointBlocked(car.position.x + dx, car.position.z + dz, car.position.y));
     if (!spot) return false;
+    this._estacionar();
     const player = game.player;
     player.position.set(car.position.x + spot[0], car.position.y, car.position.z + spot[1]);
     const ground = this._ground(player.position.x, player.position.z, car.position.y);
@@ -239,13 +272,13 @@ export class CarjackSystem {
       player.root.visible = true;
     }
     player.position.copy(from);
-    car.settle?.(.8);
     player.atWheel = false;
     this._leave(car);
     car.driven = false;
     car.setPlayerDriver?.(false);
+    if (!this.fisica) car.settle?.(.8);
     car.traffic = false; // queda estacionado: se le pueden robar los espejos
-    car.setNight?.(game.clock?.isNight ?? false, game.weather?.isRaining ?? false);
+    this._actualizarLuces(car);
     if (car.marker) car.marker.visible = !car.used;
     // La cámara no salta hacia el jugador: vuelve a su distancia mientras se baja.
     if (game.cameraRig && this._savedCameraDistance != null) {
@@ -265,6 +298,7 @@ export class CarjackSystem {
    */
   reset({ perdido = false } = {}) {
     const car = this.car;
+    this._estacionar();
     if (car && perdido) {
       this._owned.delete(car);
       if (this.stolen === car) this.stolen = null;
@@ -273,9 +307,12 @@ export class CarjackSystem {
       car.driven = false;
       car.traffic = false;
       car.setPlayerDriver?.(false);
+      this._actualizarLuces(car);
+      if (car.marker) car.marker.visible = !car.used;
       this._leave(car);
     }
     if (this.game.player) this.game.player.atWheel = false;
+    this.game.player?.character?.clearHandContact?.();
     this.transition = null;
     if (this.game.player?.root) this.game.player.root.visible = true;
     const restore = this._savedCameraDistance ?? this._cameraReturn?.to;
@@ -299,7 +336,8 @@ export class CarjackSystem {
     const body = car.vehicle?.group;
     const turn = Math.abs(Math.atan2(Math.sin(car.group.rotation.y - home.h), Math.cos(car.group.rotation.y - home.h)));
     const moved = Math.hypot(car.position.x - home.x, car.position.z - home.z) > CARJACK.homeAway || turn > CARJACK.homeTurn ||
-      (body && (Math.abs(body.rotation.x - home.tilt) > 1e-4 || Math.abs(body.position.y - home.lift) > 1e-3));
+      (body && (Math.abs(body.rotation.x - home.tilt) > 1e-4 || Math.abs(body.position.y - home.lift) > 1e-3 ||
+        Math.abs(body.rotation.z) > 1e-4));
     if (moved) this._away.push(car);
   }
 
@@ -330,18 +368,19 @@ export class CarjackSystem {
       car.position.set(home.x, home.y, home.z);
       car.group.rotation.y = home.h;
       const body = car.vehicle?.group;
-      if (body) { body.rotation.x = home.tilt; body.position.y = home.lift; }
+      if (body) {
+        body.rotation.set(home.tilt, 0, 0);
+        body.position.y = home.lift;
+      }
       this._away.splice(i, 1);
     }
   }
 
   /** ¿Hay otro vehículo encima del puesto? */
   _homeTaken(car, home) {
-    const e = carExtent(car, home.h);
-    homeBox.min.set(home.x - e.x, home.y + .3, home.z - e.z);
-    homeBox.max.set(home.x + e.x, home.y + 1.5, home.z + e.z);
+    setCarBody(body, bounds, car, home.x, home.y, home.z, home.h);
     for (const entry of this.game.collisions?.dynamicColliders ?? []) {
-      if (entry.vehicle !== car && entry.box && homeBox.intersectsBox(entry.box)) return true;
+      if (entry.vehicle !== car && horizontalBoxDepth(body, bounds, entry) > 0) return true;
     }
     return false;
   }
@@ -353,15 +392,38 @@ export class CarjackSystem {
     return new THREE.Vector3(car.position.x - Math.sin(h) * side, car.position.y, car.position.z - Math.cos(h) * side);
   }
 
-  _startBoarding(car) {
+  _planBoarding(car) {
     const player = this.game.player;
-    if (!player?.position || !player.root) return;
+    if (!player?.position || !player.root) return null;
     const door = this._doorPoint(car);
+    const handle = car.driverDoorHandle?.(new THREE.Vector3());
+    const side = car.vehicle?.driverDoor?.side ?? -1;
+    const yaw = car.group.rotation.y + (side > 0 ? Math.PI : 0);
+    if (handle) {
+      // Con la mano derecha delante de la manija, los pies quedan por fuera de la carrocería.
+      door.x = handle.x + .18 * Math.cos(yaw) - .34 * Math.sin(yaw);
+      door.z = handle.z - .18 * Math.sin(yaw) - .34 * Math.cos(yaw);
+    }
     const ground = this._ground(door.x, door.z, car.position.y);
     if (Number.isFinite(ground)) door.y = ground;
-    const distance = Math.hypot(door.x - player.position.x, door.z - player.position.z);
-    const walk = Math.min(BOARDING.maxWalk, distance / BOARDING.walkSpeed);
-    this.transition = { kind: 'enter', phase: 'walk', t: 0, car, from: player.position.clone(), door,
+    const from = player.position.clone();
+    const groundAt = (x, z, prev) => {
+      const floor = this._ground(x, z, prev), y = Number.isFinite(floor) ? floor : prev;
+      return Math.abs(y - prev) <= .6 && !this._pointBlocked(x, z, y, car) ? y : null;
+    };
+    const route = car.driverDoor || car.kind === 'taxi' ? pathToDriverDoor(car, from, door, groundAt) : [door];
+    if (!route) return false;
+    let previous = from, distance = 0;
+    const legs = route.map(to => {
+      const length = Math.hypot(to.x - previous.x, to.z - previous.z);
+      const leg = { from: previous, to, start: distance, length };
+      distance += length; previous = to;
+      return leg;
+    });
+    const detour = legs.length > 1;
+    const walk = detour ? distance / (player.speedWalk || BOARDING.walkSpeed) : Math.min(BOARDING.maxWalk, distance / BOARDING.walkSpeed);
+    return { kind: 'enter', phase: 'walk', t: 0, car, from, door, legs, index: 0, distance, detour, groundAt,
+      contact: handle ? { right: handle, left: null, weight: 0, yaw, lean: .29, basket: false } : null,
       walk, speed: walk > 0 ? distance / walk : 0 };
   }
 
@@ -374,15 +436,48 @@ export class CarjackSystem {
     }
     this.car?.settle?.(1);
     this.car?.setPlayerDriver?.(true);
+    this._apoyarModelo();
     this.transition = null;
     this._syncPlayer();
     if (this._dom) this._dom.hud.hidden = false;
+    if (this.fisica && !this._falloFisica) this._prepararFisica();
+  }
+
+  _prepararFisica() {
+    const car = this.car;
+    this._fabricaFisica ??= Promise.resolve().then(this._cargarFisica);
+    const sesion = this._fabricaFisica.then(crear => {
+      // Puede haberse bajado y vuelto a subir al mismo carro mientras cargaba el módulo.
+      if (this.fisicaLista !== sesion) return null;
+      try {
+        car.usarSuspensionFisica?.(true);
+        this.chasis = crear(this);
+        return this.chasis;
+      } catch (error) {
+        car.usarSuspensionFisica?.(false);
+        throw error;
+      }
+    }).catch(error => {
+      if (!this._falloFisica) console.warn('No se pudo activar la física del carro. Se conserva la conducción habitual.', error);
+      this._falloFisica = true;
+      return null;
+    });
+    this.fisicaLista = sesion;
+  }
+
+  _estacionar() {
+    this.fisicaLista = null;
+    if (this.chasis) this.chasis.liberar();
+    else if (this.car && this.transition?.kind !== 'enter') {
+      apoyarCarroAlBajar(this.car, this._sueloCarro);
+    }
+    this.chasis = null;
   }
 
   _animateTransition(dt) {
     const tr = this.transition, player = this.game.player;
     tr.t += dt;
-    const car = tr.car, faceCar = Math.atan2(car.position.x - player.position.x, car.position.z - player.position.z);
+    const car = tr.car, faceCar = tr.contact?.yaw ?? Math.atan2(car.position.x - player.position.x, car.position.z - player.position.z);
     if (tr.kind === 'enter') {
       const rig = this.game.cameraRig;
       if (rig?.mode === 'third-person' && !rig._drag) {
@@ -391,14 +486,36 @@ export class CarjackSystem {
       }
       if (tr.phase === 'walk') {
         const k = tr.walk > 0 ? Math.min(1, tr.t / tr.walk) : 1;
-        player.position.lerpVectors(tr.from, tr.door, k);
-        const dx = tr.door.x - tr.from.x, dz = tr.door.z - tr.from.z;
-        const yaw = Math.hypot(dx, dz) > .05 && k < .8 ? Math.atan2(dx, dz) : faceCar;
+        const along = k * tr.distance;
+        while (tr.index + 1 < tr.legs.length && tr.legs[tr.index + 1].start <= along) tr.index++;
+        const leg = tr.legs[tr.index], target = this._boardingStep ??= new THREE.Vector3();
+        target.lerpVectors(leg.from, leg.to, leg.length ? (along - leg.start) / leg.length : 1);
+        if (tr.detour) {
+          const ground = tr.groundAt(target.x, target.z, player.position.y);
+          if (ground === null) {
+            this.reset();
+            this._toast('Se cerró el paso. Tengo que acercarme a la puerta del conductor.', 'warn');
+            return;
+          }
+          target.y = ground;
+        }
+        player.position.copy(target);
+        const dx = leg.to.x - leg.from.x, dz = leg.to.z - leg.from.z;
+        const yaw = leg.length > .05 && (tr.index + 1 < tr.legs.length || (along - leg.start) < leg.length * .8)
+          ? Math.atan2(dx, dz) : faceCar;
         player.animateScripted?.(dt, { speed: k < 1 ? tr.speed : 0, yaw });
-        if (k >= 1) { tr.phase = 'grab'; tr.t = 0; }
+        if (k >= 1) {
+          if (tr.detour) this._takeCar(car);
+          tr.phase = 'grab'; tr.t = 0;
+        }
       } else if (tr.phase === 'grab') {
         const k = Math.min(1, tr.t / BOARDING.force);
         player.animateScripted?.(dt, { action: 'agarrar', actionProgress: k, yaw: faceCar });
+        if (tr.contact) {
+          car.driverDoorHandle(tr.contact.right);
+          tr.contact.weight = smooth(Math.min(1, k / .58));
+          player.character?.fitHandContact?.(tr.contact);
+        }
         if (k >= 1) { tr.phase = 'slip'; tr.t = 0; car.settle?.(.5); }
       } else {
         const k = Math.min(1, tr.t / BOARDING.slip), e = smooth(k);
@@ -409,7 +526,13 @@ export class CarjackSystem {
           tr.door.z + (car.position.z - tr.door.z) * .3 * e);
         player.animateScripted?.(dt, { action: 'buscar', actionProgress: e * .5, yaw: faceCar + Math.PI / 2 * e });
         if (player.root) player.root.position.copy(player.position).setY(tr.door.y - BOARDING.duck * e);
-        if (k >= 1) { this._finishBoarding(); return; }
+        if (tr.contact && k < .5) {
+          car.driverDoorHandle(tr.contact.right);
+          tr.contact.weight = 1 - smooth(k * 2);
+          player.character?.fitHandContact?.(tr.contact);
+        }
+        if (k >= 1) this._finishBoarding();
+        return;
       }
       if (player.root) player.root.position.copy(player.position);
       return;
@@ -443,16 +566,41 @@ export class CarjackSystem {
     return district?.getMovementGroundHeight?.(x, z, y) ?? district?.getGroundHeight?.(x, z);
   }
 
-  _pointBlocked(x, z, y) {
+  /** La cubierta protege la calzada de abajo. En el tablero y en el agua acumulada cuenta la humedad. */
+  _agarrePiso(x, y, z) {
+    const humedad = this.game.weather?.wetness ?? 0;
+    if (!(humedad > 0)) return 1;
+    const barrio = this.game.world?.active;
+    const techo = barrio?.rainCover?.heightAt(x, z) ?? -Infinity;
+    if (techo > y + .4 && !barrio.streetPuddles?.surfaceAt(x, y, z)) return 1;
+    return 1 - (1 - CARJACK.wetGrip) * Math.min(humedad, 1);
+  }
+
+  _actualizarLuces(carro) {
+    const { clock, weather } = this.game;
+    carro.setNight?.(clock?.lightsOn ?? clock?.isNight ?? false, weather?.isRaining ?? false, weather?.weather === 'niebla');
+    if (carro.driven) proyectarHazJugador(carro, this._sueloCarro, carro.position.y);
+  }
+
+  _apoyarModelo() {
+    const carro = this.car;
+    if (!carro?.vehicle?.group) return;
+    const giro = carro.vehicle.frontWheelPivots?.[0]?.rotation.y ?? 0;
+    const pose = poseDeApoyo(carro, this._sueloCarro, carro.position.y, this._ruedasApoyo, this._poseApoyo, giro);
+    apoyarModelo(carro, pose, this._ruedasApoyo);
+  }
+
+  _pointBlocked(x, z, y, ignoreCar = this.car) {
     const collisions = this.game.collisions;
-    const hits = b => !!b && x + .4 > b.min.x && x - .4 < b.max.x && z + .4 > b.min.z && z - .4 < b.max.z &&
-      b.max.y > y + .2 && b.min.y < y + 1.6;
+    pedestrian.center.set(x, y + .9, z);
+    pedestrian.getBounds(pedestrianBounds);
+    const hits = entry => horizontalBoxDepth(pedestrian, pedestrianBounds, entry) > 0;
     const candidates = collisions?.queryStatic?.(x - .4, z - .4, x + .4, z + .4, []) ?? [];
-    if (candidates.some(({ box }) => hits(box))) return true;
+    if (candidates.some(hits)) return true;
     // Los carros parqueados, el tráfico y el bus son cajas dinámicas: no se baja dentro de otro vehículo.
     for (const entry of collisions?.dynamicColliders ?? []) {
-      if (entry.vehicle === this.car) continue;
-      if (hits(entry.box)) return true;
+      if (entry.vehicle === ignoreCar) continue;
+      if (hits(entry)) return true;
     }
     // Ni al agua honda del lago, si hay otra puerta en seco.
     return this._waterDepth(x, z, y) > CARJACK.maxWade;
@@ -476,23 +624,23 @@ export class CarjackSystem {
     return ahead >= now;
   }
 
-  /** Metros cuadrados de planta que la carrocería en (x, z) con rumbo h mete dentro de cosas sólidas; 0 si nada. */
-  _bodyOverlap(x, z, y, h) {
+  /** Mayor penetración horizontal en un sólido. Al salir de un solape, cada obstáculo se evalúa por separado. */
+  _bodyOverlap(x, z, y, h, allowEscape = false) {
     const car = this.car, collisions = this.game.collisions;
     if (!collisions) return 0;
-    const e = carExtent(car, h);
-    box.min.set(x - e.x, y + .3, z - e.z);
-    box.max.set(x + e.x, y + 1.5, z + e.z);
-    let area = 0;
-    const add = ({ box: b }) => {
-      if (!(b.max.y > box.min.y && b.min.y < box.max.y)) return;
-      const ox = Math.min(b.max.x, box.max.x) - Math.max(b.min.x, box.min.x);
-      const oz = Math.min(b.max.z, box.max.z) - Math.max(b.min.z, box.min.z);
-      if (ox > 0 && oz > 0) area += ox * oz;
+    setCarBody(body, bounds, car, x, y, z, h);
+    if (allowEscape) setCarBody(previousBody, previousBounds, car, car.position.x, car.position.y, car.position.z, car.group.rotation.y);
+    let deepest = 0;
+    const check = entry => {
+      const depth = horizontalBoxDepth(body, bounds, entry);
+      if (depth <= 0) return;
+      if (allowEscape && depth < horizontalBoxDepth(previousBody, previousBounds, entry) - 1e-7) return;
+      deepest = Math.max(deepest, depth);
     };
-    for (const entry of collisions.queryStatic?.(box.min.x, box.min.z, box.max.x, box.max.z, []) ?? []) add(entry);
-    for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) add(entry);
-    return area;
+    const statics = collisions.queryStatic?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, this._nearby ??= []);
+    for (const entry of statics ?? []) check(entry);
+    for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) check(entry);
+    return deepest;
   }
 
   /**
@@ -500,10 +648,7 @@ export class CarjackSystem {
    * cualquier paso que lo meta menos de lo que ya está metido, pero nunca uno que lo meta más.
    */
   _stepBlocked(nx, nz, ny, h) {
-    const ahead = this._bodyOverlap(nx, nz, ny, h);
-    if (ahead <= 0) return false;
-    const car = this.car;
-    return ahead >= this._bodyOverlap(car.position.x, car.position.z, car.position.y, car.group.rotation.y) - 1e-6;
+    return this._bodyOverlap(nx, nz, ny, h, true) > 0;
   }
 
   _drive(dt, input) {
@@ -515,20 +660,28 @@ export class CarjackSystem {
     const steer = THREE.MathUtils.clamp(-axis.x, -1, 1);
     const handbrake = input.isDown('Space');
 
-    // Aceleración, freno al invertir el sentido, roce y freno de mano.
-    if (throttle > 0) this.speed += (this.speed < 0 ? CARJACK.braking : CARJACK.acceleration) * dt;
-    else if (throttle < 0) this.speed -= (this.speed > 0 ? CARJACK.braking : CARJACK.acceleration * .7) * dt;
-    else this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.drag * dt);
-    if (handbrake) this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), CARJACK.handbrake * dt);
+    if (this.chasis) {
+      this._manejarChasis(dt, throttle, steer, handbrake);
+      this._seguirCarro(dt, input);
+      return;
+    }
+
+    const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
+    const giroAnterior = this.mandos.giro;
+    const { giro, motor, freno, batalla } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
+    this.speed += motor * (motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * dt;
+    const frenado = freno * CARJACK.braking * adherencia + (handbrake ? CARJACK.handbrake * adherencia : 0)
+      + (throttle ? 0 : CARJACK.drag);
+    this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), frenado * dt);
     this.speed = THREE.MathUtils.clamp(this.speed, -CARJACK.reverseSpeed, CARJACK.maxSpeed);
 
-    // La dirección solo gira el carro si avanza; en reversa se invierte.
-    const grip = THREE.MathUtils.clamp(Math.abs(this.speed) / 4, 0, 1);
-    const yawRate = steer * CARJACK.steerRate * grip * Math.sign(this.speed);
-    const h = car.group.rotation.y + yawRate * dt;
+    // Modelo bicicleta: la distancia entre ejes y el ángulo de las ruedas determinan la curva.
     const step = this.speed * dt;
-    const nx = car.position.x + Math.cos(h) * step;
-    const nz = car.position.z - Math.sin(h) * step;
+    const cambioRumbo = step * Math.tan((giroAnterior + giro) / 2) / batalla * adherencia;
+    const h = car.group.rotation.y + cambioRumbo;
+    const rumboMedio = car.group.rotation.y + cambioRumbo / 2;
+    const nx = car.position.x + Math.cos(rumboMedio) * step;
+    const nz = car.position.z - Math.sin(rumboMedio) * step;
     const ground = this._ground(nx, nz, car.position.y);
     const ny = Number.isFinite(ground) ? ground : car.position.y;
 
@@ -545,8 +698,34 @@ export class CarjackSystem {
     } else {
       car.group.rotation.y = h;
       car.position.set(nx, ny, nz);
-      car.animateDrive?.(step, (throttle < 0 && this.speed > 0) || handbrake, { dt, speed: this.speed, steering: steer * .34 });
+      car.animateDrive?.(step, !!freno || handbrake, { dt, speed: this.speed, steering: giro });
+      if (step || giro !== giroAnterior) this._apoyarModelo();
+      this._llantasEnCharcos.actualizar(step);
     }
+    this._seguirCarro(dt, input);
+  }
+
+  _manejarChasis(dt, acelerador, direccion, frenoMano) {
+    const { velocidad, distancia, giro, golpe, agua } = this.chasis.avanzar(dt, { acelerador, direccion, frenoMano });
+    this.speed = velocidad;
+    this._waterToast = Math.max(0, this._waterToast - dt);
+    if (agua && this._waterToast <= 0) {
+      this._toast('No me puedo meter al lago con el carro.', 'warn');
+      this._waterToast = 4;
+    }
+    if (golpe > 6) {
+      this._toast('¡Me estrellé!', 'warn');
+      const stats = this.game.stats;
+      if (stats) stats.salud = Math.max(1, stats.salud - Math.round(golpe * .4));
+    }
+    const frenando = frenoMano || this.mandos.freno > 0;
+    this.car.animateDrive?.(distancia, frenando, { dt, speed: velocidad, steering: giro });
+    this._llantasEnCharcos.actualizar(distancia);
+  }
+
+  _seguirCarro(dt, input) {
+    const car = this.car;
+    proyectarHazJugador(car, this._sueloCarro, this.chasis?.nivel ?? car.position.y);
     this._syncPlayer();
     if (this._dom) this._dom.speed.textContent = `${Math.round(Math.abs(this.speed) * 3.6)} km/h`;
 

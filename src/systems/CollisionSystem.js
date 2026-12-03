@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { SpatialGrid } from '../core/SpatialGrid.js';
+import { OrientedBox } from '../utils/OrientedBox.js';
 
 export class CollisionSystem {
   constructor() {
     this.colliders = []; // { box: THREE.Box3, mesh }
     this.dynamicColliders = [];
+    this.cameraCeilings = new Set();
+    this.cameraOccluders = new Set();
     this._vehicles = new Map();
     this._staticGrid = new SpatialGrid();
     this._staticOrder = new Map();
@@ -12,7 +15,6 @@ export class CollisionSystem {
     this._moveCandidates = [];
     this._cameraCandidates = [];
     this._occlusionCandidates = [];
-    this._extent = new THREE.Vector3();
   }
 
   /** Registra un mesh como sólido. size opcional para hitbox custom. */
@@ -29,7 +31,22 @@ export class CollisionSystem {
 
   clear() {
     this.colliders = []; this.dynamicColliders = []; this._vehicles.clear();
+    this.cameraCeilings.clear();
+    this.cameraOccluders.clear();
     this.invalidateStaticIndex(); this._staticGrid.clear(); this._staticOrder.clear(); this._fallGrid.clear();
+  }
+
+  /** Volumen bajo un cielo raso que limita la altura de la cámara. */
+  addCameraCeiling(box) {
+    this.cameraCeilings.add(box);
+    return () => this.cameraCeilings.delete(box);
+  }
+
+  /** Volumen visual que acorta el brazo de cámara sin entrar en el índice de colisiones. */
+  addCameraOccluder(box, approach = .84, minimumArm) {
+    const cover = { box, approach, minimumArm };
+    this.cameraOccluders.add(cover);
+    return () => this.cameraOccluders.delete(cover);
   }
 
   /** Lo que ocupa sitio sin detener a nadie (una banca, un bolardo, una zorra). No cuenta para caminar ni para la cámara. */
@@ -84,7 +101,7 @@ export class CollisionSystem {
     return candidates.some(intersects) || this.dynamicColliders.some(intersects);
   }
 
-  /** Cajas simples; el bus conserva además orientación para la colisión precisa. */
+  /** Cada vehículo conserva sus ejes locales y una envolvente mundial para buscarlo. */
   setVehicles(cars = [], bus = null) {
     const present = new Set(cars);
     const buses = new Set([bus].flat().filter(Boolean));
@@ -92,36 +109,20 @@ export class CollisionSystem {
     for (const vehicle of this._vehicles.keys()) if (!present.has(vehicle)) this._vehicles.delete(vehicle);
     this.dynamicColliders.length = 0;
     for (const vehicle of present) {
+      // El articulado espera fuera de servicio en el extremo de la troncal hasta que puede aparecer.
+      if (buses.has(vehicle) && vehicle.group.visible === false) continue;
       let entry = this._vehicles.get(vehicle);
       if (!entry) { entry = { vehicle, box: new THREE.Box3() }; this._vehicles.set(vehicle, entry); }
       const isBus = buses.has(vehicle);
-      if (isBus) {
-        entry.obb ??= { center: new THREE.Vector3(), halfSize: new THREE.Vector3(), quaternion: new THREE.Quaternion(),
-          inverse: new THREE.Quaternion(), axes: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] };
-        const o = entry.obb;
-        o.quaternion.copy(vehicle.group.quaternion); o.inverse.copy(o.quaternion).invert();
-        o.halfSize.set(vehicle.width / 2, 3.5 / 2, vehicle.length / 2);
-        o.center.set(0, o.halfSize.y, 0).applyQuaternion(o.quaternion).add(vehicle.position);
-        o.axes[0].set(1,0,0).applyQuaternion(o.quaternion);
-        o.axes[1].set(0,1,0).applyQuaternion(o.quaternion);
-        o.axes[2].set(0,0,1).applyQuaternion(o.quaternion);
-        const extent = this._extent.set(0, 0, 0);
-        for (let i = 0; i < 3; i++) {
-          const axis = o.axes[i], half = o.halfSize.getComponent(i);
-          extent.x += Math.abs(axis.x) * half; extent.y += Math.abs(axis.y) * half; extent.z += Math.abs(axis.z) * half;
-        }
-        entry.box.min.copy(o.center).sub(extent); entry.box.max.copy(o.center).add(extent);
-        this.dynamicColliders.push(entry);
-        continue;
-      }
-      delete entry.obb;
-      const c = isBus ? Math.abs(Math.sin(vehicle.group.rotation.y)) : Math.abs(Math.cos(vehicle.group.rotation.y));
-      const s = isBus ? Math.abs(Math.cos(vehicle.group.rotation.y)) : Math.abs(Math.sin(vehicle.group.rotation.y));
-      const halfX = (c * vehicle.length + s * vehicle.width) / 2;
-      const halfZ = (s * vehicle.length + c * vehicle.width) / 2;
-      const p = vehicle.position;
-      entry.box.min.set(p.x - halfX, p.y, p.z - halfZ);
-      entry.box.max.set(p.x + halfX, p.y + (isBus ? 3 : 1.65), p.z + halfZ);
+      entry.isBus = isBus;
+      const obb = entry.obb ??= new OrientedBox();
+      // +X es el frente de un carro, −Z el del articulado.
+      obb.halfSize.set((isBus ? vehicle.width : vehicle.length) / 2, (isBus ? 3.5 : 1.65) / 2,
+        (isBus ? vehicle.length : vehicle.width) / 2);
+      if (vehicle.group.quaternion) obb.setRotation(vehicle.group.quaternion);
+      else obb.setYaw(vehicle.group.rotation.y);
+      obb.center.copy(vehicle.position).addScaledVector(obb.axes[1], obb.halfSize.y);
+      obb.getBounds(entry.box);
       this.dynamicColliders.push(entry);
     }
   }
@@ -136,7 +137,11 @@ export class CollisionSystem {
     for (const entry of this.dynamicColliders) {
       const { box, obb } = entry;
       if (pos.y > box.max.y || pos.y + 1.6 < box.min.y) continue;
-      if (obb) { this._pushFromOriented(pos, radius, obb); continue; }
+      if (pos.x <= box.min.x - radius || pos.x >= box.max.x + radius ||
+          pos.z <= box.min.z - radius || pos.z >= box.max.z + radius) continue;
+      // A pie se conserva el deslizamiento por los costados del tráfico. La dirección
+      // al volante sí prueba ambas carrocerías en sus propios ejes.
+      if (obb && entry.isBus !== false) { this._pushFromOriented(pos, radius, obb); continue; }
       const x0 = box.min.x - radius, x1 = box.max.x + radius;
       const z0 = box.min.z - radius, z1 = box.max.z + radius;
       if (pos.x <= x0 || pos.x >= x1 || pos.z <= z0 || pos.z >= z1) continue;
@@ -157,19 +162,20 @@ export class CollisionSystem {
     const epsilon = 1e-7;
     const start = pos[axis];
     let end = start + delta;
-    for (const { box, vehicle, layered, obb } of this._movementColliders(pos, radius, axis, delta)) {
+    for (const { box, vehicle, isBus, layered, obb } of this._movementColliders(pos, radius, axis, delta)) {
       if ((vehicle || layered) && (pos.y > box.max.y || pos.y + 1.6 < box.min.y)) continue;
-      if (obb) {
-        const movement = new THREE.Vector3(); movement[axis] = end - start;
-        const t = this._orientedSweep(pos, movement, radius, obb);
-        if (t !== null) end = start + (end - start) * Math.max(0, t - epsilon);
-        continue;
-      }
       // El contacto tangencial no es penetración (incluye error de coma flotante).
       if (pos[other] <= box.min[other] - radius + epsilon ||
           pos[other] >= box.max[other] + radius - epsilon) continue;
       const min = box.min[axis] - radius;
       const max = box.max[axis] + radius;
+      if (obb && isBus !== false) {
+        if (Math.max(start, end) < min || Math.min(start, end) > max) continue;
+        const movement = new THREE.Vector3(); movement[axis] = end - start;
+        const t = this._orientedSweep(pos, movement, radius, obb);
+        if (t !== null) end = start + (end - start) * Math.max(0, t - epsilon);
+        continue;
+      }
       if (delta > 0 && start <= min + epsilon && end > min) {
         end = Math.max(start, min);
       } else if (delta < 0 && start >= max - epsilon && end < max) {
