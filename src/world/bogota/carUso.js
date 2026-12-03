@@ -300,20 +300,25 @@ export function leerPolvo(shader, mugre = 1, matiz = SIN_MATIZ) {
 export function polvoDeCalle(shader, uso = 0) {
   // Un valor por material y un solo programa: 0 es el carro cuidado; 1, el que lleva años en la calle.
   shader.uniforms.uUsoRin = { value: uso };
+  shader.uniforms.uMojado = streetWetness;
   shader.vertexShader = `varying float vPerfilLlanta;\n${shader.vertexShader}`
     .replace('#include <color_vertex>', `#include <color_vertex>
       vPerfilLlanta = -vColor.a;
-      vColor.a = max( 0., vColor.a );`);
-  shader.fragmentShader = `uniform float uUsoRin;\nvarying float vPerfilLlanta;\n${shader.fragmentShader}`
+      vColor.a = vPerfilLlanta >= 4. ? vPerfilLlanta - 4. : max( 0., vColor.a );`);
+  shader.fragmentShader = `uniform float uUsoRin;\nuniform float uMojado;\nvarying float vPerfilLlanta;\n${shader.fragmentShader}`
     .replace('#include <color_fragment>', /* glsl */`#include <color_fragment>
       float usoBajo = 1. - smoothstep( .04, .74, vSunFieldPos.y );
       usoBajo *= .35 + .65 * usoBajo;
+      float interiorRin = step( 3.5, vPerfilLlanta );
+      usoBajo *= 1. - .94 * interiorRin;
       // Rin de acero y parachoques sin cromo en los carros con años: el metal bajo se vuelve gris y opaco.
       float usoAcero = uUsoRin * smoothstep( .3, .7, vColor.a ) * ( 1. - smoothstep( .72, .86, vSunFieldPos.y ) );
       diffuseColor.rgb *= 1. - .55 * usoAcero;
-      float caucho = step( .5, vPerfilLlanta );
+      float caucho = step( .5, vPerfilLlanta ) * ( 1. - interiorRin );
+      float cauchoMojado = caucho * uMojado;
       vec3 polvo = mix( vec3( .2, .165, .125 ), vec3( .067, .059, .049 ), caucho );
-      diffuseColor.rgb = mix( diffuseColor.rgb, polvo, usoBajo * ( .4 + .2 * uUsoRin ) * ( 1. - .35 * caucho ) );
+      diffuseColor.rgb = mix( diffuseColor.rgb, polvo, usoBajo * ( .4 + .2 * uUsoRin ) * ( 1. - .35 * caucho ) * ( 1. - .65 * cauchoMojado ) );
+      diffuseColor.rgb *= 1. - .17 * cauchoMojado;
       // Dos nervios moldeados en el flanco; el filtro los funde cuando ocupan menos de un píxel.
       float radioLlanta = vPerfilLlanta - 1., pixelLlanta = max( .002, fwidth( radioLlanta ) );
       float bordeLlanta = min( abs( radioLlanta - .22 ), abs( radioLlanta - .73 ) );
@@ -323,6 +328,8 @@ export function polvoDeCalle(shader, uso = 0) {
       metalnessFactor *= 1. - usoBajo * .8;
       roughnessFactor = mix( roughnessFactor, .66, usoAcero );
       metalnessFactor *= 1. - .6 * usoAcero;
+      // La película de agua brilla más en el flanco liso que en los tacos de la banda.
+      roughnessFactor = mix( roughnessFactor, mix( .36, .47, smoothstep( .65, 1., radioLlanta ) ), cauchoMojado );
       #include <normal_fragment_begin>`);
 }
 

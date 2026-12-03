@@ -4,6 +4,10 @@ La flota conserva los recorridos y las reglas de circulación del juego. Cada ca
 
 ## Carros, taxis y patrullas
 
+En el citadino, la manija trasera queda arriba, junto al vidrio, y los faros altos acompañan el capó corto. En el sedán, el parabrisas da paso a un techo más largo y el baúl sobresale de la cabina. Ambas carrocerías circulan también como taxi.
+
+La camioneta compacta tiene portón cerrado, ventanas de custodia y barras de techo. La camioneta de trabajo lleva cuatro puertas y un platón abierto y separado de la cabina. En la sala de vehículos se pueden comparar de costado y desde atrás.
+
 Por la ciudad circulan diez tipos de vehículo, los que más se ven en una calle de Bogotá:
 
 | Identificador | Qué es | Caja física, largo × ancho × alto (m) | Rasgos |
@@ -53,7 +57,7 @@ La carrocería tiene filas muy juntas en la línea de hombro y en el pliegue baj
 
 El capó del sedán noventero, el sedán popular, el citadino y la camioneta negra tiene dos nervaduras estampadas. El canal sigue la chapa y se desvanece antes de la junta delantera. Al pasar un farol, la laca recoge un reflejo más definido en el panel limpio y más ancho sobre el polvo.
 
-Las defensas del noventero envuelven las esquinas hasta el costado. Sus rines de acero tienen ocho perforaciones que dejan ver el disco del freno detrás de la copa y cuatro tuercas en relieve. Los taxis llevan una tapa abombada con aberturas curvas. En ambas ruedas el caucho conserva su tono oscuro junto al piso, con polvo en el flanco y dos nervios de molde.
+Las defensas del noventero envuelven las esquinas hasta el costado. Sus rines de acero tienen ocho perforaciones que dejan ver el disco del freno detrás de la copa y cuatro tuercas en relieve. El citadino lleva un rin de chapa con ocho aberturas y cuatro fijaciones. En el sedán, las cuatro fijaciones quedan en el centro de una tapa plateada con siete brazos bifurcados. En los neumáticos, los tacos y tres canales longitudinales siguen la circunferencia. Al mojarse, el flanco pierde el velo de polvo y refleja más luz que la banda de rodadura.
 
 El esmalte cambia de acabado según el tono, siempre con el mismo material por carro: el blanco es sólido y no llega a 1,0 para no quemarse, la plata y el gris son metálicos, el negro vive de su reflejo y los colores llevan algo de metal bajo la laca. Todo debe leerse igual en calidad baja, sin mapas de sombra. Todo se genera por código; en Node las texturas quedan vacías y los modelos se pueden construir y medir igual.
 

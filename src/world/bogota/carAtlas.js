@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { drawOptics } from './carLamps.js';
 import { drawUpholstery } from './carUpholstery.js';
+import { drawWheelAtlas } from './carWheelAtlas.js';
 import { BUS_LIBREAS, TAXI_EMPRESAS, drawBusConduzco, drawBusDoor, drawBusLivery, drawBusRoute, drawTaxiCompany, drawTaxiDoor, drawTaxiRoof, drawTaxiSign } from './carLibreas.js';
 
 export const ATLAS_SIZE = 1024;
@@ -118,9 +119,11 @@ export const RECT = Object.freeze({
   fog: [512, 704, 64, 64],
   grilleLamas: [576, 704, 224, 64],
   grilleMalla: [800, 704, 224, 64],
-  rimAleacion: [0, 768, 128, 128],
-  rimRadios: [128, 768, 128, 128],
-  rimTapa: [256, 768, 128, 128],
+  brake: [0, 768, 128, 128],
+  tire: [128, 768, 128, 128],
+  hubFour: [256, 768, 64, 64],
+  hubFive: [320, 768, 64, 64],
+  hubSix: [256, 832, 64, 64],
   rimAcero: [384, 768, 128, 128],
   rimBuseta: [512, 768, 128, 128],
   route0: [640, 768, 256, 64],
@@ -473,88 +476,6 @@ function drawClassicGrille(ctx, [x, y, w, h]) {
   ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
 }
 
-function drawRim(ctx, [x, y, w, h], style) {
-  const cx = x + w / 2, cy = y + h / 2, R = w / 2;
-  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-  ctx.fillStyle = '#0b0c0e'; ctx.fillRect(x, y, w, h);
-  const metal = (r0, r1) => {
-    const g = ctx.createRadialGradient(cx, cy, r0, cx, cy, r1);
-    g.addColorStop(0, '#dfe2e5'); g.addColorStop(.5, '#b2b7bc'); g.addColorStop(1, '#868c92');
-    return g;
-  };
-  if (style === 'aleacion' || style === 'radios') {
-    // Disco de freno oscuro detrás de los rayos: la profundidad la da el contraste.
-    const d = ctx.createRadialGradient(cx, cy, R * .2, cx, cy, R * .78);
-    d.addColorStop(0, '#2c2e31'); d.addColorStop(.75, '#34363a'); d.addColorStop(1, '#101114');
-    ctx.fillStyle = d; ctx.beginPath(); ctx.arc(cx, cy, R * .92, 0, Math.PI * 2); ctx.fill();
-    const n = style === 'aleacion' ? 5 : 7;
-    ctx.fillStyle = metal(R * .1, R);
-    for (let i = 0; i < n; i++) {
-      const a = i * Math.PI * 2 / n - Math.PI / 2;
-      ctx.save(); ctx.translate(cx, cy); ctx.rotate(a);
-      const half = style === 'aleacion' ? .13 : .085;
-      ctx.beginPath();
-      ctx.moveTo(R * .16, -R * half * 1.3); ctx.lineTo(R * .9, -R * half * .8); ctx.lineTo(R * .9, R * half * .8); ctx.lineTo(R * .16, R * half * 1.3);
-      ctx.closePath(); ctx.fill();
-      ctx.restore();
-    }
-    ctx.strokeStyle = '#9ca1a7'; ctx.lineWidth = R * .1; ctx.beginPath(); ctx.arc(cx, cy, R * .92, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = metal(0, R * .26); ctx.beginPath(); ctx.arc(cx, cy, R * .25, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#26282b'; ctx.beginPath(); ctx.arc(cx, cy, R * .12, 0, Math.PI * 2); ctx.fill();
-  } else if (style === 'tapa') {
-    // Tapa abombada de plástico plateado, con ocho huecos curvos que dejan entrever el rin de acero.
-    const silver = ctx.createRadialGradient(cx, cy, R * .07, cx, cy, R);
-    for (const [t, tone] of [[0, '#a9adae'], [.37, '#b9bcbb'], [.44, '#878d8e'], [.52, '#c3c7c7'], [.82, '#a9afb0'], [.88, '#757c7e'], [.95, '#c4c7c6'], [1, '#6e7375']]) silver.addColorStop(t, tone);
-    ctx.fillStyle = silver; ctx.beginPath(); ctx.arc(cx, cy, R * .99, 0, Math.PI * 2); ctx.fill();
-    for (let i = 0; i < 8; i++) {
-      const a = i * Math.PI / 4;
-      ctx.save(); ctx.translate(cx, cy); ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(R * .47, -R * .052);
-      ctx.quadraticCurveTo(R * .53, -R * .15, R * .77, -R * .16);
-      ctx.quadraticCurveTo(R * .86, -R * .135, R * .835, R * .115);
-      ctx.quadraticCurveTo(R * .81, R * .18, R * .73, R * .14);
-      ctx.quadraticCurveTo(R * .61, R * .07, R * .49, R * .07); ctx.closePath();
-      ctx.strokeStyle = '#777e80'; ctx.lineWidth = R * .056; ctx.stroke();
-      ctx.fillStyle = '#26292a'; ctx.fill();
-      ctx.strokeStyle = '#54595a'; ctx.lineWidth = R * .026;
-      ctx.beginPath(); ctx.moveTo(R * .55, -R * .095); ctx.quadraticCurveTo(R * .64, -R * .12, R * .77, -R * .12); ctx.stroke();
-      ctx.restore();
-    }
-    for (let i = 0; i < 4; i++) {
-      const a = (i + .5) * Math.PI / 2, bx = cx + R * .29 * Math.cos(a), by = cy + R * .29 * Math.sin(a);
-      ctx.fillStyle = '#606567'; ctx.beginPath(); ctx.arc(bx, by, R * .08, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#b6b9b8'; ctx.beginPath();
-      for (let k = 0; k < 6; k++) { const face = k * Math.PI / 3, px = bx + R * .052 * Math.cos(face), py = by + R * .052 * Math.sin(face); if (k) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
-      ctx.closePath(); ctx.fill();
-    }
-    ctx.strokeStyle = '#777d7f'; ctx.lineWidth = 1.25;
-    ctx.beginPath(); ctx.arc(cx, cy, R * .17, 0, Math.PI * 2); ctx.stroke();
-  } else if (style === 'acero') {
-    // Copa de acero pintada, con perforaciones y copita central.
-    const g = ctx.createRadialGradient(cx, cy, R * .1, cx, cy, R);
-    g.addColorStop(0, '#6d7176'); g.addColorStop(.7, '#55595e'); g.addColorStop(1, '#2f3236');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R * .98, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#0c0d0f';
-    for (let i = 0; i < 8; i++) {
-      const a = i * Math.PI * 2 / 8;
-      ctx.beginPath(); ctx.ellipse(cx + Math.cos(a) * R * .66, cy + Math.sin(a) * R * .66, R * .105, R * .085, a, 0, Math.PI * 2); ctx.fill();
-    }
-    const cap = ctx.createRadialGradient(cx - R * .08, cy - R * .08, 1, cx, cy, R * .36);
-    cap.addColorStop(0, '#fbfbfb'); cap.addColorStop(.6, '#c7ccd1'); cap.addColorStop(1, '#6e7378');
-    ctx.fillStyle = cap; ctx.beginPath(); ctx.arc(cx, cy, R * .36, 0, Math.PI * 2); ctx.fill();
-  } else {
-    // Rin de buseta: disco pesado con tuercas.
-    ctx.fillStyle = '#7e8387'; ctx.beginPath(); ctx.arc(cx, cy, R * .98, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#16181b';
-    for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; ctx.beginPath(); ctx.ellipse(cx + Math.cos(a) * R * .68, cy + Math.sin(a) * R * .68, R * .11, R * .08, a, 0, Math.PI * 2); ctx.fill(); }
-    ctx.fillStyle = '#3b3e42'; ctx.beginPath(); ctx.arc(cx, cy, R * .4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#c9cdd1';
-    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; ctx.beginPath(); ctx.arc(cx + Math.cos(a) * R * .3, cy + Math.sin(a) * R * .3, R * .035, 0, Math.PI * 2); ctx.fill(); }
-  }
-  ctx.restore();
-}
-
 export function drawAtlas(ctx) {
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, ATLAS_SIZE, ATLAS_HEIGHT);
   // Faros de día sobre fondo oscuro: un fondo blanco se colaría en los mipmaps y los aclararía de lejos.
@@ -598,8 +519,7 @@ export function drawAtlas(ctx) {
   ctx.fillStyle = fogLens; ctx.beginPath(); ctx.arc(fgx + fgw / 2, fgy + fgh / 2, fgw * .27, 0, Math.PI * 2); ctx.fill();
   drawGrille(ctx, RECT.grilleLamas, 'lamas'); drawGrille(ctx, RECT.grilleMalla, 'malla');
   drawClassicGrille(ctx, RECT.grilleClasica);
-  drawRim(ctx, RECT.rimAleacion, 'aleacion'); drawRim(ctx, RECT.rimRadios, 'radios');
-  drawRim(ctx, RECT.rimTapa, 'tapa'); drawRim(ctx, RECT.rimAcero, 'acero'); drawRim(ctx, RECT.rimBuseta, 'buseta');
+  drawWheelAtlas(ctx, RECT);
   // Calcomanía de taxi en el vidrio trasero y tapicerías de los particulares.
   const [kx, ky, kw, kh] = RECT.sticker;
   ctx.fillStyle = '#f2c417'; ctx.fillRect(kx, ky, kw, kh);

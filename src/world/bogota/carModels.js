@@ -8,8 +8,10 @@ import { RECT, rectUv, dayDrop, dayHeadRect } from './carAtlas.js';
 import { BUS_ESCAPE, BUS_NUMERO, BUS_PAINTS, DAMERO_ALTO, TAXI_YELLOWS, conAzarPropio, esTaxi, pintarDamero, pintarLibreaBuseta, pintarMugreBuseta, pintarPanelesBuseta, rutaDe } from './carLibreas.js';
 import { COLOR, PATCH_FLAG, patchAround, patchOutline, patchSide, patchTop, seamLine, box, bar, tube, addGrid, addGeo } from './carParts.js';
 import { OPTICS } from './carLamps.js';
+import { addSuvWindows } from './carSuvWindows.js';
 import { TECHO, TUBOS, TUBO_LARGO } from './pasajerosBuseta.js';
 import { addBusetaInterior } from './BusetaInterior.js';
+import { pickupDetail, pickupParts } from './carPickup.js';
 
 // Canales de lámpara del material de luces.
 // PLATE (10) desplaza la UV a la celda de placa del carro; ROUTE (27) al tablero de su ruta y se enciende como SIGN.
@@ -233,12 +235,22 @@ export function addKindParts(k, kind) {
   const { body, b, spec } = k;
   if (kind === 'taxi') {
     const rx = spec.taxiRoofX ?? (spec.windshield[0] - .45);
-    // El acrílico del capacete se recoge hacia el techo y curva sus hombros. Las cinco caras comparten el canal del aviso.
-    const y = body.topY(rx, 0), signW = .63, zSteps = [-1, -.81, 0, .81, 1];
-    box(b.trim, [.27, .048, signW + .06], [rx, y + .016, 0], { color: COLOR.trim });
+    // La peana de caucho apoya sobre la comba del techo. La carcasa más ancha y baja le corresponde al sedán.
+    const y = body.topY(rx, 0), sedan = spec.id === 'sedanPopular';
+    const signW = sedan ? .684 : .574, signH = sedan ? .151 : .180, zSteps = [-1, -.84, 0, .84, 1];
+    const foot = new THREE.BoxGeometry(1, 1, 1, 1, 1, 4), points = foot.attributes.position;
+    for (let i = 0; i < points.count; i++) {
+      const top = points.getY(i) + .5, t = zSteps[Math.round((points.getZ(i) + .5) * 4)];
+      const z = t * (signW / 2 + .019 - top * .007);
+      const x = rx + points.getX(i) * 2 * (.146 - .033 * t ** 6 - top * .009);
+      points.setXYZ(i, x, top ? y + .025 : body.topY(x, z) - .003, z);
+    }
+    foot.computeVertexNormals();
+    addGeo(b.trim, foot, { color: COLOR.rubber });
     const signPoint = (sx, i, j) => {
-      const z = zSteps[i], h = .178 - .044 * Math.abs(z) ** 4;
-      return [rx + sx * lerp(.118, .076, j), y + .04 + h * j, z * signW / 2 * lerp(1, .93, j)];
+      const z = zSteps[i], shoulder = Math.abs(z) ** 4;
+      const depth = lerp(.121 - .021 * shoulder, sedan ? .064 : .057, j);
+      return [rx + sx * depth, y + .024 + (signH - .053 * shoulder) * j, z * signW / 2 * lerp(1, .925, j)];
     };
     for (const sx of [1, -1]) {
       addGrid(b.lamp, 4, 1, (i, j) => signPoint(sx, i, j), {
@@ -289,13 +301,35 @@ function addLampGeo(batch, geometry, lamp, color) {
 }
 
 /** Defensa envolvente con cantos que se recogen en la chapa y una cara abombada que recoge la luz. */
-function bumper(k, end, { span, bot, top, depth, color = COLOR.plastic, metal = 0, taper = .045 }) {
+function bumper(k, end, { span, bot, top, depth, color = COLOR.plastic, metal = 0, taper = .045, rows = 4 }) {
   const corner = a => (a / span) ** 4 * taper;
   patchAround(k.b.trim, k.body, end, {
     a0: -span, a1: span, bot: a => bot + corner(a), top: a => top - corner(a) * .45,
-    off: .004, bulge: depth, rows: 4, maxStep: .14, metal,
+    off: .004, bulge: depth, rows, maxStep: .14, metal,
     color: (u, v) => color.map(c => c * lerp(.58, 1.12, v)),
   });
+}
+
+/** Canto moldeado de una toma. La cara exterior sale de la defensa y la pared interior baja hasta la rejilla. */
+function recessedIntake(k, name, color, metal = .15) {
+  k.optic(name, { off: .011 });
+  // El primer tramo del contorno está en el eje: la unión de las dos mitades no lleva reborde.
+  const [bottom, ...path] = OPTICS[name].outline;
+  path.push(bottom);
+  const edge = [];
+  for (let i = 1; i < path.length; i++) {
+    const [a0, y0] = path[i - 1], [a1, y1] = path[i];
+    const segments = Math.ceil(Math.hypot(a1 - a0, y1 - y0) / .10);
+    for (let j = 0; j < segments; j++) edge.push([lerp(a0, a1, j / segments), lerp(y0, y1, j / segments)]);
+  }
+  edge.push(path.at(-1));
+  const profile = [[.014, .009], [0, .029], [-.011, .010]];
+  addGrid(k.b.trim, edge.length - 1, 2, (i, j) => {
+    const p = edge[Math.max(0, i - 1)], q = edge[Math.min(edge.length - 1, i + 1)];
+    const da = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(da, dy);
+    const [radius, depth] = profile[j], [a, y] = edge[i];
+    return k.body.around('nose', a === 0 ? 0 : a - radius * dy / length, y + radius * da / length, depth);
+  }, { out: [1, 0, .4], metal: PATCH_FLAG + metal, color: (u, v) => v === 1 ? COLOR.dark : color });
 }
 
 /** El bisel metálico y el vidrio quedan a distintas profundidades en el faro antiguo. */
@@ -349,98 +383,106 @@ function define(s) {
 const taxiYellow = TAXI_YELLOWS;
 
 export const CAR_MODELS = {
-  // Citadino alto y corto, con guardabarros abultados, capó bajo y faros que ascienden hacia los pilares.
+  // Cinco puertas en cuña. El hombro trasero sube hacia la manija escondida al pie del pilar.
   citadino: define({
     sillCut: .092,
-    hoodPress: { root: .75, tip: .52, depth: .025 },
-    noseRake: [.29, .54, 1.15], tailRake: [.10, .56, .85],
-    noseSteps: [[.548, .024]], tailSteps: [[.58, .038]],
-    id: 'citadino', L: 3.64, W: 1.60, H: 1.52, wb: 2.38, r: .29, front: .66, flare: .017,
-    top: [[-1.82, 1.075], [-1.79, 1.175], [-1.68, 1.38], [-1.55, 1.475], [-1.41, 1.505], [-1.14, 1.52], [-.45, 1.52], [-.04, 1.50], [.15, 1.46], [.32, 1.37], [.85, 1.01], [.96, .975], [1.28, .917], [1.55, .864], [1.71, .824], [1.82, .777]],
-    edge: [[-1.82, 1.02], [-1.76, 1.145], [-1.64, 1.345], [-1.50, 1.41], [-1.15, 1.433], [-.42, 1.44], [-.04, 1.416], [.13, 1.382], [.77, .981], [.96, .944], [1.28, .880], [1.55, .823], [1.72, .791], [1.82, .752]],
-    belt: [[-1.82, .98], [-1.62, 1.065], [-1.31, 1.07], [-.90, 1.025], [-.30, .971], [.34, .935], [.77, .951], [1.24, .866], [1.55, .808], [1.82, .745]],
-    shoulder: [[-1.82, .80], [-1.43, .92], [-1.0, .895], [-.25, .817], [.76, .767], [1.15, .748], [1.52, .701], [1.82, .663]],
-    lowLine: [[-1.82, .578], [-1.5, .59], [-1.17, .606], [-.81, .541], [.65, .475], [1.16, .576], [1.52, .543], [1.82, .543]],
-    lowDepth: .014, rocker: .10,
+    hoodPress: { root: .73, tip: .46, depth: .032 },
+    noseRake: [.40, .54, 1.10], tailRake: [.15, .57, .85],
+    noseSteps: [[.606, .027]], tailSteps: [[.605, .032]],
+    id: 'citadino', L: 3.64, W: 1.60, H: 1.52, wb: 2.38, r: .29, front: .66,
+    flare: .031, rearFlare: .047, flareShoulder: .84,
+    top: [[-1.82, 1.04], [-1.76, 1.18], [-1.55, 1.405], [-1.35, 1.48], [-.98, 1.513], [-.57, 1.52], [-.18, 1.505], [.08, 1.465], [.28, 1.377], [.84, .993], [1.0, .958], [1.36, .889], [1.65, .813], [1.82, .760]],
+    edge: [[-1.82, 1.01], [-1.73, 1.16], [-1.52, 1.358], [-1.30, 1.414], [-.93, 1.446], [-.49, 1.453], [-.18, 1.434], [.08, 1.398], [.80, .963], [1.02, .927], [1.40, .851], [1.68, .796], [1.82, .740]],
+    belt: [[-1.82, .98], [-1.58, 1.124], [-1.32, 1.158], [-1.03, 1.102], [-.53, 1.004], [-.12, .949], [.52, .906], [.80, .935], [1.33, .844], [1.82, .730]],
+    shoulder: [[-1.82, .81], [-1.46, .986], [-1.14, .971], [-.73, .897], [-.26, .838], [.38, .782], [1.10, .776], [1.52, .711], [1.82, .656]],
+    lowLine: [[-1.82, .604], [-1.48, .601], [-1.16, .65], [-.78, .555], [-.23, .433], [.52, .397], [1.14, .604], [1.55, .601], [1.82, .603]],
+    lowDepth: .027, rocker: .085, tuck: .948,
     bottom: [[-1.82, .353], [-1.69, .301], [-1.45, .231], [-.95, .211], [.74, .211], [1.42, .242], [1.68, .263], [1.82, .303]],
-    plan: [[-1.82, .94], [-1.29, 1], [-.78, .985], [.32, .972], [1.16, 1], [1.55, .988], [1.82, .938]],
-    noseLen: .64, noseN: 2.65, tailLen: .33, tailN: 3.55,
-    edgeZ: [[-1.82, .58], [-1.65, .69], [-1.49, .624], [-.66, .616], [.13, .598], [.77, .696], [1.19, .735], [1.55, .689], [1.82, .57]],
-    bow: [[-1.82, 0], [-1.67, -.03], [-1.32, -.045], [-.65, 0], [.13, .050], [.77, .112], [1.04, .070], [1.48, .026], [1.82, 0]],
-    windows: [[-1.39, -1.13], [-1.065, -.27], [-.193, .685]], windshield: [.13, .77], backlight: [-1.758, -1.51],
-    keys: [-1.69, -1.47, -.65, .99, 1.55], frameMargin: .025, pillarTop: 'black',
-    crease: .016, wheel: { rim: 'rimTapa', width: .165, depth: .023, spokes: 0 },
-    mirror: { x: .63, y: 1.000 }, wiper: 2,
-    gaps: { doors: [[-.23, .735], [-1.10, -.23]], hood: 1.61, hatch: [-1.78, -1.45], fuel: [-1.38, .92] },
-    interior: { dash: .55, seat: .02, rear: -.78, floor: .36, belt: .96, hw: .70, height: .55, tapiceria: RECT.seatVinilo },
+    plan: [[-1.82, .92], [-1.26, .987], [-.68, .956], [.38, .951], [1.16, .985], [1.51, .969], [1.82, .919]],
+    noseLen: .71, noseN: 2.47, tailLen: .36, tailN: 3.35,
+    edgeZ: [[-1.82, .54], [-1.62, .66], [-1.35, .592], [-.55, .598], [.08, .571], [.80, .685], [1.19, .726], [1.55, .664], [1.82, .54]],
+    bow: [[-1.82, 0], [-1.52, -.047], [-.8, -.012], [.08, .050], [.80, .104], [1.22, .050], [1.82, 0]],
+    windows: [[-1.31, -.29], [-.195, .717]], windshield: [.08, .80], backlight: [-1.74, -1.39],
+    pillarSweep: [[-1.42, 0], [-1.31, .116], [-.92, .055], [-.30, -.091], [-.193, -.092], [.08, 0]],
+    keys: [-.59, 1.50], frameMargin: .024, crown: 2.8,
+    crease: .016, wheel: { rim: 'rimCompacto', width: .165, depth: .023, spokes: 0 },
+    mirror: { x: .64, y: .964 }, wiper: 2,
+    gaps: { doors: [[-.244, .734], [-1.35, -.244]], hood: 1.58, hatch: [-1.77, -1.39], fuel: [-1.53, .938] },
+    interior: { dash: .58, seat: .02, rear: -.78, floor: .36, belt: .93, hw: .70, height: .55, tapiceria: RECT.seatVinilo },
     driver: { x: .03, z: -.34, h: 1.42 },
     parts(k) {
-      k.optic('citadinoHead', { rows: 3, off: .014, bezel: .012 });
+      k.optic('citadinoHead', { rows: 2, off: .014, bezel: .008 });
       k.optic('citadinoGrille', { off: .012 });
-      k.chrome('nose', [[0, .731], [.20, .728], [.254, .709]], .012, .014);
-      k.optic('citadinoIntake', { off: .013 });
+      k.chrome('nose', [[0, .727], [.21, .726], [.337, .748]], .014, .017);
+      recessedIntake(k, 'citadinoIntake', COLOR.silver, .77);
       k.optic('citadinoFog', { off: .014 });
-      k.plateFront(.473, .155, .34, .024);
-      bumper(k, 'nose', { span: .77, bot: .309, top: .353, depth: .037, taper: .018 });
-      k.panel('tail', OPTICS.citadinoTail.outline, { off: .012, rows: 2, color: COLOR.rubber });
-      k.optic('citadinoTail', { rows: 3, off: .020 });
+      k.plateFront(.470, .155, .34, .027);
+      bumper(k, 'nose', { span: .85, bot: .309, top: .360, depth: .033, taper: .019, rows: 2 });
+      k.optic('citadinoTail', { rows: 2, off: .015, bezel: .006 });
       // El portón recoge la placa en la chapa y termina por encima de la defensa negra.
       k.seam('tail', [[.39, 1.091], [.401, .76], [.372, .615], [0, .607]], .008);
       k.platePocket('tail', .714, .17, .34); k.plateRear(.714, .17, .34, .018);
       k.tail({ a0: -.21, a1: .21, top: .935, bot: .903, off: .011, bulge: .012, color: COLOR.dark, rows: 2 });
-      bumper(k, 'tail', { span: .84, bot: .359, top: .51, depth: .035 });
+      bumper(k, 'tail', { span: .84, bot: .359, top: .51, depth: .035, rows: 2 });
       k.reflex(.55, .72, .516, .554);
-      k.rearWiper(); k.spoiler(-1.49, -1.59, .52, 1.50, .030);
-      k.handle(-.02, .887); k.handle(-.91, .959, 'paint', .125);
+      k.rearWiper(); k.spoiler(-1.36, -1.52, .55, 1.50, .035);
+      k.handle(-.09, .879);
+      // En la puerta de atrás la palanca se levanta dentro del marco negro, casi vertical.
+      addGrid(k.b.trim, 1, 3, (i, j) => {
+        const t = j / 3, x = -1.354 + .051 * t + i * .042, y = 1.16 + t * .165;
+        return [x, y, k.body.sideZ(x, y) + (j === 1 || j === 2 ? .017 : .005)];
+      }, { color: COLOR.trim, out: [0, 0, 1] });
       k.repeater(.86, .827);
       k.skirt(-.88, .82, .084);
-      k.exhaust(-1.74, .307, -.43); k.antenna(-1.15, 1.507, 0, .195);
+      k.exhaust(-1.74, .307, -.43); k.antenna(-1.00, 1.512, 0, .18);
     },
   }),
 
-  // Sedán popular: cabina vertical, capó alto y plano, baúl largo y cuadrado, barra cromada en la parrilla.
+  // Sedán de tres volúmenes: luneta tendida, hombros anchos sobre el baúl y base del parabrisas adelantada.
   sedanPopular: define({
     sillCut: 0.079,
-    hoodPress: { root: .77, tip: .58, depth: .023 },
-    noseRake: [.18, .52, .9], tailRake: [.10, .56, .6],
-    noseSteps: [[.70, .016]], tailSteps: [[.625, .022]],
-    id: 'sedanPopular', L: 4.35, W: 1.73, H: 1.52, wb: 2.63, r: .30, front: .82, flare: .007,
-    top: [[-2.175, 1.035], [-2.13, 1.075], [-2.0, 1.095], [-1.40, 1.11], [-.82, 1.455], [-.72, 1.49], [-.4, 1.515], [.1, 1.52], [.35, 1.505], [.52, 1.47], [1.22, 1.03], [1.30, 1.02], [1.7, .985], [1.98, .955], [2.1, .93], [2.175, .90]],
-    edge: [[-2.175, 1.01], [-2.12, 1.045], [-1.5, 1.07], [-1.35, 1.08], [-.79, 1.39], [-.5, 1.415], [.1, 1.425], [.475, 1.385], [1.12, .995], [1.3, .985], [1.7, .95], [1.98, .92], [2.1, .895], [2.175, .875]],
-    belt: [[-2.175, .995], [-2.0, 1.02], [-1.3, 1.03], [-.5, 1.0], [.5, .975], [1.12, .975], [1.4, .96], [2.0, .905], [2.175, .865]],
-    shoulder: [[-2.175, .90], [-1.8, .89], [0, .84], [1.3, .84], [2.0, .79], [2.175, .76]],
-    lowLine: [[-2.175, .625], [-1.75, .625], [-1.3, .62], [-.85, .53], [.9, .51], [1.35, .62], [1.75, .70], [2.175, .70]],
-    bottom: [[-2.175, .46], [-2.05, .30], [-1.7, .24], [-1.0, .2], [.9, .2], [1.7, .22], [2.05, .27], [2.175, .38]],
-    noseLen: .60, noseN: 3.2, tailLen: .34, tailN: 4.2,
-    edgeZ: [[-2.175, .66], [-1.8, .74], [-1.35, .74], [-.79, .655], [.475, .655], [1.12, .75], [1.6, .75], [2.0, .72], [2.175, .6]],
-    bow: [[-2.175, 0], [-1.5, -.05], [-1.0, -.05], [-.4, 0], [.4, .04], [1.1, .10], [1.5, .05], [2.175, 0]],
-    windows: [[-1.14, -.90], [-.82, -.02], [.05, 1.02]], windshield: [.475, 1.12], backlight: [-1.35, -.79],
-    keys: [-2.06, -1.9, 1.98],
-    crease: .007, wheel: { rim: 'rimTapa', width: .185, depth: .018, spokes: 0 },
-    mirror: { x: .94, y: 1.03 }, wiper: 2, taxiDoorTop: .575,
-    gaps: { doors: [[.02, 1.05], [-.86, .02]], hood: 1.96, trunk: -1.40, fuel: [-1.62, .96] },
-    interior: { dash: .92, seat: .25, rear: -.62, floor: .36, belt: 1.0, hw: .78, height: .52, tapiceria: RECT.seat },
-    driver: { x: .27, z: -.38, h: 1.40 },
+    hoodPress: { root: .80, tip: .57, depth: .027 },
+    noseRake: [.25, .59, 1.16], noseRakeLen: .60, tailRake: [.19, .60, .91],
+    noseSteps: [[.68, .018]], tailSteps: [[.657, .028]],
+    id: 'sedanPopular', L: 4.35, W: 1.73, H: 1.52, wb: 2.63, r: .30, front: .82,
+    flare: .021, rearFlare: .025, flareShoulder: .62,
+    top: [[-2.175, .995], [-2.105, 1.052], [-1.94, 1.088], [-1.64, 1.095], [-1.51, 1.124], [-1.24, 1.286], [-1.00, 1.421], [-.82, 1.485], [-.52, 1.515], [-.24, 1.52], [.08, 1.508], [.32, 1.463], [.51, 1.39], [1.13, .996], [1.41, .973], [1.77, .934], [2.04, .888], [2.175, .848]],
+    edge: [[-2.175, .971], [-2.09, 1.025], [-1.87, 1.055], [-1.56, 1.064], [-1.33, 1.170], [-1.11, 1.304], [-.89, 1.393], [-.58, 1.441], [-.22, 1.450], [.06, 1.436], [.32, 1.400], [1.06, .974], [1.41, .948], [1.8, .898], [2.06, .863], [2.175, .826]],
+    belt: [[-2.175, .951], [-1.94, 1.041], [-1.43, 1.047], [-1.1, 1.013], [-.5, .978], [.38, .946], [1.06, .960], [1.44, .940], [2.00, .858], [2.175, .816]],
+    shoulder: [[-2.175, .842], [-1.76, .927], [-1.29, .908], [-.46, .846], [.46, .819], [1.35, .815], [1.90, .777], [2.175, .728]],
+    lowLine: [[-2.175, .652], [-1.77, .653], [-1.3, .665], [-.81, .491], [-.12, .412], [.77, .403], [1.31, .609], [1.78, .675], [2.175, .676]],
+    lowDepth: .019, rocker: .085, tuck: .950,
+    bottom: [[-2.175, .335], [-2.02, .253], [-1.57, .207], [-.84, .194], [.9, .194], [1.7, .218], [2.03, .252], [2.175, .319]],
+    plan: [[-2.175, .942], [-1.85, .984], [-1.29, .992], [-.35, .966], [.56, .969], [1.36, .993], [1.79, .981], [2.175, .944]],
+    noseLen: .65, noseN: 2.84, tailLen: .47, tailN: 3.34,
+    edgeZ: [[-2.175, .61], [-1.87, .725], [-1.52, .737], [-1.25, .677], [-.87, .637], [-.25, .625], [.32, .632], [1.06, .726], [1.46, .761], [1.83, .732], [2.175, .576]],
+    bow: [[-2.175, 0], [-1.53, -.049], [-1.02, -.056], [-.45, 0], [.32, .027], [1.06, .062], [1.48, .030], [2.175, 0]],
+    windows: [[-1.23, -.993], [-.968, -.075], [.035, .947]], windshield: [.32, 1.06], backlight: [-1.49, -.865],
+    pillarSweep: [[-1.49, 0], [-1.23, .15], [-.98, .106], [-.58, .003], [-.075, -.106], [.035, -.105], [.32, 0]],
+    keys: [-1.63, -.54, 1.76], frameMargin: .027, crown: 2.8,
+    crease: .007, wheel: { rim: 'rimTapa', width: .185, depth: .018, spokes: 7 },
+    mirror: { x: .863, y: .996 }, wiper: 2,
+    gaps: { doors: [[-.020, .995], [-1.24, -.020]], hood: 1.96, trunk: -1.50, fuel: [-1.62, .959] },
+    interior: { dash: .78, seat: .15, rear: -.75, floor: .36, belt: .97, hw: .77, height: .52, tapiceria: RECT.seat },
+    driver: { x: .17, z: -.38, h: 1.40 },
     parts(k) {
-      k.optic('sedanPopularHead'); k.optic('sedanPopularGrille');
-      // La barra cromada ancha que cruza la parrilla y un filo fino abajo.
-      k.chrome('nose', [[0, .805], [.372, .80]], .034, .012);
-      k.chrome('nose', [[0, .736], [.31, .742]], .009, .008);
-      k.optic('sedanPopularIntake'); k.optic('sedanPopularFog');
-      k.plateFront(.505);
-      k.nose({ a0: -.80, a1: .80, top: .345, bot: .285, off: .006, color: COLOR.plastic, rows: 1 });
-      k.optic('sedanPopularTail');
-      // Tapa del baúl: bajo los stops corre hasta el parachoques; el hueco de la placa lleva un filo cromado encima.
-      k.seam('tail', [[.442, 1.02], [.442, .645]]);
-      k.platePocket('tail', .665, .17, .34); k.plateRear(.665);
-      k.chrome('tail', [[0, .875], [.44, .875]], .016, .007);
-      k.tail({ a0: -.84, a1: .84, top: .48, bot: .38, off: .007, color: COLOR.plastic, rows: 1 });
-      k.reflex(.60, .78, .505, .535);
-      k.handle(.03, .89); k.handle(-.83, .90);
-      k.repeater(1.18, .84);
-      k.skirt(-.98, .98, .075);
-      k.bocel(-.86, .96, .585, .026);
-      k.exhaust(-2.1, .34, -.5); k.antenna(-.42, 1.51, 0, .22);
+      k.optic('sedanPopularHead', { off: .018 }); k.optic('sedanPopularGrille', { off: .011 });
+      // Dos láminas de la parrilla siguen la V hasta el borde interior de cada faro.
+      k.chrome('nose', [[0, .730], [.19, .735], [.358, .767], [.424, .781]], .018, .019);
+      k.chrome('nose', [[0, .674], [.23, .690], [.343, .717]], .010, .018);
+      recessedIntake(k, 'sedanPopularIntake', COLOR.plastic);
+      k.optic('sedanPopularFog', { off: .012 });
+      k.plateFront(.484, .163, .34, .030);
+      k.optic('sedanPopularTail', { off: .012 });
+      k.seam('tail', [[.433, .985], [.403, .819], [.348, .665], [0, .654]], .007);
+      k.platePocket('tail', .686, .17, .34); k.plateRear(.686, .17, .34, .017);
+      k.tail({ a0: -.27, a1: .27, top: .905, bot: .884, off: .012, bulge: .008, color: COLOR.pocket, rows: 2 });
+      bumper(k, 'tail', { span: .92, bot: .348, top: .420, depth: .021, taper: .025, rows: 2 });
+      k.reflex(.654, .855, .467, .502);
+      k.handle(-.125, .902); k.handle(-1.05, .936);
+      k.repeater(1.14, .811);
+      k.skirt(-.98, .98, .068);
+      k.exhaust(-2.09, .286, -.48); k.antenna(-.65, 1.507, 0, .213);
     },
   }),
 
@@ -534,121 +576,117 @@ export const CAR_MODELS = {
     },
   }),
 
-  // Camioneta compacta: alta y cuadrada, parte baja y arcos de plástico negro, protectores plateados y barras de techo.
+  // Camioneta compacta de cinco puertas: guardabarros de chapa anchos y cristal fijo detrás de la puerta trasera.
   suv: define({
-    sillCut: 0.17,
-    noseRake: [.2, .62, .6], tailRake: [.05, .66, .5],
-    noseSteps: [[.835, .014]], tailSteps: [[.70, .022]],
+    sillCut: .115,
+    noseRake: [.23, .66, 1.12], tailRake: [.11, .61, .90],
+    noseSteps: [[.80, .023]], tailSteps: [[.69, .025]],
     id: 'suv', L: 4.34, W: 1.82, H: 1.68, wb: 2.67, r: .34, front: .84, archGap: .075,
-    top: [[-2.17, 1.18], [-2.13, 1.30], [-2.05, 1.47], [-1.92, 1.60], [-1.78, 1.645], [-1.6, 1.665], [-.8, 1.68], [.1, 1.68], [.4, 1.665], [.58, 1.62], [1.18, 1.17], [1.25, 1.155], [1.6, 1.12], [1.86, 1.09], [2.04, 1.055], [2.17, 1.0]],
-    edge: [[-2.17, 1.15], [-2.11, 1.27], [-2.02, 1.43], [-1.86, 1.545], [-1.66, 1.58], [-1.0, 1.59], [.1, 1.59], [.53, 1.54], [1.08, 1.135], [1.25, 1.115], [1.6, 1.08], [1.86, 1.05], [2.04, 1.015], [2.17, .965]],
-    belt: [[-2.17, 1.13], [-2.0, 1.17], [-1.6, 1.20], [-.5, 1.135], [.5, 1.115], [1.08, 1.12], [1.3, 1.09], [1.86, 1.03], [2.17, .955]],
-    shoulder: [[-2.17, 1.0], [-1.6, 1.0], [0, .96], [1.3, .96], [1.86, .90], [2.17, .87]],
-    lowLine: [[-2.17, .70], [-1.85, .70], [-1.4, .78], [-.93, .64], [.9, .62], [1.33, .78], [1.75, .835], [2.17, .835]],
-    bottom: [[-2.17, .50], [-2.0, .45], [-1.6, .40], [-.9, .33], [.8, .33], [1.7, .40], [2.05, .42], [2.17, .45]],
-    flare: .014, rocker: .12,
-    noseLen: .54, noseN: 3.4, tailLen: .30, tailN: 4.2,
-    edgeZ: [[-2.17, .72], [-2.0, .80], [-1.66, .73], [-.4, .715], [.53, .705], [1.08, .79], [1.6, .79], [1.9, .76], [2.17, .62]],
-    bow: [[-2.17, 0], [-2.0, -.03], [-1.7, -.04], [-1.0, 0], [.4, .05], [1.05, .10], [1.5, .05], [2.17, 0]],
-    windows: [[-1.60, -1.30], [-1.22, -.30], [-.22, .96]], windshield: [.53, 1.08], backlight: [-2.03, -1.84],
-    keys: [-1.78],
-    crease: .009, wheel: { rim: 'rimAleacion', width: .215, depth: .03, spokes: 5, rimRatio: .68 },
+    top: [[-2.17, 1.10], [-2.115, 1.205], [-1.95, 1.415], [-1.76, 1.575], [-1.54, 1.605], [-.95, 1.625], [-.22, 1.634], [.15, 1.607], [.32, 1.55], [.72, 1.345], [1.12, 1.165], [1.55, 1.143], [1.84, 1.11], [2.05, 1.065], [2.17, 1.025]],
+    edge: [[-2.17, 1.078], [-2.115, 1.176], [-1.95, 1.371], [-1.76, 1.51], [-1.54, 1.542], [-1.06, 1.564], [-.30, 1.567], [.12, 1.528], [.35, 1.474], [.73, 1.286], [1.12, 1.126], [1.58, 1.102], [1.88, 1.077], [2.17, .995]],
+    belt: [[-2.17, 1.065], [-1.91, 1.181], [-1.55, 1.255], [-1.35, 1.197], [-1.13, 1.159], [-.28, 1.12], [.78, 1.078], [1.12, 1.104], [1.55, 1.075], [2.17, .984]],
+    shoulder: [[-2.17, .868], [-1.72, .987], [-1.33, 1.038], [-.70, .991], [.02, .964], [.72, .952], [1.30, 1.021], [1.62, 1.012], [2.17, .88]],
+    lowLine: [[-2.17, .687], [-1.81, .69], [-1.55, .816], [-1.12, .806], [-.84, .485], [-.61, .462], [.76, .452], [.97, .792], [1.43, .848], [1.77, .796], [2.17, .803]],
+    bottom: [[-2.17, .404], [-1.91, .344], [-1.34, .327], [-.90, .314], [.90, .314], [1.34, .33], [1.88, .344], [2.17, .376]],
+    plan: [[-2.17, .923], [-1.76, .944], [-1.34, .954], [-.82, .937], [.60, .933], [1.33, .951], [1.75, .95], [2.17, .918]],
+    flare: .060, rearFlare: .069, flareShoulder: .65, lowDepth: .013, rocker: .08, tuck: .956,
+    hoodPress: { root: .81, tip: .66, depth: .026 },
+    noseLen: .57, noseN: 3.5, tailLen: .39, tailN: 3.9,
+    edgeZ: [[-2.17, .70], [-2.02, .756], [-1.76, .68], [-1.40, .672], [-.28, .686], [.30, .687], [1.12, .757], [1.60, .782], [1.88, .762], [2.17, .66]],
+    bow: [[-2.17, 0], [-2.03, -.042], [-1.76, -.030], [-1.2, 0], [.25, .045], [1.10, .08], [1.60, .015], [2.17, 0]],
+    windows: [[-1.5475, -1.1325], [-.981, -.284], [-.086, .913]], frameMargin: 0, pillar: 'paint',
+    pillarSweep: [[-1.757, 0], [-1.5475, .105], [-1.1325, .112], [-.981, .113], [-.284, -.058], [-.086, -.089], [.31, 0]],
+    windshield: [.286, 1.1225], backlight: [-2.1154, -1.757], backlightFrit: .046,
+    crease: .008, wheel: { rim: 'rimAleacion', width: .215, depth: .03, spokes: 5, rimRatio: .68 },
     mirror: { x: .88, y: 1.17 }, wiper: 2,
-    gaps: { doors: [[-.26, 1.0], [-1.26, -.26]], hood: 1.84, hatch: [-2.1, -1.78], fuel: [-1.62, 1.08] },
+    gaps: { doors: [[-.15, .914], [-1.02, -.15]], hood: 2.04, hatch: [-2.115, -1.738], fuel: [-1.67, .987] },
     interior: { dash: .84, seat: .15, rear: -.78, floor: .48, belt: 1.14, hw: .82, height: .56 },
     driver: { x: .17, z: -.40, h: 1.58 },
+    cells({ paintRows, R, CELL }) {
+      const windows = this.windows;
+      paintRows(windows[0][0], windows[2][1], R.BELT, R.E, CELL.PAINT);
+      for (const [x0, x1] of windows) paintRows(x0, x1, R.GL, R.GH, CELL.SKIP);
+    },
     parts(k) {
-      k.optic('suvHead'); k.optic('suvGrille');
-      k.chrome('nose', [[0, .90], [.455, .90]], .022, .012);
-      // Parte baja negra que sube a encontrarse con los arcos y protector plateado al centro.
-      k.panel('nose', [[0, .46], [0, .625], [.72, .625], [1.0, .69], [1.09, .62], [1.04, .435], [.85, .425], [.6, .435]], { off: .007 });
-      k.optic('suvIntake', { off: .011 }); k.optic('suvFog', { off: .011 });
-      k.panel('nose', [[0, .46], [0, .54], [.46, .53], [.56, .49], [.46, .45]], { color: COLOR.silver, metal: .75, off: .014, rows: 1 });
-      k.plateFront(.645, .155, .32);
-      k.optic('suvTail');
-      k.seam('tail', [[.525, 1.24], [.525, .725]]);
-      k.platePocket('tail', .80, .17, .34); k.plateRear(.80);
-      k.panel('tail', [[0, .51], [0, .665], [.72, .665], [1.0, .73], [1.12, .67], [1.08, .44], [.85, .46], [.6, .48]], { off: .008 });
-      k.panel('tail', [[0, .51], [0, .59], [.5, .59], [.60, .55], [.5, .49]], { color: COLOR.silver, metal: .75, off: .014 });
-      k.reflex(.66, .86, .59, .625);
-      k.rearWiper(); k.spoiler(-1.80, -1.94, .6, 1.625, .03);
-      k.archTrim(.085);
-      k.skirt(-.98, .96, .15, COLOR.plastic, .012);
-      k.handle(-.12, 1.04, 'trim'); k.handle(-1.1, 1.06, 'trim');
-      k.repeater(1.14, .98);
-      k.roofRails(-1.45, .28, .58);
-      k.exhaust(-2.08, .42, -.52);
+      const { b, body } = k;
+      addSuvWindows(k);
+      k.optic('suvHead'); k.optic('suvGrille', { rows: 1 });
+      for (const y of [.828, .905, .984]) {
+        const end = y > .96 ? .427 : .399;
+        k.panel('nose', [[0, y - .009], [0, y + .011], [end, y + .018], [end, y - .003]],
+          { color: COLOR.chrome, metal: .57, off: .013, rows: 2, bulge: .006 });
+      }
+      // El parachoques tiene una boca ancha bajo la placa, un protector central y alojamientos redondos en las esquinas.
+      k.panel('nose', [[0, .378], [0, .672], [.46, .667], [.61, .623], [.98, .661], [1.045, .58], [1.02, .405], [.84, .392], [.58, .382]], { off: .007 });
+      k.optic('suvIntake', { rows: 1, off: .017 }); k.optic('suvFog', { rows: 1, off: .015 });
+      k.panel('nose', [[0, .383], [0, .454], [.48, .45], [.55, .422], [.48, .388]], { color: COLOR.silver, metal: .55, off: .018 });
+      k.plateFront(.635, .155, .32);
+      k.optic('suvTail', { rows: 2 });
+      k.seam('tail', [[.552, 1.19], [.58, 1.095], [.585, .801], [.525, .718], [.45, .705], [0, .705]]);
+      k.platePocket('tail', .80, .148, .38); k.plateRear(.80, .148, .32);
+      k.panel('tail', [[0, .962], [0, 1.025], [.324, 1.022], [.369, .993], [.353, .962]], { color: COLOR.silver, metal: .76, off: .010 });
+      k.panel('tail', [[0, .413], [0, .604], [.56, .604], [.82, .634], [1.035, .675], [1.06, .62], [.984, .405], [.72, .407]], { off: .009 });
+      k.panel('tail', [[0, .414], [0, .50], [.398, .50], [.47, .461], [.425, .423]], { color: COLOR.silver, metal: .52, off: .017 });
+      k.reflex(.64, .805, .562, .594);
+      k.rearWiper();
+      k.archTrim(.019, COLOR.trim, .008);
+      k.skirt(-.98, .96, .111, COLOR.plastic, .007);
+      // El canto de aluminio se recoge en los extremos, justo antes de cada paso de rueda.
+      const sillEnds = [-.90, -.83, -.58, .62, .83, .90];
+      addGrid(b.trim, sillEnds.length - 1, 2, (i, j) => {
+        const x = sillEnds[i], tip = i === 0 || i === sillEnds.length - 1;
+        const y = body.bottom0(x) + [.021, .049, .066][j], z = body.sideZ(x, y);
+        return [x, y, z + (tip ? .009 : [.027, .046, .014][j])];
+      }, { color: COLOR.silver, metal: .52, out: [0, .3, 1] });
+      k.handle(-.050, 1.025, 'paint'); k.handle(-.902, 1.061, 'paint');
+      k.repeater(1.02, 1.005);
+      // Cada riel sale de dos bases oscuras. El tramo de aluminio deja pasar la luz por debajo.
+      const railSections = [[-1.53, -.017, -.005, .032], [-1.43, -.015, .072, .057], [-1.05, .022, .096, .053],
+        [.05, .022, .096, .053], [.22, -.015, .070, .059], [.34, -.016, -.004, .040]];
+      const rim = [[-1, 0], [-1, .62], [-.65, 1], [.65, 1], [1, .62], [1, 0], [-1, 0]];
+      // Tres piezas por lado conservan también los seis UUID del primer armado en la ciudad sembrada.
+      for (const [from, to, color, metal] of [[0, 2, COLOR.plasticLight, .08], [2, 3, COLOR.silver, .66], [3, 5, COLOR.plasticLight, .08]]) {
+        const cols = to - from, rows = rim.length - 1, right = new THREE.PlaneGeometry(1, 1, cols, rows);
+        for (let j = 0; j <= rows; j++) {
+          const [edge, level] = rim[j];
+          for (let i = 0; i <= cols; i++) {
+            const [x, low, high, w] = railSections[from + i], z = .577 + edge * w;
+            right.attributes.position.setXYZ(j * (cols + 1) + i, x, body.topY(x, z) + lerp(low, high, level), z);
+          }
+        }
+        right.computeVertexNormals();
+        const left = right.clone().scale(1, 1, -1), indices = left.index.array;
+        for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+        addGeo(b.trim, right, { color, metal }); addGeo(b.trim, left, { color, metal });
+      }
+      k.exhaust(-2.06, .367, -.49);
     },
   }),
 
-  // Pick-up de doble cabina: alta sobre su chasis, platón hondo con compuerta, parrilla grande de barras y estribo.
+  // Doble cabina diésel de trabajo. La caja se separa del habitáculo y los hombros ensanchan sobre cada rueda.
   pickup: define({
-    noseRake: [.12, .72, .5], tailRake: [.02, .7, .3],
-    noseSteps: [[.84, .016]], tailSteps: [[.765, .024]],
-    id: 'pickup', L: 5.30, W: 1.85, H: 1.80, wb: 3.08, r: .39, front: .92, archGap: .08,
-    top: [[-2.65, 1.26], [-2.62, 1.285], [-2.55, 1.30], [-.82, 1.31], [-.78, 1.35], [-.72, 1.70], [-.62, 1.77], [-.2, 1.80], [.35, 1.80], [.62, 1.77], [.76, 1.72], [1.40, 1.31], [1.48, 1.295], [1.9, 1.275], [2.3, 1.25], [2.5, 1.22], [2.65, 1.17]],
-    edge: [[-2.65, 1.235], [-2.6, 1.26], [-2.5, 1.27], [-.84, 1.285], [-.80, 1.31], [-.76, 1.60], [-.62, 1.695], [-.2, 1.71], [.35, 1.71], [.70, 1.65], [1.30, 1.27], [1.48, 1.25], [1.9, 1.23], [2.3, 1.205], [2.5, 1.175], [2.65, 1.145]],
-    belt: [[-2.65, 1.22], [-2.5, 1.25], [-.9, 1.27], [-.7, 1.30], [.5, 1.275], [1.30, 1.265], [1.5, 1.23], [2.3, 1.185], [2.65, 1.13]],
-    shoulder: [[-2.65, 1.09], [-2.3, 1.09], [0, 1.08], [1.6, 1.06], [2.3, 1.0], [2.65, .92]],
-    lowLine: [[-2.65, .765], [-2.0, .765], [-1.35, .80], [-.86, .72], [1.2, .70], [1.73, .84], [2.2, .84], [2.65, .84]],
-    bottom: [[-2.65, .60], [-2.5, .56], [-1.9, .50], [-.9, .46], [1.1, .46], [2.1, .46], [2.5, .50], [2.65, .58]],
-    noseLen: .52, noseN: 3.6, tailLen: .12, tailN: 5, flare: .016, rocker: .09,
-    edgeZ: [[-2.65, .84], [-2.5, .88], [-.84, .88], [-.76, .72], [.70, .72], [1.30, .83], [1.9, .84], [2.3, .80], [2.65, .66]],
-    bow: [[-2.65, 0], [-.9, 0], [-.7, -.02], [.1, 0], [.7, .05], [1.3, .09], [1.8, .04], [2.65, 0]],
-    windows: [[-.66, .12], [.20, 1.22]], windshield: [.70, 1.30], backlight: [-.76, -.635], bed: [-2.60, -.82], frameMargin: .02,
-    keys: [-.84, -.72, 1.48, 2.3, -2.55], backlightFrit: .012, crown: 3,
-    crease: .008, wheel: { rim: 'rimAleacion', width: .245, depth: .036, spokes: 6, rimRatio: .6 },
-    mirror: { x: 1.08, y: 1.32 }, wiper: 2, taxiRoofX: 0,
-    gaps: { doors: [[.16, 1.26], [-.70, .16]], hood: 2.32, fuel: [-1.15, 1.14] },
-    interior: { dash: 1.05, seat: .42, rear: -.32, floor: .60, belt: 1.26, hw: .84, height: .58 },
-    driver: { x: .44, z: -.40, h: 1.70 },
-    // Junta entre cabina y platón: son dos piezas, no una sola lámina con el techo cortado.
-    detail(ctx, { sx, sy, seam }) {
-      ctx.beginPath(); ctx.moveTo(sx(-.80), sy(1.30)); ctx.lineTo(sx(-.80), sy(.50)); seam(); seam();
-    },
-    parts(k) {
-      const { body, b } = k;
-      k.optic('pickupHead'); k.optic('pickupGrille');
-      // Barras gruesas de cromo y marco alto de la parrilla.
-      for (const y of [1.018, .93]) k.chrome('nose', [[0, y], [.53, y - .004]], .036, .015);
-      k.chrome('nose', [[0, 1.098], [.505, 1.094]], .018, .01);
-      k.optic('pickupIntake'); k.optic('pickupFog');
-      k.panel('nose', [[0, .47], [0, .50], [.70, .505], [.74, .475], [.70, .47]], { color: COLOR.gray, off: .01 });
-      k.plateFront(.668, .155, .32);
-      k.optic('pickupTail');
-      // Compuerta: línea alta, junta a los lados, hueco de manija y bumper cromado de verdad, separado de ella.
-      k.seam('tail', [[0, 1.215], [.69, 1.215]]);
-      k.seam('tail', [[.692, 1.215], [.692, .79]]);
-      k.seam('tail', [[0, .79], [.69, .79]]);
-      k.tail({ a0: -.15, a1: .15, top: 1.135, bot: 1.075, off: .004, color: COLOR.pocket, rows: 1 });
-      k.tail({ a0: -.115, a1: .115, top: 1.125, bot: 1.098, off: .012, color: COLOR.plastic, rows: 1 });
-      k.chrome('tail', [[0, 1.03], [.58, 1.03]], .012, .006);
-      k.tail({ a0: -.95, a1: .95, top: .765, bot: .63, off: .02, bulge: .012, color: COLOR.chrome, metal: 1, rows: 2 });
-      k.plateRear(.815);
-      k.handle(.08, 1.14, 'chrome'); k.handle(-.60, 1.14, 'chrome');
-      k.repeater(1.45, 1.12);
-      // Platón real: piso, paredes y frente con grosor, abiertos arriba y más hondos que antes.
-      const x0 = -2.60, x1 = -.82, y = .92, floorZ = .78;
-      const yTop = x => body.edge(x);
-      addGrid(b.trim, 6, 1, (i, j) => { const x = x0 + (x1 - x0) * i / 6; return [x, y, j ? floorZ : -floorZ]; }, { color: COLOR.plastic, mirror: false, out: [0, 1, 0] });
-      // Corrugado del piso.
-      for (let i = 0; i < 5; i++) box(b.trim, [x1 - x0 - .1, .014, .05], [(x0 + x1) / 2, y + .01, -.56 + i * .28], { color: COLOR.rubber });
-      addGrid(b.paint, 6, 1, (i, j) => { const x = x0 + (x1 - x0) * i / 6, zI = body.edgeZ(x) * .91; return j ? [x, y, floorZ] : [x, yTop(x) - .002, zI]; }, { color: [.82, .82, .82], out: [0, 0, -1], uv: () => [.0005, .0005] });
-      for (const [x, s] of [[x0 + .001, 1], [x1 - .001, -1]]) {
-        addGrid(b.paint, 2, 1, (i, j) => [x, j ? y : yTop(x) - .002, (i - 1) * (j ? floorZ : body.edgeZ(x) * .91)], { color: [.82, .82, .82], mirror: false, out: [s, 0, 0], uv: () => [.0005, .0005] });
-      }
-      // Chasis a la vista: largueros y eje de atrás. Sin ellos la carrocería alta parece flotar.
-      for (const z of [-.42, .42]) box(b.trim, [4.0, .11, .08], [-.2, .43, z], { color: COLOR.dark });
-      tube(b.trim, [-1.35, .39, -.68], [-1.35, .39, .68], .05, 6, { color: COLOR.dark });
-      box(b.trim, [.3, .24, .3], [-1.35, .39, 0], { color: COLOR.dark });
-      // Estribo tubular.
-      const sy = .44, sz = body.hw(0) + .05;
-      tube(b.trim, [-.84, sy, sz], [1.14, sy, sz], .03, 6, { color: COLOR.silver, metal: .8, mirror: true });
-      bar(b.trim, [-.55, sy + .01, sz - .02], [-.55, sy + .05, sz - .13], .04, .03, { color: COLOR.plastic, mirror: true });
-      bar(b.trim, [.85, sy + .01, sz - .02], [.85, sy + .05, sz - .13], .04, .03, { color: COLOR.plastic, mirror: true });
-      k.archTrim(.05, COLOR.plastic, .008);
-      k.exhaust(-1.6, .48, -.72); k.antenna(1.42, 1.29, -.72, .35);
-    },
+    id: 'pickup', L: 5.30, W: 1.85, H: 1.80, wb: 3.08, r: .39, front: .92, archGap: .083,
+    noseRake: [.22, .69, .63], tailRake: [.10, .68, .63], noseSteps: [[.849, .018]], tailSteps: [[.785, .041]],
+    top: [[-2.65, 1.257], [-2.52, 1.278], [-1.55, 1.282], [-.872, 1.288], [-.848, 1.265], [-.819, 1.29], [-.793, 1.44], [-.674, 1.739], [-.602, 1.778], [-.30, 1.797], [.20, 1.80], [.53, 1.778], [.70, 1.727], [.91, 1.582], [1.325, 1.297], [1.51, 1.29], [2.08, 1.252], [2.45, 1.183], [2.65, 1.127]],
+    edge: [[-2.65, 1.244], [-2.50, 1.264], [-.872, 1.276], [-.848, 1.253], [-.819, 1.278], [-.793, 1.381], [-.674, 1.674], [-.57, 1.723], [-.15, 1.743], [.38, 1.734], [.61, 1.691], [.80, 1.589], [1.30, 1.252], [1.63, 1.231], [2.22, 1.186], [2.65, 1.105]],
+    belt: [[-2.65, 1.213], [-2.45, 1.256], [-.87, 1.263], [-.64, 1.272], [.2, 1.249], [1.19, 1.235], [1.52, 1.205], [2.26, 1.16], [2.65, 1.088]],
+    shoulder: [[-2.65, .791], [-2.36, .744], [-1.65, .713], [-.86, .705], [.82, .688], [1.39, .708], [2.12, .735], [2.65, .793]],
+    bottom: [[-2.65, .575], [-2.48, .545], [-1.8, .47], [-.86, .444], [1.19, .444], [2.13, .495], [2.5, .50], [2.65, .492]],
+    plan: [[-2.65, .95], [-2.36, .982], [-1.35, .985], [-.87, .963], [-.848, .942], [-.819, .967], [.30, .964], [1.16, .970], [1.73, .99], [2.22, .983], [2.65, .945]],
+    noseLen: .443, noseN: 4.1, tailLen: .203, tailN: 5.2, crown: 3.05, shelf: .979, rocker: .09, tuck: .969, crease: .006, sharp: .46,
+    flare: .008, flareShoulder: .4, hoodPress: { root: .76, tip: .59, depth: .022 },
+    edgeZ: [[-2.65, .83], [-2.43, .859], [-.87, .867], [-.819, .828], [-.68, .734], [-.50, .717], [.40, .718], [.72, .736], [1.32, .827], [1.91, .849], [2.32, .804], [2.65, .665]],
+    bow: [[-2.65, 0], [-.83, 0], [-.69, -.018], [-.51, 0], [.51, .015], [.72, .044], [1.32, .061], [1.65, .026], [2.65, 0]],
+    windows: [[-.558, .106], [.192, 1.178]], pillar: 'paint', frameMargin: .016,
+    pillarSweep: [[-.67, 0], [-.558, -.030], [-.36, -.018], [.106, -.027], [.192, -.027], [.80, -.014], [1.30, 0]],
+    windshield: [.696, 1.309], backlight: [-.793, -.656], windshieldFrit: .023, backlightFrit: .007, bed: [-2.565, -.875],
+    keys: [-.848, -.819, .52],
+    wheel: { rim: 'rimAleacion', width: .245, depth: .036, spokes: 6, rimRatio: .6 },
+    mirror: { x: 1.044, y: 1.32 }, wiper: 2, taxiRoofX: 0,
+    noBumperSeam: true, gaps: { doors: [[.148, 1.207], [-.722, .148]], hood: 2.51, fuel: [-1.097, 1.067] },
+    interior: { dash: 1.04, seat: .40, rear: -.32, floor: .58, belt: 1.25, hw: .82, height: .565 },
+    driver: { x: .43, z: -.40, h: 1.70 },
+    parts: pickupParts, detail: pickupDetail,
   }),
 
   // Caja de los setenta, con guardabarros altos, tres vidrios por costado, techo de canaleta y portón casi vertical.

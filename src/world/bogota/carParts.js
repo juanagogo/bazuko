@@ -308,13 +308,16 @@ export function tube(batch, a, b, r, segments = 6, opts = {}) {
 
 /** Forro negro del paso de rueda: el hueco se ve hondo y oscuro, no se ve a través del carro. */
 export function addWheelWells(batch, body) {
-  const { axleF, axleR, archR, archY } = body.spec, R = archR - .004;
+  const { axleF, axleR, archR, archY } = body.spec, N = 7;
+  // Cada cara del forro pasa detrás del arco, incluso a mitad de la cuerda entre sus dos vértices.
+  // Las estaciones de la chapa y las del forro pueden caer en ángulos diferentes.
+  const R = (archR + .004) / Math.cos(Math.PI / (2 * N));
   for (const ax of [axleF, axleR]) {
     const hw = body.hw(ax), inner = Math.max(hw - .34, .25);
-    const N = 7;
     addGrid(batch, N, 1, (i, j) => {
       const a = Math.PI * i / N;
-      return [ax + R * Math.cos(a), archY + R * Math.sin(a), j ? hw - .004 : inner];
+      const x = ax + R * Math.cos(a);
+      return [x, archY + R * Math.sin(a), j ? body.hw(x) * .965 + body.flare(x) : inner];
     }, { color: COLOR.liner, out: [0, -1, 0] });
     // Pared interior: se ve por encima y detrás de la llanta.
     addGrid(batch, N, 1, (i, j) => {
@@ -326,9 +329,115 @@ export function addWheelWells(batch, body) {
 
 // ===== Ruedas =====
 
+const TURN = Math.PI * 2;
+const WHEEL = {
+  alloy: srgb('#bdc2bf'), cast: srgb('#747e7c'), cover: srgb('#bdc2be'), coverEdge: srgb('#878e8c'),
+  barrel: srgb('#505754'), flange: srgb('#c1c5bf'), cavity: srgb('#111513'), wall: srgb('#35393a'),
+};
+
+function faceUv(rect, x, y) {
+  return rectUv(rect, .5 + .49 * x, .5 - .49 * y);
+}
+
+// Las UV radiales pertenecen a la pieza que las lleva. El disco de freno no lleva otro dibujo de los radios.
+function wheelDisc(batch, radius, z, sides, rect, metal, lift = 0) {
+  // En el fondo del rin el polvo de la calle no blanquea el hueco que queda alrededor del disco de freno.
+  const mask = rect === RECT.brake ? -4 - metal : metal;
+  const center = batch.v(0, 0, z + lift, 0, 0, 1, ...faceUv(rect, 0, 0), 1, 1, 1, mask);
+  const norm = Math.hypot(radius, lift);
+  for (let i = 0; i <= sides; i++) {
+    const angle = i * TURN / sides, c = Math.cos(angle), s = Math.sin(angle);
+    const rim = batch.v(radius * c, radius * s, z, lift * c / norm, lift * s / norm, radius / norm, ...faceUv(rect, c, s), 1, 1, 1, mask);
+    if (i) batch.tri(center, rim - 1, rim);
+  }
+}
+
+// La copa y el canal exterior de la chapa se encuentran en las ocho pestañas entre ventanas.
+// En la buseta y otros rines la chapa lleva su propio estampado continuo.
+function pressedWheelFace(batch, radius, floor, depth, compact, bus) {
+  const rect = bus ? RECT.rimBuseta : RECT.rimAcero, metal = bus ? .38 : .34;
+  const center = batch.v(0, 0, floor + depth * .84, 0, 0, 1, ...faceUv(rect, 0, 0), 1, 1, 1, metal);
+  const point = (f, angle, h, slope) => {
+    const c = Math.cos(angle), s = Math.sin(angle), norm = Math.hypot(1, slope);
+    return batch.v(radius * f * c, radius * f * s, floor + depth * h, slope * c / norm, slope * s / norm, 1 / norm,
+      ...faceUv(rect, f * c, f * s), 1, 1, 1, metal);
+  };
+  let previous;
+  for (let i = 0; i <= 16; i++) {
+    const angle = i * TURN / 16;
+    if (compact) {
+      const vent = Math.floor(i / 2) * TURN / 8, sign = i % 2 ? 1 : -1;
+      const inner = point(.55, vent + sign * .19 * TURN / 8, .42, .24);
+      const outer = point(.83, vent + sign * .26 * TURN / 8, -.06, -.13);
+      const lip = point(.99, vent + sign * .25 * TURN / 8, .04, -.22);
+      if (previous) {
+        batch.tri(center, previous[0], inner);
+        batch.quad(previous[1], previous[2], lip, outer);
+        if (i % 2 === 0) batch.quad(previous[0], previous[1], outer, inner);
+      }
+      previous = [inner, outer, lip];
+    } else {
+      const dish = point(.42, angle, .18, .40), lip = point(.99, angle, .04, -.16);
+      if (previous) { batch.tri(center, previous[0], dish); batch.quad(previous[0], previous[1], lip, dish); }
+      previous = [dish, lip];
+    }
+  }
+  if (compact) wheelDisc(batch, radius * .94, floor - depth * .56, 12, RECT.brake, .33);
+}
+
+// Caras de fundición o de plástico con sus normales geométricas; siguen al girar aunque el sol permanezca quieto.
+function wheelFacet(batch, points, color, metal) {
+  const [a, b, c] = points;
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.hypot(nx, ny, nz);
+  const start = batch.count;
+  for (const p of points) batch.v(...p, nx / len, ny / len, nz / len, ...WHITE, ...color, metal);
+  if (points.length === 4) batch.quad(start, start + 1, start + 2, start + 3); else batch.tri(start, start + 1, start + 2);
+}
+
+function spokeWheelFace(batch, radius, floor, depth, spokes, cover) {
+  wheelDisc(batch, radius * .996, floor - .55 * depth, 12, RECT.brake, .34);
+  for (let k = 0; k < spokes; k++) {
+    const a = Math.PI / 2 + TURN * k / spokes, c = Math.cos(a), s = Math.sin(a);
+    const at = (r, t, z) => [radius * (c * r - s * t), radius * (s * r + c * t), floor + depth * z];
+    if (cover) {
+      // Un brazo moldeado se abre en dos puntas. El freno se ve tanto entre brazos como dentro de la horquilla.
+      const l = at(.23, -.14, .75), r = at(.23, .14, .75), fork = at(.68, 0, .80);
+      const ol = at(.93, -.240, .50), il = at(.949, -.095, .55);
+      const ir = at(.949, .095, .55), or = at(.93, .240, .50);
+      const face = points => {
+        const start = batch.count;
+        for (const p of points) {
+          // El tronco abombado comparte las normales entre las dos ramas antes de la bifurcación.
+          const t = (-p[0] * s + p[1] * c) / radius, nr = .15, nt = t * 1.25;
+          const norm = Math.hypot(nr, nt, 1);
+          batch.v(...p, (nr * c - nt * s) / norm, (nr * s + nt * c) / norm, 1 / norm, ...WHITE, ...WHEEL.cover, .18);
+        }
+        if (points.length === 4) batch.quad(start, start + 1, start + 2, start + 3); else batch.tri(start, start + 1, start + 2);
+      };
+      face([l, ol, il, fork]); face([l, fork, r]); face([r, fork, ir, or]);
+      const back = p => [p[0], p[1], p[2] - .008];
+      for (const [p, q] of [[l, ol], [or, r]]) {
+        wheelFacet(batch, [q, p, back(p), back(q)], WHEEL.coverEdge, .14);
+      }
+      wheelFacet(batch, [fork, il, back(il)], WHEEL.coverEdge, .14);
+      wheelFacet(batch, [ir, fork, back(ir)], WHEEL.coverEdge, .14);
+    } else {
+      // El radio fundido se ensancha junto al cubo y presenta dos biseles al foco.
+      const root = spokes > 5 ? .163 : .19, tip = spokes > 5 ? .124 : .14;
+      const inner = [at(.19, -root, .12), at(.20, -root * .60, .72), at(.20, root * .60, .81), at(.19, root, .15)];
+      const outer = [at(.96, -tip + .055, .03), at(.98, -.62 * tip + .055, .48), at(.98, .60 * tip + .055, .61), at(.96, tip + .055, .06)];
+      for (let i = 0; i < 3; i++) wheelFacet(batch, [inner[i], outer[i], outer[i + 1], inner[i + 1]], i === 1 ? WHEEL.alloy : WHEEL.cast, i === 1 ? .66 : .46);
+    }
+  }
+  const hub = cover ? RECT.hubFour : spokes === 6 ? RECT.hubSix : RECT.hubFive;
+  wheelDisc(batch, radius * (cover ? .36 : .31), floor + depth * .79, 12, hub, cover ? .17 : .49, depth * .15);
+}
+
 /** Rin de chapa estampada. Las ocho ventanas dejan ver el disco metido en el barril; las cuatro tuercas salen de la copa central. */
 function steelWheelFace(batch, radius, floor, depth) {
-  const tau = Math.PI * 2, steel = srgb('#83898a'), rotor = srgb('#393631'), hub = srgb('#4d5254'), lug = srgb('#a4a5a0');
+  const tau = Math.PI * 2, steel = srgb('#83898a'), hub = srgb('#4d5254'), lug = srgb('#a4a5a0');
   const put = (x, y, z, nx, ny, nz, color, metal) => batch.v(x, y, z, nx, ny, nz, WHITE[0], WHITE[1], ...color, metal);
   const vertex = (f, angle, solid) => {
     const c = Math.cos(angle), s = Math.sin(angle), span = f < .7 ? .3 : .29;
@@ -373,7 +482,7 @@ function steelWheelFace(batch, radius, floor, depth) {
       if (k) batch.tri(center, p - 1, p);
     }
   };
-  disk(radius * .89, floor - .021, rotor, .18);
+  wheelDisc(batch, radius * .89, floor - .021, 16, RECT.brake, .33);
   const centerZ = floor + depth * .38;
   // El disco cubre un poco el borde poligonal del anillo para que la copa cierre en los ocho sectores.
   disk(radius * .412, centerZ - .0005, steel, .48);
@@ -384,93 +493,60 @@ function steelWheelFace(batch, radius, floor, depth) {
   }
 }
 
-/**
- * Rueda vista desde +Z: neumático con flanco y banda, rin hondo y disco con el diseño del atlas.
- * La cara interior es una tapa oscura: sin ella, la rueda del lado lejano se ve como una media luna bajo el carro.
- */
-export function makeWheelGeometry({ r, width, rim = 'rimTapa', depth = .022, spokes = 0, stamped = false, rimRatio = .66, tireColor = '#141517', outward = 1, segments = 22, rimSegments = 16 }) {
-  const b = new Batch();
-  const hw = width / 2, Rr = r * rimRatio, TAU = Math.PI * 2;
-  const tire = srgb(tireColor), wall = srgb('#1b1c1e'), rimC = srgb('#b9bdc1'), dark = srgb('#060607');
-  // Perfil del neumático, de la pestaña del rin a la banda. El contorno es lo que más delata una rueda: se le
-  // dan más lados y se quitan anillos que casi no se ven, para que el costo no suba.
+/** Rueda en +Z; el espejo del lado izquierdo conserva las normales y el frente de cada cara. */
+export function makeWheelGeometry({ r, width, rim = 'rimTapa', depth = .022, spokes = 0, stamped = false, rimRatio = .66, tireColor = '#383b3b', outward = 1, segments = 22, rimSegments = 16 }) {
+  const b = new Batch(), hw = width / 2, Rr = r * rimRatio, tire = srgb(tireColor);
+  // Radio y posición axial del talón, flanco, hombro y las dos orillas de la huella. También los lee el apoyo físico.
   const profile = [
-    [Rr + .004, hw - .012, wall, 0], [Rr + (r - Rr) * .5, hw + .002, wall, 0],
-    [r - .012, hw - .022, tire, 0], [r, hw - .05, tire, 0], [r, -hw + .03, tire, 0],
+    [Rr + .004, hw - .012], [Rr + (r - Rr) * .5, hw + .002], [r - .012, hw - .022],
+    [r, hw - .05], [r, -hw + .03],
   ];
-  const sidewallNormals = profile.map((_, i) => {
+  const across = [0, .18, .31, .44, 1];
+  const normals = profile.map((_, i) => {
     const before = profile[Math.max(0, i - 1)], after = profile[Math.min(profile.length - 1, i + 1)];
     const dr = after[0] - before[0], dz = after[1] - before[1], length = Math.hypot(dr, dz);
     return [-dz / length, dr / length];
   });
-  const ring = (p0, p1, sides = segments, rubberIndex = -1) => {
-    const base = b.count, dr = p1[0] - p0[0], dz = p1[1] - p0[1], len = Math.hypot(dr, dz) || 1;
-    const points = [p0, p1], faceNormal = [-dz / len, dr / len];
-    for (let i = 0; i <= sides; i++) {
-      const a = TAU * i / sides, c = Math.cos(a), s = Math.sin(a);
-      for (let j = 0; j < 2; j++) {
-        const point = points[j], [nr, nz] = rubberIndex < 0 ? faceNormal : sidewallNormals[rubberIndex + j];
-        // El valor negativo lleva la altura sobre el talón del caucho, también al unir la rueda de un parqueado.
-        const mask = rubberIndex < 0 ? point[3] : -1 - (point[0] - Rr) / (r - Rr);
-        b.v(point[0] * c, point[0] * s, point[1], nr * c, nr * s, nz, WHITE[0], WHITE[1], ...point[2], mask);
+  // Dos sectores por muestra, con vértices separados en cada costura UV. Geometría y normales empatan al dar la vuelta.
+  const step = segments % 2 === 0 ? 2 : 1;
+  for (let first = 0; first < segments; first += step) {
+    const base = b.count;
+    for (let j = 0; j <= step; j++) {
+      const a = TURN * (first + j) / segments, c = Math.cos(a), s = Math.sin(a);
+      for (let i = 0; i < profile.length; i++) {
+        const [radius, z] = profile[i], [nr, nz] = normals[i];
+        const uv = rectUv(RECT.tire, (8 + 112 * j / step) / 128, (8 + 112 * across[i]) / 128);
+        b.v(radius * c, radius * s, z, nr * c, nr * s, nz, ...uv, ...(i < 2 ? WHEEL.wall : tire), -1 - (radius - Rr) / (r - Rr));
+        if (j && i) {
+          const end = base + j * profile.length + i;
+          b.quad(end - profile.length - 1, end - profile.length, end, end - 1);
+        }
       }
     }
-    for (let i = 0; i < sides; i++) {
-      const a = base + i * 2;
-      b.quad(a, a + 1, a + 3, a + 2);
-    }
-  };
-  for (let i = 0; i < profile.length - 1; i++) ring(profile[i], profile[i + 1], segments, i);
+  }
   const cap = b.count;
   for (let i = 0; i < 12; i++) {
-    const a = TAU * i / 12;
-    b.v(r * .99 * Math.cos(a), r * .99 * Math.sin(a), -hw + .03, 0, 0, -1, WHITE[0], WHITE[1], dark[0], dark[1], dark[2], 0);
+    const a = TURN * i / 12;
+    b.v(r * .99 * Math.cos(a), r * .99 * Math.sin(a), -hw + .03, 0, 0, -1, ...WHITE, ...WHEEL.cavity, 0);
   }
   for (let i = 1; i < 11; i++) b.tri(cap, cap + i + 1, cap + i);
-  // Pestaña brillante y barril hondo del rin.
-  const lipFront = hw - .012, floor = lipFront - depth;
-  ring([Rr * .99, floor, srgb('#26282b'), .2], [Rr * 1.02, lipFront - .004, rimC, .85], rimSegments);
-  ring([Rr * 1.02, lipFront - .004, rimC, .85], [Rr + .006, lipFront, rimC, .85], rimSegments);
-  // Disco con el dibujo del rin.
-  const rect = RECT[rim] ?? RECT.rimTapa, RD = Rr * .99;
+  // La pestaña del rin vuelve desde el barril hacia el talón. Una sola superficie, con la normal girada en el canto.
+  const lipFront = hw - .012, floor = lipFront - depth, barrel = b.count, cover = rim === 'rimTapa';
+  const innerLip = Rr * (cover ? .872 : .913);
+  const lipColor = cover ? WHEEL.coverEdge : WHEEL.barrel, lipMetal = cover ? .18 : .57;
+  for (let i = 0; i <= rimSegments; i++) {
+    const a = TURN * i / rimSegments, c = Math.cos(a), s = Math.sin(a);
+    const tilt = cover ? .24 : .73;
+    b.v(innerLip * c, innerLip * s, floor + depth * (cover ? .72 : .24), -tilt * c, -tilt * s, Math.sqrt(1 - tilt * tilt), ...WHITE, ...lipColor, cover ? .18 : .34);
+    b.v((Rr + .006) * c, (Rr + .006) * s, lipFront, -.12 * c, -.12 * s, .993, ...WHITE, ...WHEEL.flange, lipMetal);
+    if (i) { const a = barrel + 2 * (i - 1); b.quad(a, a + 1, a + 3, a + 2); }
+  }
+  const pressed = rim === 'rimAcero' || rim === 'rimCompacto' || rim === 'rimBuseta';
   if (stamped) steelWheelFace(b, Rr, floor, depth);
+  else if (pressed && !spokes) pressedWheelFace(b, Rr, floor, depth, rim === 'rimCompacto', rim === 'rimBuseta');
   else {
-    const base = b.count, centerUv = rectUv(rect, .5, .5);
-    const dome = rim === 'rimTapa' ? .22 : 0;
-    b.v(0, 0, floor + dome * depth * 1.8, 0, 0, 1, centerUv[0], centerUv[1], 1, 1, 1, .55);
-    for (let i = 0; i <= rimSegments; i++) {
-      const a = TAU * i / rimSegments, c = Math.cos(a), s = Math.sin(a), t = rectUv(rect, .5 + .5 * c, .5 - .5 * s);
-      b.v(RD * c, RD * s, floor, dome * c, dome * s, Math.sqrt(1 - dome * dome), t[0], t[1], 1, 1, 1, .55);
-    }
-    for (let i = 0; i < rimSegments; i++) b.tri(base, base + 1 + i, base + 2 + i);
-  }
-  // Rayos en relieve: la luz del sol los separa del fondo.
-  for (let k = 0; k < spokes; k++) {
-    const a = k * TAU / spokes - Math.PI / 2, c = Math.cos(a), s = Math.sin(a), dirX = c, dirY = s, px = -s, py = c;
-    const r0 = Rr * .2, r1 = Rr * .96, w0 = Rr * (spokes > 5 ? .065 : .1), w1 = Rr * (spokes > 5 ? .055 : .085), zb = floor + .002, zt = lipFront - .006;
-    const q = [
-      [dirX * r0 + px * w0, dirY * r0 + py * w0], [dirX * r1 + px * w1, dirY * r1 + py * w1],
-      [dirX * r1 - px * w1, dirY * r1 - py * w1], [dirX * r0 - px * w0, dirY * r0 - py * w0],
-    ];
-    const m = rimC, ba = b.count;
-    for (const [x, y] of q) b.v(x, y, zt, 0, 0, 1, WHITE[0], WHITE[1], m[0], m[1], m[2], .8);
-    b.quad(ba, ba + 1, ba + 2, ba + 3);
-    // Lados del rayo.
-    for (const [i0, i1, nx, ny] of [[0, 1, px, py], [2, 3, -px, -py]]) {
-      const bb = b.count;
-      b.v(q[i0][0], q[i0][1], zt, nx, ny, 0, WHITE[0], WHITE[1], m[0] * .7, m[1] * .7, m[2] * .7, .7);
-      b.v(q[i1][0], q[i1][1], zt, nx, ny, 0, WHITE[0], WHITE[1], m[0] * .7, m[1] * .7, m[2] * .7, .7);
-      b.v(q[i1][0], q[i1][1], zb, nx, ny, 0, WHITE[0], WHITE[1], dark[0], dark[1], dark[2], 0);
-      b.v(q[i0][0], q[i0][1], zb, nx, ny, 0, WHITE[0], WHITE[1], dark[0], dark[1], dark[2], 0);
-      b.quad(bb, bb + 3, bb + 2, bb + 1);
-    }
-  }
-  if (spokes) {
-    // Maza en relieve.
-    const hub = b.count, m = rimC, rh = Rr * .24, zh = lipFront - .004;
-    b.v(0, 0, zh, 0, 0, 1, WHITE[0], WHITE[1], m[0], m[1], m[2], .85);
-    for (let i = 0; i <= 8; i++) { const a = TAU * i / 8; b.v(rh * Math.cos(a), rh * Math.sin(a), zh, 0, 0, 1, WHITE[0], WHITE[1], m[0], m[1], m[2], .85); }
-    for (let i = 0; i < 8; i++) b.tri(hub, hub + 1 + i, hub + 2 + i);
+    const alloy = rim === 'rimAleacion' || rim === 'rimRadios' || pressed;
+    spokeWheelFace(b, Rr, floor, depth, spokes || (rim === 'rimAleacion' ? 5 : 7), !alloy);
   }
   // El lado izquierdo usa una copia en espejo: la cara con diseño queda siempre hacia afuera.
   if (outward < 0) {
