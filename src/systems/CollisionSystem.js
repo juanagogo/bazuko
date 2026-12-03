@@ -109,6 +109,8 @@ export class CollisionSystem {
     for (const vehicle of this._vehicles.keys()) if (!present.has(vehicle)) this._vehicles.delete(vehicle);
     this.dynamicColliders.length = 0;
     for (const vehicle of present) {
+      // El articulado espera fuera de servicio en el extremo de la troncal hasta que puede aparecer.
+      if (buses.has(vehicle) && vehicle.group.visible === false) continue;
       let entry = this._vehicles.get(vehicle);
       if (!entry) { entry = { vehicle, box: new THREE.Box3() }; this._vehicles.set(vehicle, entry); }
       const isBus = buses.has(vehicle);

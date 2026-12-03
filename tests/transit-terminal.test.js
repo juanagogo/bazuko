@@ -98,7 +98,7 @@ test('ambas carrocerías caben en el puente y los dos colliders conservan orient
   const collisions=new CollisionSystem();
   for(let z=28;z<300;z+=.5) {
     for(const bus of buses) {
-      bus.position.z=z;bus._alignToGround();const h=bus.heading;
+      bus.position.z=z;bus.update(0);const h=bus.heading;
       for(const along of [-bus.length/2,0,bus.length/2])for(const side of [-bus.width/2,bus.width/2]) {
         const x=bus.position.x+h.x*along-h.z*side,wz=z+h.z*along+h.x*side;
         assert.notEqual(viaductSurface(x,wz),null,`${bus.direction}: ${x}, ${wz}`);
@@ -116,7 +116,7 @@ test('los buses contrarios pueden cruzarse en las curvas sin superponer sus caja
   const collisions=new CollisionSystem();
   for(let z=100;z<230;z+=2)for(let offset=-20;offset<=20;offset+=2) {
     buses[0].position.z=z;buses[1].position.z=z+offset;
-    buses.forEach(b=>b._alignToGround());collisions.setVehicles([],buses);
+    buses.forEach(b=>b.update(0));collisions.setVehicles([],buses);
     const [a,b]=collisions.dynamicColliders.map(e=>e.obb),gap=b.center.clone().sub(a.center);
     let separated=false;
     for(const axis of [a.axes[0],a.axes[2],b.axes[0],b.axes[2]]) {
@@ -298,7 +298,7 @@ test('el bus detenido en su carril no toca el muro ni deja al jugador sin salida
   const { collisions } = stationOnMap();
   const route = new Bogota().getBusRoute();
   const buses = [new BusService(route), new BusService({ ...route, x: TERMINAL.southLane, pathX: southBusPathX, startZ: route.endZ, endZ: route.startZ })];
-  for (const bus of buses) { bus.position.z = TERMINAL.z; bus._alignToGround(); }
+  for (const bus of buses) { bus.position.z = TERMINAL.z; bus.update(0); }
   collisions.setVehicles([], buses);
   for (const bus of buses) {
     const side = bus.position.x + (bus.position.x > TERMINAL.x ? -1 : 1) * bus.width / 2;

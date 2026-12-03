@@ -143,6 +143,7 @@ test('la caja del carro propio se ignora y las de un parqueado, un carro de trá
 
 test('pasa en paralelo junto al bus en diagonal y choca únicamente si ocupa su carril', async t => {
   const eje = Math.SQRT1_2, bus = new BusService(new Bogota().getBusRoute());
+  bus.update(.25);
   bus.group.rotation.set(0, Math.PI / 4, 0);
   bus.position.set(0, 0, 0);
   for (const lateral of [4.5, 0]) {
@@ -162,4 +163,37 @@ test('pasa en paralelo junto al bus en diagonal y choca únicamente si ocupa su 
       assert.ok(escena.avisos.includes('¡Me estrellé!'));
     }
   }
+});
+
+test('el relevo invisible de la Caracas libera el carril de la rampa del lago en Rapier', async t => {
+  const ciudad = new Bogota();
+  ciudad.map = ciudad._layout();
+  const ruta = ciudad.getBusRoute(), bus = new BusService(ruta);
+  const inicio = 280, carro = carroDePrueba({ x: ruta.x, z: inicio, y: viaductSurface(ruta.x, inicio), rumbo: -Math.PI / 2 });
+  const escena = escenario(t, { carro, suelo: ciudad.getMovementGroundHeight.bind(ciudad) });
+  const registrar = () => escena.juego.collisions.setVehicles([carro], bus);
+  bus.update(.25);
+  registrar();
+  const { mundo } = await alVolante(escena);
+  const rayo = new RAPIER.Ray({ x: ruta.x - 4, y: bus.position.y + 1.5, z: ruta.startZ }, { x: 1, y: 0, z: 0 });
+  const enLaTroncal = () => mundo.castRay(rayo, 8, true);
+  assert.ok(enLaTroncal(), 'el bus que ya salió tiene cuerpo en la rampa');
+
+  bus.position.z = ruta.endZ;
+  bus.servedStation = true;
+  bus.update(1 / 60);
+  registrar();
+  escena.sistema.update(1 / 60, entrada());
+  assert.equal(bus.group.visible, false);
+  assert.equal(enLaTroncal(), null, 'se retira el colisionador que ya estaba en el mundo');
+
+  const acelerar = entrada(1), hasta = ruta.startZ + 8;
+  for (let i = 0; i < 300 && carro.position.z < hasta; i++) escena.sistema.update(1 / 60, acelerar);
+  assert.ok(carro.position.z >= hasta, `el carro quedó en Z=${carro.position.z}`);
+  assert.equal(escena.juego.stats.salud, 100);
+
+  bus.update(.25);
+  registrar();
+  escena.sistema.update(1 / 60, entrada());
+  assert.ok(enLaTroncal(), 'el bus recupera su colisionador al aparecer de nuevo');
 });
