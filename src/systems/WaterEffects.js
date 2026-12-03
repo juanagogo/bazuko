@@ -107,7 +107,8 @@ export class WaterEffects {
     dt = Math.max(0, Math.min(.1, Number.isFinite(dt) ? dt : 0));
     if (dt === 0) return;
     const inWater = !!water?.inWater && Number.isFinite(water.surfaceY) && !!player?.position;
-    if (inWater && !this._wasInWater) {
+    // Un salto corto puede sacar y volver a meter los pies entre dos cuadros de vadeo.
+    if (inWater && (!this._wasInWater || (water.exited && water.entered))) {
       this._splash(player.position, water.surfaceY, THREE.MathUtils.clamp(water.entryIntensity ?? .2, .1, 1));
     }
     if (inWater && player.speed > .15) {
