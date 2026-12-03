@@ -88,6 +88,7 @@ import { createPanelDock } from '../ui/PanelDock.js';
 import { PerformanceHUD } from '../ui/PerformanceHUD.js';
 import { PhotoMode } from '../ui/PhotoMode.js';
 import { WaterEffects } from '../systems/WaterEffects.js';
+import { EstelasLlantas } from '../systems/EstelasLlantas.js';
 import { PolvoGolpes } from '../systems/PolvoGolpes.js';
 import { SangreGolpes } from '../systems/SangreGolpes.js';
 import { LocalLights } from './LocalLights.js';
@@ -156,6 +157,7 @@ export class Game {
     this.player.polvoGolpes = new PolvoGolpes(this.sceneMgr.scene);
     this.sangre = new SangreGolpes(this.sceneMgr.scene, this.world, this.player);
     this.waterEffects = new WaterEffects(this.sceneMgr.scene);
+    this.estelasLlantas = new EstelasLlantas(this.sceneMgr.scene);
     this.contactShadows = new ContactShadows(this.sceneMgr.scene);
     this._contactShadowFrame = {
       player: this.player,
@@ -649,6 +651,7 @@ export class Game {
 
   _spawnEntities() {
     this.dog?.destroy();
+    this.estelasLlantas?.reset();
     this.audio.vehicles?.clear();
     this.traffic?.dispose();
     this.traffic = null;
@@ -1460,6 +1463,7 @@ export class Game {
     this.player.action = null;
     this.player.actionTimer = this.player.actionProgress = 0;
     this.waterEffects?.reset();
+    this.estelasLlantas?.reset();
     this._swimSoundTimer = 0;
     this.traffic?.endPursuit?.();
     this.carjack?.reset();
@@ -1798,6 +1802,7 @@ export class Game {
     if (this._handleDeath()) return;
 
     this.weather?.update(dt, this.player.position, this.world.active, this.clock);
+    this.estelasLlantas?.update(dt, this);
     this.world.active?.streetPuddles?.updateFootfalls(this.player, wasOnFoot && !driving);
     streetWetness.value = this.weather?.wetness ?? 0;
     mojarCarton(streetWetness.value);
@@ -2056,6 +2061,7 @@ export class Game {
     this.player?.polvoGolpes?.dispose();
     this.sangre?.dispose();
     this.waterEffects?.dispose();
+    this.estelasLlantas?.dispose();
     this.renderer?.disposeEnvironment?.();
     this.contactShadows?.dispose();
     this.gpsBeacon?.dispose();
