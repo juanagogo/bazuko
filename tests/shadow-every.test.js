@@ -140,6 +140,7 @@ test('lo que pide pintarla la pinta en la imagen siguiente, aunque le tocara sal
   sun.shadow.needsUpdate = true;
   imagen(); imagen(); imagen();
   // Un contexto perdido y recuperado deja el mapa vacío.
+  instance.domElement.dispatchEvent(new Event('webglcontextlost'));
   instance.domElement.dispatchEvent(new Event('webglcontextrestored'));
   imagen(); imagen(); imagen();
   assert.deepEqual(imagenes.map(i => i.pinta), [true, true, false, true, true, false, true, true, false, true]);

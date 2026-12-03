@@ -177,7 +177,7 @@ export class EnvironmentMix {
 
   /** `amount` es 1 de día y 0 de noche; solo dibuja si el cambio ya se notaría o si llega a un extremo. */
   update(amount) {
-    if (amount === this.amount) return false;
+    if (!this.day || amount === this.amount) return false;
     const atEnd = amount === 0 || amount === 1;
     if (this.amount !== null && !atEnd && Math.abs(amount - this.amount) < ENVIRONMENT_STEP) return false;
     // Si falla una pasada, un reintento debe repintar también las caras que sí alcanzaron a cambiar.
@@ -203,8 +203,13 @@ export class EnvironmentMix {
   }
 
   dispose() {
+    if (!this.day) return;
     this.day.dispose();
     this.night.dispose();
+    this.day = null;
+    this.night = null;
+    this.material.uniforms.dayMap.value = null;
+    this.material.uniforms.nightMap.value = null;
     this.target.dispose();
     this.box.geometry.dispose();
     this.material.dispose();
@@ -352,21 +357,28 @@ export class Renderer {
       this.environmentMix = null;
       throw error;
     }
-    // Three vuelve a subir lo que tiene en memoria, pero estos mapas son dibujos: un contexto perdido los vacía.
+    // Los listeners de Three deben soltar los framebuffer y buffers mientras pertenecen al contexto perdido.
+    // El destino, la geometría y el material conservan su identidad y Three los sube al volver.
+    this._onEnvironmentLost = () => {
+      this._environmentNeedsBake = false;
+      this.environmentMix.dispose();
+    };
     // También vacía la sombra del sol, que en media no se pinta en todas las imágenes: se pide en la siguiente.
     this._onEnvironmentRestored = () => {
-      this._environmentLost = true; this._settleFrames = SETTLE_FRAMES; this.instance.shadowMap.needsUpdate = true;
+      this._environmentNeedsBake = true; this._settleFrames = SETTLE_FRAMES; this.instance.shadowMap.needsUpdate = true;
     };
+    this.instance.domElement.addEventListener('webglcontextlost', this._onEnvironmentLost);
     this.instance.domElement.addEventListener('webglcontextrestored', this._onEnvironmentRestored);
     return this.environmentMix.texture;
   }
 
   disposeEnvironment() {
     if (!this.environmentMix) return;
+    this.instance.domElement.removeEventListener('webglcontextlost', this._onEnvironmentLost);
     this.instance.domElement.removeEventListener('webglcontextrestored', this._onEnvironmentRestored);
     this.environmentMix.dispose();
     this.environmentMix = null;
-    this._environmentLost = false;
+    this._environmentNeedsBake = false;
   }
 
   _bakeEnvironment() {
@@ -462,11 +474,11 @@ export class Renderer {
     const exposure = scene.userData?.toneMappingExposure;
     this.instance.toneMappingExposure = Number.isFinite(exposure) ? THREE.MathUtils.clamp(exposure, .8, 1.3) : 1.05;
     let environmentDay = scene.userData?.environmentDay;
-    if (this._environmentLost) {
+    if (this._environmentNeedsBake) {
       if (!Number.isFinite(environmentDay)) environmentDay = this.environmentMix.amount ?? 1;
       const { day, night } = this._bakeEnvironment();
       this.environmentMix.setMaps(day, night);
-      this._environmentLost = false;
+      this._environmentNeedsBake = false;
     }
     if (this.environmentMix && Number.isFinite(environmentDay)) this.environmentMix.update(environmentDay);
     const autoUpdate = scene.matrixWorldAutoUpdate;

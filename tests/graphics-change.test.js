@@ -240,11 +240,20 @@ test('al recuperar un contexto perdido se vuelven a hornear los mapas y se repit
   renderer.render(scene, camera);
   assert.deepEqual(drawn, ['escena'], 'la misma hora no vuelve a mezclar');
   const oldDay = mix.material.uniforms.dayMap.value, oldNight = mix.material.uniforms.nightMap.value;
+  const oldResources = [mix.day, mix.night, mix.target, mix.box.geometry, mix.material], released = [];
+  for (const resource of oldResources) resource.addEventListener('dispose', () => released.push(resource));
   drawn.length = 0;
+  instance.domElement.dispatchEvent(new Event('webglcontextlost'));
+  assert.deepEqual(released, oldResources, 'WebGL solo puede soltar cada recurso en el contexto que lo creó');
+  assert.equal(mix.material.uniforms.dayMap.value, null);
+  assert.equal(mix.material.uniforms.nightMap.value, null);
+  assert.equal(mix.update(.4), false, 'el reloj puede avanzar mientras el contexto sigue perdido');
+  assert.deepEqual(drawn, []);
   instance.domElement.dispatchEvent(new Event('webglcontextrestored'));
   assert.equal(renderer._settleFrames, 20, 'la recompilación tampoco dice nada del equipo');
   renderer.render(scene, camera);
   assert.equal(bakes, 2);
+  assert.deepEqual(released, oldResources, 'el contexto nuevo nunca borra handles del anterior');
   assert.notEqual(mix.material.uniforms.dayMap.value, oldDay);
   assert.notEqual(mix.material.uniforms.nightMap.value, oldNight);
   assert.deepEqual(drawn, [...caras, 'escena'], 'antes de dibujar la escena y aunque la hora no cambie');
@@ -254,6 +263,7 @@ test('al recuperar un contexto perdido se vuelven a hornear los mapas y se repit
   assert.equal(bakes, 2, 'una sola vez por recuperación');
   assert.deepEqual(drawn, ['escena']);
   renderer.disposeEnvironment();
+  instance.domElement.dispatchEvent(new Event('webglcontextlost'));
   instance.domElement.dispatchEvent(new Event('webglcontextrestored'));
   renderer.render(scene, camera);
   assert.equal(bakes, 2, 'terminar el juego retira el listener');

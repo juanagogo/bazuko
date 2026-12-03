@@ -56,3 +56,25 @@ test('la GPU conserva el cielo de día y de noche en cada cara y rugosidad', asy
     }
   }
 });
+
+test('recuperar el contexto mantiene el entorno de la sala y permite volver a dibujar', async ({ page }) => {
+  await page.goto('/sala.html?prueba=carros');
+  await page.waitForFunction(() => window.__sala?.scene.environment);
+  const result = await page.evaluate(async () => {
+    const { renderer, scene, cameraRig } = window.__sala;
+    const gpu = renderer.instance, canvas = gpu.domElement;
+    const environment = scene.environment;
+    const once = event => new Promise(resolve => canvas.addEventListener(event, resolve, { once: true }));
+    const lost = once('webglcontextlost');
+    gpu.forceContextLoss();
+    await lost;
+    const restored = once('webglcontextrestored');
+    // El navegador permite restaurar una vez que termina el evento de pérdida.
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    gpu.forceContextRestore();
+    await restored;
+    renderer.render(scene, cameraRig.camera);
+    return { same: scene.environment === environment, lost: gpu.getContext().isContextLost(), error: gpu.getContext().getError() };
+  });
+  expect(result).toEqual({ same: true, lost: false, error: 0 });
+});
