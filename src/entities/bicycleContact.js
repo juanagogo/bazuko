@@ -4,7 +4,7 @@ import { clearFraction } from '../utils/clearFraction.js';
 // Las mismas cotas alimentan el modelo visible y su contacto con la calle.
 export const WHEEL_RADIUS = .33, TIRE_TUBE_RADIUS = .024;
 export const FRONT_AXLE_Z = .54, REAR_AXLE_Z = -.52;
-export const HEAD_HEIGHT = .82, HEAD_Z = .40, GRIP_SPAN = .28;
+export const HEAD_HEIGHT = .82, HEAD_Z = .40, GRIP_HALF_SPAN = .28;
 const up = new Vector3(0, 1, 0);
 const reach = 1.15; // incluye el giro de la dirección y el cabeceo en el sardinel
 const skin = .003;
@@ -25,8 +25,10 @@ class ContactPart {
     this.along.set(this.wheel ? 0 : 1, 0, this.wheel ? 1 : 0).applyQuaternion(rotation);
   }
 
-  radius(a, b) {
-    return (this.wheel ? WHEEL_RADIUS * Math.hypot(a, b) + TIRE_TUBE_RADIUS : GRIP_SPAN * Math.abs(b) + .016) + skin;
+  // Radio aparente sobre un eje, dados sus productos escalares con la vertical y el largo de la pieza.
+  radius(vertical, along) {
+    return (this.wheel ? WHEEL_RADIUS * Math.hypot(vertical, along) + TIRE_TUBE_RADIUS
+      : GRIP_HALF_SPAN * Math.abs(along) + .016 * Math.sqrt(Math.max(0, 1 - along * along))) + skin;
   }
 
   overlap({ box, contactRadius }) {
@@ -44,7 +46,7 @@ class ContactPart {
     const side = this.radius(this.up.x * nx + this.up.z * nz, 0);
     if (contactRadius > 0) {
       // Un poste es redondo también al rozar la punta de la llanta o de un puño.
-      const span = this.wheel ? WHEEL_RADIUS : GRIP_SPAN;
+      const span = this.wheel ? WHEEL_RADIUS : GRIP_HALF_SPAN;
       const along = Math.max(-span, Math.min(span, -(dx * this.along.x + dz * this.along.z) / (length * length)));
       const cx = dx + along * this.along.x, cz = dz + along * this.along.z;
       const distance = Math.hypot(cx, cz);
@@ -72,6 +74,9 @@ export class BicycleContact {
     this.euler = new Euler();
     this.head = new Vector3();
     this.steering = {};
+    this.slideStart = new Vector3();
+    this.slideDelta = new Vector3();
+    this.slideEnd = new Vector3();
   }
 
   pose(bike, x, y, z, yaw, steer, lean) {
@@ -92,9 +97,8 @@ export class BicycleContact {
     return Math.max(this.front.overlap(entry), this.rear.overlap(entry), this.bar.overlap(entry));
   }
 
-  limit(bike, from, to, yaw, nextYaw, collisions, dt) {
-    const dx = to.x - from.x, dz = to.z - from.z, turn = nextYaw - yaw;
-    if ((!dx && !dz && !turn) || !collisions?.queryStatic) return nextYaw;
+  checkPath(bike, from, to, yaw, collisions, dt) {
+    if (!collisions?.queryStatic) return null;
     const x0 = Math.min(from.x, to.x) - reach, x1 = Math.max(from.x, to.x) + reach;
     const z0 = Math.min(from.z, to.z) - reach, z1 = Math.max(from.z, to.z) + reach;
     const near = collisions.queryStatic(x0, z0, x1, z1, this.near);
@@ -107,11 +111,11 @@ export class BicycleContact {
     for (const entry of near) add(entry);
     if (posts) for (const entry of posts) if (entry.contactRadius > 0) add(entry);
     this.near.length = count;
-    if (!count) return nextYaw;
+    if (!count) return null;
 
     this.pose(bike, from.x, from.y, from.z, yaw, bike.steerAngle, bike.bikeBody.rotation.z);
     for (let i = 0; i < count; i++) this.depth[i] = this.overlap(this.near[i]);
-    const clear = (x, z, angle) => {
+    return (x, z, angle) => {
       const rolling = Math.hypot(x - from.x, z - from.z) > .1 * dt;
       bike.rideSteering(dt, rolling, dt > 0 ? (angle - yaw) / dt : 0, this.steering);
       this.pose(bike, x, from.y, z, angle, this.steering.angle, this.steering.lean);
@@ -121,9 +125,34 @@ export class BicycleContact {
       }
       return true;
     };
-    // Mantener la componente tangencial deja pedalear a lo largo del muro y salir desde una esquina.
-    if (dx) to.x = from.x + dx * clearFraction(Math.abs(dx), sweepStep, f => clear(from.x + dx * f, from.z, yaw));
-    if (dz) to.z = from.z + dz * clearFraction(Math.abs(dz), sweepStep, f => clear(to.x, from.z + dz * f, yaw));
+  }
+
+  limit(bike, from, to, yaw, nextYaw, collisions, dt) {
+    const dx = to.x - from.x, dz = to.z - from.z, turn = nextYaw - yaw;
+    if (!dx && !dz && !turn) return nextYaw;
+    const clear = this.checkPath(bike, from, to, yaw, collisions, dt);
+    if (!clear) return nextYaw;
+    const travel = Math.hypot(dx, dz);
+    const free = travel ? clearFraction(travel, sweepStep, f => clear(from.x + dx * f, from.z + dz * f, yaw)) : 1;
+    if (free < 1) {
+      to.x = from.x + dx * free;
+      to.z = from.z + dz * free;
+      // Al rozar un muro en diagonal queda un tramo por recorrer sobre su cara. Verificar también
+      // el cuerpo del ciclista en ese desvío: el paso original del jugador seguía otra trayectoria.
+      if (dx && dz) for (const axis of ['x', 'z']) {
+        let rest = (axis === 'x' ? dx : dz) * (1 - free);
+        if (bike.rider?.radius && collisions.resolveMove) {
+          this.slideStart.set(to.x, from.y, to.z);
+          this.slideDelta.set(axis === 'x' ? rest : 0, 0, axis === 'z' ? rest : 0);
+          collisions.resolveMove(this.slideStart, this.slideDelta, bike.rider.radius, this.slideEnd);
+          const other = axis === 'x' ? 'z' : 'x';
+          if (Math.abs(this.slideEnd[other] - to[other]) > 1e-7) continue;
+          rest = this.slideEnd[axis] - to[axis];
+        }
+        to[axis] += rest * clearFraction(Math.abs(rest), sweepStep, f =>
+          clear(to.x + (axis === 'x' ? rest * f : 0), to.z + (axis === 'z' ? rest * f : 0), yaw));
+      }
+    }
     return turn ? yaw + turn * clearFraction(Math.abs(turn) * reach, sweepStep, f => clear(to.x, to.z, yaw + turn * f)) : yaw;
   }
 }

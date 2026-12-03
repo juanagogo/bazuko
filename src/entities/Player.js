@@ -866,8 +866,12 @@ export class Player {
       const target = moving ? Math.atan2(dir.x, dir.z) : this._faceYaw ?? yaw;
       const upright = moving ? 1 - (this.character.sleepWeight ?? 0) : 1;
       const nextYaw = yaw + shortestTurn(target - yaw) * Math.min(1, (moving ? 14 : 9) * dt) * upright;
-      vehicleYaw = cart?.isAttached ? cart.limitPlayerMove(before, this.position, yaw, nextYaw)
-        : this.ridingBike.limitPlayerMove(before, this.position, yaw, nextYaw, collisions, dt);
+      const bike = this.ridingBike;
+      vehicleYaw = bike?.limitPlayerMove?.(before, this.position, yaw, nextYaw, collisions, dt) ?? nextYaw;
+      if (cart?.isAttached) {
+        const bikeClear = bike?.checkCartPath?.(before, this.position, yaw, collisions, dt);
+        vehicleYaw = cart.limitPlayerMove(before, this.position, yaw, vehicleYaw, bikeClear);
+      }
     }
     this.isGrounded ??= true;
     this.jumpVelocity ??= 0;
@@ -1100,7 +1104,7 @@ export class Player {
     m.surfaceY = this.waterFrame?.surfaceY;
     m.turnRate = dt > 0 ? (this.root.rotation.y - previousYaw) / dt : 0;
     const yaw = this.root.rotation.y;
-    m.cartBacking = vehicleYaw !== null && (this.position.x - before.x) * Math.sin(yaw)
+    m.cartBacking = !!cart?.isAttached && (this.position.x - before.x) * Math.sin(yaw)
       + (this.position.z - before.z) * Math.cos(yaw) < -.0006;
     m.launchSpeed = airborne ? this._launchSpeed : 0; m.groundGap = gap;
     m.groundRate = this._groundRate; m.groundSlope = this._groundSlope;

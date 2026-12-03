@@ -97,17 +97,19 @@ export class Cart {
   }
 
   /** Al mover el tirador, la caja vira desde el eje anterior. Retroceder en su línea no cambia el rumbo. */
-  limitPlayerMove(from, to, yaw, nextYaw) {
+  limitPlayerMove(from, to, yaw, nextYaw, bikeClear = null) {
     const old = this.position;
     if (this._coupling || Math.abs(Math.hypot(old.x - from.x, old.z - from.z) - HANDLE_DISTANCE) > .12) return nextYaw;
     const distance = Math.hypot(to.x - from.x, to.z - from.z);
     if (distance <= 1e-6) return yaw;
     const bearing = (x, z) => Math.atan2(old.x - x, old.z - z);
-    if (this.collisions && this._clear(old.x, old.z, yaw, from.y)) {
-      const t = clearFraction(distance, .07, f => {
+    const checkCart = this.collisions && this._clear(old.x, old.z, yaw, from.y);
+    if (checkCart || bikeClear) {
+      const t = clearFraction(distance, bikeClear ? .025 : .07, f => {
         const x = lerp(from.x, to.x, f), z = lerp(from.z, to.z, f);
         const heading = bearing(x, z);
-        return this._clear(x + Math.sin(heading) * HANDLE_DISTANCE, z + Math.cos(heading) * HANDLE_DISTANCE, heading, from.y);
+        return (!bikeClear || bikeClear(x, z, yaw + turnBetween(yaw, heading)))
+          && (!checkCart || this._clear(x + Math.sin(heading) * HANDLE_DISTANCE, z + Math.cos(heading) * HANDLE_DISTANCE, heading, from.y));
       });
       to.x = lerp(from.x, to.x, t);
       to.z = lerp(from.z, to.z, t);

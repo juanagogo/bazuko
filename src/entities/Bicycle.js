@@ -2,7 +2,7 @@
 // Bicicleta urbana bogotana: transporte ágil para pedalear por la ciudad y objeto de hurto.
 import * as THREE from 'three';
 import { INTERACT_RANGE } from '../utils/constants.js';
-import { BicycleContact, FRONT_AXLE_Z, GRIP_SPAN, HEAD_HEIGHT, HEAD_Z, REAR_AXLE_Z, TIRE_TUBE_RADIUS, WHEEL_RADIUS } from './bicycleContact.js';
+import { BicycleContact, FRONT_AXLE_Z, GRIP_HALF_SPAN, HEAD_HEIGHT, HEAD_Z, REAR_AXLE_Z, TIRE_TUBE_RADIUS, WHEEL_RADIUS } from './bicycleContact.js';
 
 const BIKE_COLORS = [
   0x1a5fb4, // azul clásico
@@ -143,7 +143,7 @@ export class Bicycle {
     for (const s of [-1, 1]) {
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.12, 6), rubberMat);
       grip.rotation.z = Math.PI / 2;
-      grip.position.set(s * (GRIP_SPAN - .06), 0.08, 0.03);
+      grip.position.set(s * (GRIP_HALF_SPAN - .06), 0.08, 0.03);
       this.steerGroup.add(grip);
       this.grips.push(grip);
     }
@@ -408,6 +408,11 @@ export class Bicycle {
   limitPlayerMove(from, to, yaw, nextYaw, collisions, dt) {
     this._contact ??= new BicycleContact();
     return this._contact.limit(this, from, to, yaw, nextYaw, collisions, dt);
+  }
+
+  checkCartPath(from, to, yaw, collisions, dt) {
+    this._contact ??= new BicycleContact();
+    return this._contact.checkPath(this, from, to, yaw, collisions, dt);
   }
 
   rideSteering(dt, moving, turnRate, out) {

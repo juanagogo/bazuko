@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { Box3, Scene, Vector3 } from 'three';
 import { Bicycle } from '../src/entities/Bicycle.js';
+import { Cart } from '../src/entities/Cart.js';
 import { Player } from '../src/entities/Player.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { Bogota } from '../src/world/districts/Bogota.js';
@@ -28,7 +29,7 @@ function streetRide(t, x, z, yaw) {
     bike.update(dt, player);
     bike.group.updateMatrixWorld(true);
   };
-  return { bike, player, input, step };
+  return { bike, player, input, step, scene, collisions, city };
 }
 
 test('la llanta se detiene en la fachada de Bogotá a 30, 60 y 120 Hz y puede virar sobre el andén', t => {
@@ -99,4 +100,31 @@ test('el barrido distingue las dos ruedas, el ancho del manubrio y la altura del
   assert.ok(move(-2) < -.115 && to.z > -.135, 'también se barre la rueda trasera');
   box.min.y = 1.4; box.max.y = 1.7;
   assert.equal(move(-2), -2, 'un obstáculo de otra altura queda libre para la bicicleta');
+});
+
+test('al retroceder con la zorra enganchada se protege la rueda trasera en el rumbo real del conjunto', t => {
+  const { bike, player, input, step, scene, collisions, city } = streetRide(t, 56, 58.15, Math.PI / 2);
+  const cart = new Cart(scene, player.position.clone().add(new Vector3(1.4, 0, 0)), {
+    collisions, groundHeight: city.getMovementGroundHeight.bind(city)
+  });
+  t.after(() => cart.dispose());
+  player.game = { cart };
+  cart.toggleGrab(player, null, false);
+  cart.placeWithCarrier(player);
+  input.axis.x = -1;
+  const bounds = new Box3();
+  for (let i = 0; i < 60; i++) {
+    step(1 / 60);
+    cart.update(1 / 60, player);
+    assert.ok(bounds.setFromObject(bike.rearTire, true).min.x >= 53);
+  }
+  assert.ok(bounds.min.x < 53.025, `banda trasera al retroceder: x=${bounds.min.x}, rumbo=${player.root.rotation.y}`);
+  assert.equal(player.ridingBike, bike);
+  assert.ok(player.hasCart && cart.isAttached);
+  assert.ok(Math.abs(player.root.rotation.y - Math.PI / 2) < 1e-7, 'el tirador conserva el rumbo en reversa');
+  assert.ok(Math.abs(cart.position.x - player.position.x - 1.4) < 1e-7, 'el enganche sigue a su alcance');
+  input.axis.x = 1;
+  const stopped = player.position.x;
+  for (let i = 0; i < 30; i++) { step(1 / 60); cart.update(1 / 60, player); }
+  assert.ok(player.position.x > stopped + 1, 'la bici y la zorra se retiran juntas');
 });
