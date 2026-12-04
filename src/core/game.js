@@ -34,6 +34,7 @@ import { RandomHallucinationSystem } from '../systems/RandomHallucinationSystem.
 import { DailyMissionSystem } from '../systems/DailyMissionSystem.js';
 import { PlazaFavor, PLAZA_DELIVERY_NAME } from '../systems/PlazaFavor.js';
 import { Car } from '../entities/Car.js';
+import { ajustarAntena, soltarAntena } from '../world/bogota/antenaCarro.js';
 import { parkCar } from '../world/bogota/parkedCars.js';
 import { DrugDealer } from '../entities/DrugDealer.js';
 import { CraftingStation } from '../entities/CraftingStation.js';
@@ -1938,6 +1939,7 @@ export class Game {
   }
 
   _dibujarEscena(elapsed, quality, active, foco) {
+    this._antenaPlegada = ajustarAntena(this.carjack?.car?.vehicle?.trimMesh, this.world.active, this._antenaPlegada);
     this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
     if (this.contactShadows) {
       const frame = this._contactShadowFrame;
@@ -2080,6 +2082,7 @@ export class Game {
 
   stop() {
     this._running = false;
+    this._antenaPlegada = soltarAntena(this._antenaPlegada);
     this._eventosCombate?.abort();
     if (this._guardadoCombatePendiente) {
       this._guardadoCombatePendiente = false;

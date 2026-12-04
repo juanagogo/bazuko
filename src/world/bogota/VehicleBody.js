@@ -123,6 +123,8 @@ export function getCarGeometry(modelId, kind = 'carro', finish = kind === 'polic
       return profile;
     }
   };
+  // Las molduras de taxi y patrulla conservan primero el lote entero del modelo.
+  if (base.batches.antena) entry.trim.userData.antena = base.batches.antena;
   kinds.set(key, entry);
   return entry;
 }

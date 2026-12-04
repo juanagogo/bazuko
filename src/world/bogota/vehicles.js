@@ -417,7 +417,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
     get clearanceProfile() { return geo.clearanceProfile; },
     flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
     separarRuedas, asientosRuedas: () => wheelSeats(spec, body),
-    frontWheelPivots, bodyVisual, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
+    frontWheelPivots, bodyVisual, trimMesh, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
     perfilRueda: geo.wheelRight.userData.perfilApoyo,
     mirrorAnchors: geo.mirrorAnchors.map(anchor => anchor.clone()), mirrorGeometry: geo.mirror, trimMaterial: trim,
     driverAnchor: new THREE.Vector3(spec.driver.x, 0, spec.driver.z), driverHeight: spec.driver.h,

@@ -201,7 +201,9 @@ export function makeKit(body, b, spec, kind) {
       tube(b.trim, [x + .22, y, z], [x - .02, y, z], .028, 6, { color: COLOR.exhaust, metal: .6 });
     },
     antenna(x, y, z, h = .22) {
-      bar(b.trim, [x, y, z], [x - h * .55, y + h, z], .007, .007, { color: COLOR.rubber });
+      const inicio = b.trim.count, retroceso = h * .55;
+      bar(b.trim, [x, y, z], [x - retroceso, y + h, z], .007, .007, { color: COLOR.rubber });
+      b.antena = { inicio, fin: b.trim.count, x, y, z, alto: h, retroceso };
     },
     roofRails(x0, x1, z, h = .04) {
       for (const side of [1, -1]) {
