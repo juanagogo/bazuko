@@ -5,6 +5,7 @@ import { CameraRig } from '../src/core/Camera.js';
 import { ContactShadows } from '../src/core/ContactShadows.js';
 import { LocalLights } from '../src/core/LocalLights.js';
 import { Game } from '../src/core/game.js';
+import { Car } from '../src/entities/Car.js';
 import { PhotoMode } from '../src/ui/PhotoMode.js';
 import { alVolante, caja, completarTransicion, entrada, escenario, subir } from './helpers/carjack-fisica.js';
 
@@ -126,6 +127,40 @@ test('los faros dibujados en movimiento y en pausa recortan el sardinel en su co
   }
   assert.ok(triangulos > 0 && conCorte > 0);
   assert.ok(porDebajo > .025 && porEncima < .035, `el haz queda de ${porDebajo} a ${porEncima} m sobre el piso`);
+});
+
+test('las ruedas conservan el apoyo al pasar el centro del sedán por un sardinel de 10 cm', t => {
+  const suelo = (x, z) => x + .3 * z > 8 ? .12 : .02;
+  for (const hz of [75, 144, 240]) {
+    for (const rumbo of [0, Math.PI]) {
+      const x = rumbo === 0 ? 0 : 16, salida = new Vector3(x, suelo(x, 0), 0);
+      const carro = new Car(new Scene(), salida, rumbo, { kind: 'carro', model: 'sedanPopular', variant: 3 });
+      const pista = montar(t, { suelo, carro }), { juego, sistema } = pista;
+      t.after(() => carro.dispose());
+      subir(pista);
+      sistema.speed = 15;
+      const centro = new Vector3(), v = carro.vehicle, mando = entrada(1);
+      let cruces = 0;
+      juego.renderer.render = scene => {
+        scene.updateMatrixWorld();
+        for (const rueda of v.wheels) {
+          centro.setFromMatrixPosition(rueda.parent.matrixWorld);
+          // Cerca de la arista la banda del caucho puede estar en los dos niveles.
+          if (Math.abs(centro.x + .3 * centro.z - 8) < .25) continue;
+          const distancia = centro.y - v.wheelRadius - suelo(centro.x, centro.z);
+          assert.ok(Math.abs(distancia) < .015, `${hz} Hz, rumbo ${rumbo}, distancia rueda/suelo ${distancia}`);
+        }
+      };
+      for (let i = 0; i < hz; i++) {
+        sistema.update(1 / hz, mando);
+        if (Math.abs(sistema.posicionVisual.y - carro.position.y) > .02) cruces++;
+        const alturaFisica = v.group.position.y;
+        juego._renderFrame(i * 1000 / hz, true);
+        assert.equal(v.group.position.y, alturaFisica);
+      }
+      assert.ok(cruces > 0, 'la raíz interpolada pasó por distinta altura que la física');
+    }
+  }
 });
 
 test('la cámara acompaña al peatón al subir y bajar, y en Rapier sigue la pose de su chasis', async t => {

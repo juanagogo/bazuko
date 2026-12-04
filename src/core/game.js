@@ -1915,13 +1915,16 @@ export class Game {
     if (visual && (!visual.equals(carro.position) || rumboVisual !== carro.group.rotation.y)) {
       // Las luces, la sombra y todas las piezas del carro se dibujan en la pose que sigue la cámara.
       const { x, y, z } = carro.position, rumbo = carro.group.rotation.y;
+      const modelo = carro.vehicle?.group, alturaModelo = modelo?.position.y, alturaVisual = this.carjack.alturaVisualModelo;
       try {
         carro.position.copy(visual);
         carro.group.rotation.y = rumboVisual;
+        if (alturaVisual != null) modelo.position.y = alturaVisual;
         this._dibujarEscena(elapsed, quality, active, visual);
       } finally {
         carro.position.set(x, y, z);
         carro.group.rotation.y = rumbo;
+        if (alturaVisual != null) modelo.position.y = alturaModelo;
         carro.group.updateMatrixWorld?.();
       }
     } else {

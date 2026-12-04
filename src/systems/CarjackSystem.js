@@ -123,6 +123,7 @@ export class CarjackSystem {
   get driving() { return !!this.car; }
   get posicionVisual() { return this._poseHabitual?.posicion ?? null; }
   get rumboVisual() { return this._poseHabitual?.rumbo ?? null; }
+  get alturaVisualModelo() { return this._poseHabitual?.alturaModelo ?? null; }
 
   // Después de un golpe puede seguir deslizándose de lado con poca velocidad sobre el frente.
   _rapidez() {
@@ -733,13 +734,17 @@ export class CarjackSystem {
     // El intervalo entre contactos y la rapidez al entrar deben ser los mismos en cualquier monitor.
     this._restoHabitual = Math.min(this._restoHabitual + dt, .1);
     const pasos = Math.floor((this._restoHabitual + 1e-10) / PASO_HABITUAL);
-    const car = this.car, { x, y, z } = car.position;
+    const car = this.car, modelo = car.vehicle?.group, { x, y, z } = car.position;
     const rumbo = car.group.rotation.y, giroAnterior = this.mandos.giro;
     const pose = this._poseHabitual ??= { anterior: car.position.clone(), rumboAnterior: rumbo,
       posicion: car.position.clone(), rumbo };
     if (pasos) {
       const transcurrido = pasos * PASO_HABITUAL;
       this._restoHabitual = Math.max(0, this._restoHabitual - transcurrido);
+      if (modelo) {
+        pose.alturaDesde = y + modelo.position.y;
+        pose.pasosApoyo = pasos;
+      }
       let recorrido = 0;
       for (let i = 0; i < pasos; i++) {
         if (i === pasos - 1) {
@@ -758,6 +763,14 @@ export class CarjackSystem {
     const fraccion = this._restoHabitual / PASO_HABITUAL;
     pose.posicion.lerpVectors(pose.anterior, car.position, fraccion);
     pose.rumbo = THREE.MathUtils.lerp(pose.rumboAnterior, car.group.rotation.y, fraccion);
+    if (pose.pasosApoyo && modelo && car.position.y !== pose.posicion.y) {
+      // El centro puede caer del sardinel entre los ejes. La altura del modelo sigue el apoyo de las cuatro ruedas.
+      const alturaActual = car.position.y + modelo.position.y;
+      const altura = THREE.MathUtils.lerp(alturaActual, pose.alturaDesde, (1 - fraccion) / pose.pasosApoyo);
+      pose.alturaModelo = altura - pose.posicion.y;
+    } else {
+      pose.alturaModelo = null;
+    }
   }
 
   _pasoHabitual(dt, throttle, steer, handbrake) {
