@@ -702,6 +702,7 @@ export class CarjackSystem {
     const pendiente = this._golpePendiente;
     if (!pendiente) return;
     this._golpePendiente = null;
+    if (this.game._deathPending || this.game.stats?.salud <= 0) return;
     this._golpe(pendiente.golpe);
   }
 

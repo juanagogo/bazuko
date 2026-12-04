@@ -30,6 +30,12 @@ function golpes(escena, cadencia) {
   return { descuentos, avisos };
 }
 
+function llegarAPrimeraCara(escena) {
+  const mando = entrada(1);
+  for (let i = 0; i < 120 && Math.abs(escena.sistema.velocidadLateral) < 1; i++) escena.sistema.update(1 / 120, mando);
+  assert.ok(Math.abs(escena.sistema.velocidadLateral) > 1, 'ya tocó la primera cara');
+}
+
 test('llegar descentrado a una esquina causa un solo golpe a distintas frecuencias y con cuadros irregulares', t => {
   for (const cadencia of cadencias) {
     for (const rapidez of [0, 15]) {
@@ -57,11 +63,21 @@ test('si un obstáculo móvil se retira entre ambas caras solo cuenta el contact
   const [muro, movil] = colisiones.colliders;
   colisiones.colliders = [muro];
   colisiones.dynamicColliders = [movil];
-  const mando = entrada(1);
-  for (let i = 0; i < 120 && Math.abs(escena.sistema.velocidadLateral) < 1; i++) escena.sistema.update(1 / 120, mando);
-  assert.ok(Math.abs(escena.sistema.velocidadLateral) > 1, 'ya tocó la primera cara');
+  llegarAPrimeraCara(escena);
   colisiones.dynamicColliders = [];
-  manejar(escena, .2, mando, 120);
+  manejar(escena, .2, entrada(1), 120);
   assert.equal(escena.juego.stats.salud, 96);
   assert.equal(escena.avisos.filter(aviso => aviso === '¡Me estrellé!').length, 1);
+});
+
+test('la muerte durante un choque conserva la salud en cero y la reaparición empieza con la salud recuperada', t => {
+  for (const reaparece of [false, true]) {
+    const escena = haciaEsquina(t, .1, 15);
+    llegarAPrimeraCara(escena);
+    escena.juego.stats.salud = reaparece ? 60 : 0;
+    escena.juego._deathPending = reaparece;
+    escena.sistema.reset();
+    assert.equal(escena.juego.stats.salud, reaparece ? 60 : 0);
+    assert.equal(escena.avisos.filter(aviso => aviso === '¡Me estrellé!').length, 0);
+  }
 });
