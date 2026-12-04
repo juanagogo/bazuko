@@ -65,6 +65,7 @@ import { dressAsphalt, followAsphaltNight, setAsphaltWetness } from '../bogota/A
 import { buildColpatria, COLPATRIA, COLPATRIA_ANNEX, BUS_DETOUR, busPathX, southBusPathX } from '../bogota/Colpatria.js';
 import { vestirTorres } from '../bogota/fachadaTorres.js';
 import { VIADUCT, buildColpatriaViaduct, viaductHeight, viaductSurface, viaductTrianglesInBounds } from '../bogota/ColpatriaViaduct.js';
+import { viaductVehicleDepth } from '../bogota/colisionLosa.js';
 import { TERMINAL, inTerminal, terminalGroundHeight, terminalCeilingHeight, buildTransitTerminal, crossesIslandEdge, crowdsIslandPole, islandAisleX, underTerminalRoof } from '../bogota/TransitTerminal.js';
 import { LAKE_BRIDGE, LAKE_PARK, onLakeBridge, bridgeHeight, buildLakeWater, buildLakeTerrain,
   inLakeTerrain, lakeTerrainHeight, lakeWaterInfo, LAKE_LOOKOUTS } from '../bogota/LakePark.js';
@@ -1283,6 +1284,10 @@ export class Bogota {
 
   getFallDeckTriangles(x0, z0, x1, z1) {
     return viaductTrianglesInBounds(x0, z0, x1, z1);
+  }
+
+  getVehicleDeckDepth(car, body, bounds, supportY, normal) {
+    return viaductVehicleDepth(car, body, bounds, supportY, normal);
   }
 
   _viaductOpening(x, z, deck = viaductSurface(x, z)) {

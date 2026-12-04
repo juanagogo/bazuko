@@ -344,6 +344,24 @@ export class CarBody {
   closes(si) { return this.P[(si * NR + ROW.C) * 3 + 2] < .002; }
 
   pos(si, r) { const i = (si * NR + r) * 3; return [this.P[i], this.P[i + 1], this.P[i + 2]]; }
+
+  /** Perfil compartido para el gálibo: hombros, ventanas y techo de las secciones dibujadas. */
+  get clearanceProfile() {
+    if (this._clearanceProfile) return this._clearanceProfile;
+    const points = [], spans = [];
+    let previous = 0;
+    for (let i = 0; i < this.ns; i++) {
+      const first = points.length;
+      for (const row of [ROW.C, ROW.BELT, ROW.E, ROW.T3, ROW.TC]) {
+        const [x, y, z] = this.pos(i, row);
+        points.push({ x, y, z });
+        if (z > .001) points.push({ x, y, z: -z });
+      }
+      if (i > 0) spans.push([previous, points.length]);
+      previous = first;
+    }
+    return this._clearanceProfile = { points, spans };
+  }
   y(si, r) { return this.P[(si * NR + r) * 3 + 1]; }
   z(si, r) { return this.P[(si * NR + r) * 3 + 2]; }
 

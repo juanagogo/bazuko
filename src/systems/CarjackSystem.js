@@ -674,6 +674,9 @@ export class CarjackSystem {
     const posts = collisions.queryFallObstacles?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, nearby);
     for (const entry of posts ?? []) if (entry.contactRadius > 0) check(entry, carPostDepth);
     for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) check(entry);
+    const district = this.game.world?.active;
+    if (district?.getVehicleDeckDepth) check(district, (shape, box, city, axis) =>
+      city.getVehicleDeckDepth(car, shape, box, shape === body ? y : car.position.y, axis));
     return deepest;
   }
 

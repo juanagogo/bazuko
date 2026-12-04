@@ -414,6 +414,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
 
   return {
     group, length: L, width: W, height: spec.H, model: modelId, wheels, tailMat, get beam() { return beam; }, prepararHaz,
+    get clearanceProfile() { return geo.clearanceProfile; },
     flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
     separarRuedas, asientosRuedas: () => wheelSeats(spec, body),
     frontWheelPivots, bodyVisual, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,

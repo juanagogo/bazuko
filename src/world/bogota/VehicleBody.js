@@ -97,15 +97,28 @@ export function getCarGeometry(modelId, kind = 'carro', finish = kind === 'polic
   let entry = kinds.get(key);
   if (entry) return entry;
   let { trim, lamp } = base.batches;
+  const roofParts = [];
   if (distinct) {
     const extra = newBatches();
     addKindParts(makeKit(base.body, extra, base.spec), kind, finish);
+    // El capacete y el puente de luces pertenecen a esta variante del carro.
+    for (const { P } of [extra.trim, extra.lamp]) for (let i = 0; i < P.length; i += 3) {
+      if (P[i + 1] > base.spec.H) roofParts.push({ x: P[i], y: P[i + 1], z: P[i + 2] });
+    }
     const merged = newBatches();
     appendBatch(merged.trim, trim); appendBatch(merged.trim, extra.trim);
     appendBatch(merged.lamp, lamp); appendBatch(merged.lamp, extra.lamp);
     trim = merged.trim; lamp = merged.lamp;
   }
-  entry = { ...base, trimBatch: trim, trim: trim.toGeometry(`Molduras ${key}`), lamp: lamp.toGeometry(`Lámparas ${key}`) };
+  let profile;
+  entry = { ...base, trimBatch: trim, trim: trim.toGeometry(`Molduras ${key}`), lamp: lamp.toGeometry(`Lámparas ${key}`),
+    get clearanceProfile() {
+      const shell = base.body.clearanceProfile;
+      if (!roofParts.length) return shell;
+      return profile ??= { points: shell.points.concat(roofParts),
+        spans: [...shell.spans, [shell.points.length, shell.points.length + roofParts.length]] };
+    }
+  };
   kinds.set(key, entry);
   return entry;
 }
