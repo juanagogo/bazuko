@@ -101,7 +101,7 @@ export class CarjackSystem {
   get driving() { return !!this.car; }
 
   // Después de un golpe puede seguir deslizándose de lado con poca velocidad sobre el frente.
-  _rapidezSalida() {
+  _rapidez() {
     return Math.hypot(this.speed, this.velocidadLateral);
   }
 
@@ -164,7 +164,7 @@ export class CarjackSystem {
       if (player?.isStunned) { player.tickWheelStun?.(dt); this._drive(dt, NO_INPUT); return true; }
       // Cada pulsación se consume una sola vez: no hace falta enfriamiento para bajarse.
       if (input.consumePress(CARJACK.key)) {
-        if (this._rapidezSalida() > CARJACK.exitSpeed) this._toast('Tengo que frenar antes de bajarme.', 'warn');
+        if (this._rapidez() > CARJACK.exitSpeed) this._toast('Tengo que frenar antes de bajarme.', 'warn');
         else if (this.exit()) return false;
         else this._toast('No hay por dónde bajarme.', 'warn');
       }
@@ -245,7 +245,7 @@ export class CarjackSystem {
   exit() {
     const game = this.game, car = this.car;
     if (!car) return false;
-    if (this.fisica && this._rapidezSalida() > CARJACK.exitSpeed) return false;
+    if (this.fisica && this._rapidez() > CARJACK.exitSpeed) return false;
     if (this.fisica && this.transition?.kind === 'enter') {
       const { from } = this.transition;
       game.player.position.copy(from);
@@ -777,7 +777,11 @@ export class CarjackSystem {
     this._golpe(golpe);
     this.speed = c * vx - s * vz;
     this.velocidadLateral = s * vx + c * vz;
-    if (profundidad || Math.abs(y - origen.y) > 1.2 || this._intoWater(x, z, y, rumbo)) return 0;
+    if (profundidad || Math.abs(y - origen.y) > 1.2 || this._intoWater(x, z, y, rumbo)) {
+      // El carro quedó en su posición y rumbo anteriores. El motor podrá arrancar cuando haya espacio.
+      this.speed = this.velocidadLateral = this.giroChoque = 0;
+      return 0;
+    }
     const recorrido = (x - origen.x) * c - (z - origen.z) * s;
     car.group.rotation.y = rumbo;
     origen.set(x, y, z);
@@ -803,7 +807,7 @@ export class CarjackSystem {
     const car = this.car;
     proyectarHazJugador(car, this._sueloCarro, this.chasis?.nivel ?? car.position.y);
     this._syncPlayer();
-    if (this._dom) this._dom.speed.textContent = `${Math.round(Math.abs(this.speed) * 3.6)} km/h`;
+    if (this._dom) this._dom.speed.textContent = `${Math.round(this._rapidez() * 3.6)} km/h`;
 
     const rig = this.game.cameraRig;
     if (rig?.mode === 'third-person' && !rig._drag && !lookingAround(input)) {
