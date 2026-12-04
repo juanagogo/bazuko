@@ -408,6 +408,15 @@ La ejecución con renderizado por software sirve para verificar flujos; sus FPS 
 
 ## Robo de carros
 
+Estas pruebas reproducen los choques de Bogotá con la conducción estándar de PC.
+
+- [Atascos y derrape](../tests/carjack-atascos.test.js) comprueba el velocímetro y la salida con `Y` junto al articulado del Portal, el arranque al despejarse el paso y la velocidad lateral después de rozar una fachada.
+- [Daño en esquinas](../tests/carjack-dano-esquina.test.js) repite la misma maniobra a distintas frecuencias y cuenta los puntos de salud y los avisos de choque. También comprueba dos impactos separados.
+- [Troncos y postes](../tests/carjack-mobiliario.test.js) prueba choques de frente, el espacio disponible junto al poste y la elección de una puerta con salida hacia el andén o el tablero del viaducto.
+- [Altura libre bajo el viaducto](../tests/carjack-galibo-viaducto.test.js) comprueba el contacto con la losa y el paso por donde cabe la carrocería.
+
+La [prueba del paso de simulación](../tests/carjack-paso-habitual.test.js) y la [prueba de cámara y render](../tests/carjack-render.test.js) comprueban que los contactos usen la posición física y que el carro y la cámara avancen juntos entre dos pasos de la simulación.
+
 - `carjack.test.js`: la distancia a la carrocería, forzar con Y un parqueado (el jugador queda oculto y sube el fichado), manejar con W, A, S, D o con el stick, la pared que lo frena, bajarse al lado, LB + B en el mando, reiniciar a mitad de subir, los muelles de `Car.settle`, la figura del jugador al volante (`Car.setPlayerDriver`) y la cámara al subir y bajar.
 - `carjack-arreglos.test.js`: volver a su propio carro no es otro robo (sin alarma, fichado ni experiencia) y nadie lo cuida por propina; si lo coge la Policía manejando ya no es suyo; el lago; bajarse junto a otro parqueado; la rueda del ratón mientras la cámara regresa; la patrulla ve al que maneja por los vidrios, pero no al que se esconde detrás del carro; al volante las flechas mueven solo la cámara; y un carro encajado contra un muro sale en reversa sin meterse más.
 - `carjack-estados.test.js`: sin un lado libre (carros a los costados, muros o agua honda) no se baja dentro de nada; el daño del choque a 20, 36 y 54 km/h sin dejar la salud en cero; forzar con y sin alarma y el fichado que sube uno por robo hasta 3; y, al volante, morir, caer preso, guardar, cambiar la calidad gráfica y la pausa, los menús y el modo foto: el jugador queda a pie, visible, fuera del carro y con control, y el carro sin conductor.
