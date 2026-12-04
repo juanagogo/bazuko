@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Matrix4, PointLight, Scene, Vector3 } from 'three';
+import { Matrix4, Mesh, PointLight, Scene, Vector3 } from 'three';
 import { CameraRig } from '../src/core/Camera.js';
 import { ContactShadows } from '../src/core/ContactShadows.js';
 import { LocalLights } from '../src/core/LocalLights.js';
@@ -88,6 +88,44 @@ test('la pose dibujada se detiene en el muro y queda congelada durante la pausa 
     assert.ok(Math.abs(juego.cameraRig._look.x - visual.x) < 1e-9);
     assert.ok(carro.position.equals(fisica));
   }
+});
+
+test('los faros dibujados en movimiento y en pausa recortan el sardinel en su cota', t => {
+  const suelo = (x, z) => x + .3 * z > 8 ? .12 : .02;
+  const pista = montar(t, { suelo }), { sistema, carro, juego } = pista;
+  carro.position.y = suelo(0, 0);
+  const haz = carro.vehicle.beam = new Mesh();
+  haz.position.x = carro.length / 2 + 4;
+  haz.rotation.x = -Math.PI / 2;
+  carro.group.add(haz);
+  t.after(() => { haz.geometry.dispose(); haz.material.dispose(); });
+  subir(pista);
+  sistema.speed = 15;
+  let triangulos = 0, conCorte = 0, porDebajo = Infinity, porEncima = -Infinity;
+  const vertice = new Vector3(), centro = new Vector3();
+  juego.renderer.render = scene => {
+    scene.updateMatrixWorld();
+    const malla = haz.geometry;
+    if (malla.userData.cortes.activos) conCorte++;
+    for (let i = 0; i < malla.drawRange.count; i += 3) {
+      centro.set(0, 0, 0);
+      for (let j = 0; j < 3; j++) centro.add(vertice.fromBufferAttribute(malla.attributes.position, malla.index.getX(i + j)));
+      centro.multiplyScalar(1 / 3).applyMatrix4(haz.matrixWorld);
+      if (Math.abs(centro.x + .3 * centro.z - 8) < .001) continue;
+      const distancia = centro.y - suelo(centro.x, centro.z);
+      porDebajo = Math.min(porDebajo, distancia);
+      porEncima = Math.max(porEncima, distancia);
+      triangulos++;
+    }
+  };
+  const mando = entrada(1);
+  for (let i = 0; i < 160; i++) {
+    sistema.update(1 / 144, mando);
+    juego._renderFrame(i * 1000 / 144, true);
+    if (i === 75) juego._renderFrame(2000, false);
+  }
+  assert.ok(triangulos > 0 && conCorte > 0);
+  assert.ok(porDebajo > .025 && porEncima < .035, `el haz queda de ${porDebajo} a ${porEncima} m sobre el piso`);
 });
 
 test('la cámara acompaña al peatón al subir y bajar, y en Rapier sigue la pose de su chasis', async t => {

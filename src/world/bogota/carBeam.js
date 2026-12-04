@@ -100,15 +100,15 @@ export function layCarLight(beam, length) {
   rojoSegunPiso(beam.material);
 }
 
-/** Los faros del jugador siguen el pavimento aunque el chasis cabecee. Cada fila sigue la misma calzada desde el carro. */
-export function proyectarHazJugador(carro, suelo, nivel) {
+/** Cada fila de los faros sigue el pavimento desde la posición en que se dibuja el carro. */
+export function proyectarHazJugador(carro, suelo, nivel, p = carro.position, h = carro.group.rotation.y) {
   const haz = carro.vehicle?.beam;
   if (!haz?.visible) return;
   if (!haz.geometry.userData.tramos) {
     haz.geometry = geometryFor(carro.length, true);
     carro.group.add(haz);
   }
-  const p = carro.position, h = carro.group.rotation.y, estado = haz.userData;
+  const estado = haz.userData;
   haz.position.y = .03 - p.y;
   if (p.x === estado.x && p.z === estado.z && h === estado.rumbo && nivel === estado.nivel) return;
   estado.x = p.x; estado.z = p.z; estado.rumbo = h; estado.nivel = nivel;

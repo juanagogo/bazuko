@@ -898,7 +898,8 @@ export class CarjackSystem {
 
   _seguirCarro(dt, input) {
     const car = this.car;
-    proyectarHazJugador(car, this._sueloCarro, this.chasis?.nivel ?? car.position.y);
+    const posicion = this.posicionVisual ?? car.position;
+    proyectarHazJugador(car, this._sueloCarro, this.chasis?.nivel ?? posicion.y, posicion, this.rumboVisual ?? car.group.rotation.y);
     this._syncPlayer();
     if (this._dom) this._dom.speed.textContent = `${Math.round(this._rapidez() * 3.6)} km/h`;
 
