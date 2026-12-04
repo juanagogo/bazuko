@@ -31,7 +31,8 @@ async function recorrido(t, fisica, humedad, maniobra, cubierta, piso = 0) {
 for (const fisica of [true, false]) {
   const modelo = fisica ? 'Rapier' : 'normal';
   test(`freno y giro del sedán ${modelo} con los mismos mandos desde 54 km/h, en seco y con humedad residual`, async t => {
-    for (const [mando, referenciaSeco] of [['pedal', fisica ? 8.51 : 8.53], ['mano', fisica ? 10.97 : 5.67],
+    // Referencias en metros: Rapier a 60 Hz y el manejo habitual original a 120 Hz.
+    for (const [mando, referenciaSeco] of [['pedal', fisica ? 8.51 : 8.59], ['mano', fisica ? 10.97 : 5.74],
       ['giro', fisica ? 1.33 : 1.00]]) {
       const seco = await recorrido(t, fisica, 0, mando);
       const humedo = await recorrido(t, fisica, .5, mando);

@@ -45,6 +45,9 @@ export const BOARDING = {
 };
 
 const smooth = t => t * t * (3 - 2 * t);
+const PASO_HABITUAL = 1 / 120;
+const DURACION_GOLPE = 1 / 30; // s para que las dos caras próximas de una esquina detengan el carro
+const UMBRAL_GOLPE = 6; // m/s
 
 /** ¿Está mirando alrededor con las flechas? Mientras tanto la cámara no se devuelve detrás del carro. */
 const lookingAround = input => ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].some(code => input.isDown?.(code));
@@ -105,6 +108,9 @@ export class CarjackSystem {
     // Carros que ya robó: volver a subirse a uno no es otro robo (sin alarma, fichado ni experiencia).
     this._owned = new WeakSet();
     this._waterToast = 0;
+    this._restoHabitual = 0;
+    this._poseHabitual = null;
+    this._golpePendiente = null;
     // Carros que dejó lejos de su puesto: vuelven a él cuando el jugador se aleja y no los ve.
     this._away = [];
     this._homeTimer = 0;
@@ -115,6 +121,8 @@ export class CarjackSystem {
   }
 
   get driving() { return !!this.car; }
+  get posicionVisual() { return this._poseHabitual?.posicion ?? null; }
+  get rumboVisual() { return this._poseHabitual?.rumbo ?? null; }
 
   // Después de un golpe puede seguir deslizándose de lado con poca velocidad sobre el frente.
   _rapidez() {
@@ -206,6 +214,7 @@ export class CarjackSystem {
       return false;
     }
     // Si da un rodeo, la alarma y el robo esperan hasta que alcance la puerta.
+    this._terminarManejoHabitual();
     this.speed = 0;
     this.velocidadLateral = this.giroChoque = 0;
     if (!boarding?.detour) this._takeCar(car);
@@ -481,6 +490,7 @@ export class CarjackSystem {
       try {
         car.usarSuspensionFisica?.(true);
         this.chasis = crear(this);
+        this._terminarManejoHabitual();
         return this.chasis;
       } catch (error) {
         car.usarSuspensionFisica?.(false);
@@ -495,6 +505,7 @@ export class CarjackSystem {
   }
 
   _estacionar() {
+    this._terminarManejoHabitual();
     this.fisicaLista = null;
     if (this.chasis) this.chasis.liberar();
     else if (this.car && this.transition?.kind !== 'enter') {
@@ -681,10 +692,23 @@ export class CarjackSystem {
   }
 
   _golpe(rapidez) {
-    if (rapidez <= 6) return;
+    if (rapidez <= UMBRAL_GOLPE) return;
     this._toast('¡Me estrellé!', 'warn');
     const stats = this.game.stats;
     if (stats) stats.salud = Math.max(1, stats.salud - Math.round(rapidez * .4));
+  }
+
+  _cerrarGolpePendiente() {
+    const pendiente = this._golpePendiente;
+    if (!pendiente) return;
+    this._golpePendiente = null;
+    this._golpe(pendiente.golpe);
+  }
+
+  _terminarManejoHabitual() {
+    this._cerrarGolpePendiente();
+    this._restoHabitual = 0;
+    this._poseHabitual = null;
   }
 
   _drive(dt, input) {
@@ -698,15 +722,46 @@ export class CarjackSystem {
     if (this.chasis) {
       this._manejarChasis(dt, throttle, steer, handbrake);
     } else {
-      // Un cuadro lento no puede saltar un poste o un muro delgado entre dos poses del carro.
-      const duracion = Math.min(dt, .1), pasos = Math.max(1, Math.ceil(duracion * 30));
-      for (let i = 0; i < pasos; i++) this._pasoHabitual(duracion / pasos, throttle, steer, handbrake);
+      this._manejarHabitual(dt, throttle, steer, handbrake);
     }
     this._seguirCarro(dt, input);
   }
 
+  _manejarHabitual(dt, throttle, steer, handbrake) {
+    if (!(dt > 0)) return;
+    // El intervalo entre contactos y la rapidez al entrar deben ser los mismos en cualquier monitor.
+    this._restoHabitual = Math.min(this._restoHabitual + dt, .1);
+    const pasos = Math.floor((this._restoHabitual + 1e-10) / PASO_HABITUAL);
+    const car = this.car, { x, y, z } = car.position;
+    const rumbo = car.group.rotation.y, giroAnterior = this.mandos.giro;
+    const pose = this._poseHabitual ??= { anterior: car.position.clone(), rumboAnterior: rumbo,
+      posicion: car.position.clone(), rumbo };
+    if (pasos) {
+      const transcurrido = pasos * PASO_HABITUAL;
+      this._restoHabitual = Math.max(0, this._restoHabitual - transcurrido);
+      let recorrido = 0;
+      for (let i = 0; i < pasos; i++) {
+        if (i === pasos - 1) {
+          pose.anterior.copy(car.position);
+          pose.rumboAnterior = car.group.rotation.y;
+        }
+        recorrido += this._pasoHabitual(PASO_HABITUAL, throttle, steer, handbrake);
+      }
+      const giro = this.mandos.giro;
+      car.animateDrive?.(recorrido, !!this.mandos.freno || handbrake, { dt: transcurrido, speed: this.speed, steering: giro });
+      const seMovio = x !== car.position.x || y !== car.position.y || z !== car.position.z;
+      if (seMovio || rumbo !== car.group.rotation.y || giro !== giroAnterior) this._apoyarModelo();
+      this._llantasEnCharcos.actualizar(recorrido);
+    }
+    // La cámara y el dibujo avanzan también entre dos pasos, siempre entre poses que ya resolvieron las colisiones.
+    const fraccion = this._restoHabitual / PASO_HABITUAL;
+    pose.posicion.lerpVectors(pose.anterior, car.position, fraccion);
+    pose.rumbo = THREE.MathUtils.lerp(pose.rumboAnterior, car.group.rotation.y, fraccion);
+  }
+
   _pasoHabitual(dt, throttle, steer, handbrake) {
     const car = this.car;
+    const pendiente = this._golpePendiente;
     const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
     const giroAnterior = this.mandos.giro;
     const { giro, motor, freno, batalla } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
@@ -753,9 +808,11 @@ export class CarjackSystem {
         recorrido = step;
       }
     }
-    car.animateDrive?.(recorrido, !!freno || handbrake, { dt, speed: this.speed, steering: giro });
-    if (recorrido || lateral || cambioRumbo || giro !== giroAnterior) this._apoyarModelo();
-    this._llantasEnCharcos.actualizar(recorrido);
+    if (pendiente && pendiente === this._golpePendiente) {
+      pendiente.restante -= dt;
+      if (pendiente.restante <= 1e-8) this._cerrarGolpePendiente();
+    }
+    return recorrido;
   }
 
   _resolverContacto(x, z, y, rumbo, profundidad) {
@@ -765,12 +822,14 @@ export class CarjackSystem {
     const rapidezInicial = Math.hypot(vx, vz);
     const alcance = Math.hypot(x - origen.x, z - origen.z)
       + Math.abs(rumbo - car.group.rotation.y) * Math.hypot(car.length, car.width) / 2 + .001;
-    let golpe = 0, normalX = 0, normalZ = 0, unaCara = true;
+    const pendiente = this._golpePendiente;
+    let golpe = 0, normalX = 0, normalZ = 0, unaCara = true, alcanzaSegundaCara = false;
     // Dos caras pueden cerrar una esquina. Cada corrección se comprueba contra todos los sólidos.
     for (let i = 0; i < 3 && profundidad; i++) {
       const { x: nx, z: nz } = contactNormal;
       const entrada = Math.max(0, -vx * nx - vz * nz);
       if (entrada > 0) {
+        if (pendiente && Math.abs(pendiente.nx * nx + pendiente.nz * nz) < .99) alcanzaSegundaCara = true;
         if (!golpe) { normalX = nx; normalZ = nz; }
         else if (Math.abs(normalX * nx + normalZ * nz) < .99) unaCara = false;
         golpe = Math.max(golpe, entrada);
@@ -801,7 +860,13 @@ export class CarjackSystem {
       // Al quedar entre dos caras cuenta la rapidez que perdió contra ambas. No hay una tangente común.
       golpe = Math.max(golpe, rapidezInicial - Math.hypot(vx, vz));
     }
-    this._golpe(golpe);
+    // Desde el primer contacto se mide un único golpe si la otra cara lo frena enseguida.
+    if (alcanzaSegundaCara) {
+      pendiente.golpe = Math.max(golpe, pendiente.golpe, pendiente.rapidez - Math.hypot(vx, vz));
+    } else if (golpe > 0 && rapidezInicial > UMBRAL_GOLPE && (!pendiente || golpe > UMBRAL_GOLPE)) {
+      this._cerrarGolpePendiente();
+      this._golpePendiente = { nx: normalX, nz: normalZ, rapidez: rapidezInicial, golpe, restante: DURACION_GOLPE };
+    }
     this.speed = c * vx - s * vz;
     this.velocidadLateral = s * vx + c * vz;
     if (profundidad || Math.abs(y - origen.y) > 1.2 || this._intoWater(x, z, y, rumbo)) {
@@ -839,7 +904,7 @@ export class CarjackSystem {
     const rig = this.game.cameraRig;
     if (rig?.mode === 'third-person' && !rig._drag && !lookingAround(input)) {
       // La cámara vuelve suavemente detrás del carro cuando no se arrastra ni se mira con las flechas.
-      const target = car.group.rotation.y - Math.PI / 2;
+      const target = (this.rumboVisual ?? car.group.rotation.y) - Math.PI / 2;
       const diff = Math.atan2(Math.sin(target - rig.yaw), Math.cos(target - rig.yaw));
       rig.yaw += diff * (1 - Math.exp(-3 * dt));
     }
