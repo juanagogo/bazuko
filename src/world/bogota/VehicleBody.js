@@ -159,7 +159,9 @@ export function getParkedTrim(entry) {
     pivot.updateWorldMatrix(true, false);
     appendGeometry(b, entry.wiper, pivot.matrixWorld);
   }
-  return entry.parkedTrim = b.toGeometry(`Molduras de parqueado ${spec.id}`);
+  entry.parkedTrim = b.toGeometry(`Molduras de parqueado ${spec.id}`);
+  if (entry.trim.userData.antena) entry.parkedTrim.userData.antena = entry.trim.userData.antena;
+  return entry.parkedTrim;
 }
 
 // ===== Espejos =====

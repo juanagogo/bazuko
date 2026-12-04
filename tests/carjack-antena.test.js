@@ -26,6 +26,7 @@ function montar(t, x, z, rumbo) {
   Object.assign(juego, { collisions: calles, world: { active: ciudad }, sceneMgr: { scene },
     _effectiveQuality: 'baja', localLights: { update() {} }, performanceHUD: { update: () => false },
     renderer: { effectiveQuality: 'baja', resolution: { resetWindow() {} } } });
+  const parqueada = carro.vehicle.trimMesh.geometry;
   subir(pista);
   const malla = carro.vehicle.trimMesh, original = vecino.vehicle.trimMesh.geometry;
   assert.equal(malla.geometry, original);
@@ -34,7 +35,7 @@ function montar(t, x, z, rumbo) {
     juego.renderer.render = () => { scene.updateMatrixWorld(); observar(); };
     juego._renderFrame(ms += 1000 / 60, true);
   }
-  return { ...pista, malla, original, vecino, dibujar };
+  return { ...pista, malla, original, parqueada, vecino, dibujar };
 }
 
 // Medición contra la cara inferior de la malla dibujada en las dos rampas rectas.
@@ -82,7 +83,7 @@ test('la antena se pliega durante un cruce completo y sigue erguida donde tiene 
   }
 });
 
-test('solo giran los vértices de la varilla del jugador y la copia se libera al cambiar de carro o bajarse', t => {
+test('solo giran los vértices de la varilla que toca techo aunque el jugador cambie de carro', t => {
   const e = montar(t, 75, 22.85, 0), vecino = e.vecino.vehicle.trimMesh;
   const posiciones = e.original.attributes.position.array, antes = posiciones.slice();
   const { inicio, fin } = e.original.userData.antena, piezas = e.malla.parent.children.length;
@@ -99,14 +100,44 @@ test('solo giran los vértices de la varilla del jugador y la copia se libera al
   propia.addEventListener('dispose', () => liberadas++);
   e.sistema.car = e.vecino;
   e.dibujar();
+  assert.equal(e.malla.geometry, propia);
+  assert.equal(vecino.geometry, e.original);
+  assert.equal(liberadas, 0);
+  e.carro.position.x = 55;
+  e.dibujar();
   assert.equal(e.malla.geometry, e.original);
   assert.equal(liberadas, 1);
-  e.sistema.car = e.carro;
-  e.dibujar();
-  e.malla.geometry.addEventListener('dispose', () => liberadas++);
-  assert.ok(e.sistema.exit());
-  const parqueada = e.malla.geometry;
-  e.dibujar();
-  assert.equal(e.malla.geometry, parqueada);
-  assert.equal(liberadas, 2);
+});
+
+test('al bajarse en ambas rampas la antena sigue plegada hasta que el parqueado vuelve a su puesto', t => {
+  const consulta = t.mock.method(ciudad, 'getFallDeckTriangles');
+  for (const [z, rumbo] of [[36, -Math.PI / 2], [292, Math.PI / 2]]) {
+    const e = montar(t, 78.5, z, rumbo);
+    const vecino = new Car(e.juego.sceneMgr.scene, new Vector3(55, .02, z), 0, { kind: 'carro', model: 'sedanPopular' });
+    t.after(() => vecino.dispose());
+    assert.equal(vecino.vehicle.trimMesh.geometry, e.parqueada);
+    manejar(e, 6, entrada(-1), 60, () => e.dibujar());
+    let liberadas = 0, holguraMinima = Infinity;
+    e.malla.geometry.addEventListener('dispose', () => liberadas++);
+    assert.ok(e.sistema.exit());
+    for (let i = 0; i < 120; i++) {
+      e.sistema.update(1 / 60, entrada());
+      e.carro.update(1 / 60, e.juego.player.position);
+      e.dibujar(() => { holguraMinima = Math.min(holguraMinima, holgura(e.malla, e.malla.geometry)); });
+    }
+    assert.ok(holguraMinima >= -.001 && holgura(e.malla, e.parqueada) < -.19);
+    assert.equal(liberadas, 1, 'libera la moldura del conductor al integrar las ruedas');
+    assert.notEqual(e.malla.geometry, e.parqueada);
+    assert.equal(e.malla.geometry.index.count, e.parqueada.index.count);
+    assert.equal(vecino.vehicle.trimMesh.geometry, e.parqueada);
+    const consultas = consulta.mock.callCount();
+    e.dibujar();
+    assert.equal(consulta.mock.callCount(), consultas, 'el parqueado quieto conserva la pose sin consultar la losa');
+    e.malla.geometry.addEventListener('dispose', () => liberadas++);
+    e.juego.player.position.x += 120;
+    manejar(e, 1.1, entrada(), 60, () => e.dibujar());
+    assert.equal(e.carro.position.z, z);
+    assert.equal(e.malla.geometry, e.parqueada);
+    assert.equal(liberadas, 2, 'libera la moldura de parqueado cuando su puesto tiene espacio');
+  }
 });

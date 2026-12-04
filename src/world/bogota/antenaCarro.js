@@ -1,4 +1,4 @@
-import { Plane, Vector3 } from 'three';
+import { Matrix4, Plane, Vector3 } from 'three';
 import { withVisualRandom } from './VisualRandom.js';
 
 const pie = new Vector3(), punta = new Vector3(), plano = new Plane();
@@ -32,7 +32,6 @@ function tocaLosa({ p, q, r, thickness }, margen) {
 }
 
 function giroBajoLosa(malla, { x, y, z, alto, retroceso }, distrito) {
-  malla.updateWorldMatrix(true, false);
   const matriz = malla.matrixWorld, escala = matriz.getMaxScaleOnAxis(), margen = radio * escala;
   pie.set(x, y, z).applyMatrix4(matriz);
   const alcance = Math.hypot(alto, retroceso) * escala + margen;
@@ -52,7 +51,7 @@ function giroBajoLosa(malla, { x, y, z, alto, retroceso }, distrito) {
   return libre;
 }
 
-export function soltarAntena(plegada) {
+function soltarAntena(plegada) {
   if (plegada) {
     // Al bajarse, las ruedas pueden haberse reunido ya en otra moldura compartida.
     if (plegada.malla.geometry === plegada.propia) plegada.malla.geometry = plegada.original;
@@ -61,18 +60,22 @@ export function soltarAntena(plegada) {
   return null;
 }
 
-/** Ajusta solo la antena del carro que se dibuja al volante. El tráfico conserva su lote compartido. */
-export function ajustarAntena(malla, distrito, plegada) {
-  if (plegada && (plegada.malla !== malla || malla.geometry !== plegada.propia)) plegada = soltarAntena(plegada);
-  const original = plegada?.original ?? malla?.geometry, antena = original?.userData.antena;
-  const giro = antena && distrito?.getFallDeckTriangles ? giroBajoLosa(malla, antena, distrito) : 0;
+function ajustarAntena(malla, distrito, plegada) {
+  if (plegada && malla.geometry !== plegada.propia) plegada = soltarAntena(plegada);
+  const original = plegada?.original ?? malla.geometry, antena = original.userData.antena;
+  if (!antena || !distrito?.getFallDeckTriangles) return soltarAntena(plegada);
+  malla.updateWorldMatrix(true, false);
+  if (plegada?.distrito === distrito && plegada.pose.equals(malla.matrixWorld)) return plegada;
+  const giro = giroBajoLosa(malla, antena, distrito);
   if (!giro) return soltarAntena(plegada);
-  if (plegada?.giro === giro) return plegada;
   if (!plegada) {
     const propia = withVisualRandom(() => original.clone());
-    plegada = { malla, original, propia };
+    plegada = { malla, original, propia, pose: new Matrix4() };
     malla.geometry = propia;
   }
+  plegada.pose.copy(malla.matrixWorld);
+  plegada.distrito = distrito;
+  if (plegada.giro === giro) return plegada;
   const { inicio, fin, x, y } = antena, c = Math.cos(giro), s = Math.sin(giro);
   for (const nombre of ['position', 'normal']) {
     const src = original.attributes[nombre], dst = plegada.propia.attributes[nombre];
@@ -87,4 +90,28 @@ export function ajustarAntena(malla, distrito, plegada) {
   }
   plegada.giro = giro;
   return plegada;
+}
+
+/** Sigue al carro del jugador y a los que dejó tocando el concreto hasta que salgan o vuelvan a su puesto. */
+export class AntenasJugador {
+  carros = new Map();
+
+  actualizar(activo, distrito) {
+    if (activo?.vehicle?.trimMesh?.geometry.userData.antena && !this.carros.has(activo)) this.carros.set(activo, null);
+    for (const [carro, anterior] of this.carros) {
+      if (!carro.group.parent) {
+        soltarAntena(anterior);
+        this.carros.delete(carro);
+        continue;
+      }
+      const actual = ajustarAntena(carro.vehicle.trimMesh, distrito, anterior);
+      if (actual || carro === activo) this.carros.set(carro, actual);
+      else this.carros.delete(carro);
+    }
+  }
+
+  liberar() {
+    for (const plegada of this.carros.values()) soltarAntena(plegada);
+    this.carros.clear();
+  }
 }

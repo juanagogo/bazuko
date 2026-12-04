@@ -414,7 +414,7 @@ Estas pruebas reproducen los choques de Bogotá con la conducción estándar de 
 - [Daño en esquinas](../tests/carjack-dano-esquina.test.js) repite la misma maniobra a distintas frecuencias y cuenta los puntos de salud y los avisos de choque. También comprueba dos impactos separados.
 - [Troncos y postes](../tests/carjack-mobiliario.test.js) prueba choques de frente, el espacio disponible junto al poste y la elección de una puerta con salida hacia el andén o el tablero del viaducto.
 - [Altura libre bajo el viaducto](../tests/carjack-galibo-viaducto.test.js) comprueba el contacto con la losa y el paso por donde cabe la carrocería.
-- [Antena bajo las rampas](../tests/carjack-antena.test.js) comprueba que la varilla ceda al rozar la losa, recupere su forma al salir y deje pasar el carro cuando hay espacio para el techo.
+- [Antena bajo las rampas](../tests/carjack-antena.test.js) comprueba que la varilla ceda al rozar la losa, siga plegada al estacionar debajo y recupere su forma al salir o volver a su puesto. El carro puede pasar cuando hay espacio para su techo.
 
 La [prueba del paso de simulación](../tests/carjack-paso-habitual.test.js) y la [prueba de cámara y render](../tests/carjack-render.test.js) comprueban que los contactos usen la posición física y que el carro y la cámara avancen juntos entre dos pasos de la simulación.
 
