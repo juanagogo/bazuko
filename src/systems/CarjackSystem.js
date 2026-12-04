@@ -8,6 +8,7 @@ import { distanceToCarBody, pathToDriverDoor } from './boardingPath.js';
 import { apoyarCarroAlBajar, apoyarModelo, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { LlantasEnCharcos } from './LlantasEnCharcos.js';
 import { OrientedBox, horizontalBoxDepth } from '../utils/OrientedBox.js';
+import { circleBoxContact } from './pedestrianContact.js';
 import { MandosCarro } from './MandosCarro.js';
 
 export const CARJACK = {
@@ -34,6 +35,7 @@ export const CARJACK = {
 /** Tiempos (s) de subir y bajar: caminar hasta la puerta, forzarla, meterse; y al revés. */
 export const BOARDING = {
   walkSpeed: 2.2,      // m/s hasta la puerta
+  maxStep: .6,         // desnivel máximo de un paso junto a la puerta
   maxWalk: .7,         // s como máximo; si queda lejos se acorta el paso
   force: .45,          // forzar la puerta de un estacionado
   slip: .3,            // agacharse y entrar al asiento
@@ -51,6 +53,7 @@ const NO_INPUT = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () =
 const body = new OrientedBox(), bounds = new THREE.Box3();
 const previousBody = new OrientedBox(), previousBounds = new THREE.Box3();
 const axisNormal = new THREE.Vector3(), contactNormal = new THREE.Vector3();
+const postContact = {};
 const pedestrian = new OrientedBox(), pedestrianBounds = new THREE.Box3();
 pedestrian.halfSize.set(.4, .7, .4);
 
@@ -64,6 +67,19 @@ function setCarBody(shape, broad, car, x, y, z, heading) {
   shape.halfSize.set(car.length / 2, .6, car.width / 2);
   shape.setYaw(heading);
   shape.getBounds(broad);
+}
+
+/** Separa la carrocería del tramo cilíndrico del tronco o poste que alcanza su altura. */
+function carPostDepth(shape, broad, { box, contactRadius }, normal) {
+  const { min, max } = box;
+  if (broad.max.y <= min.y || broad.min.y >= max.y || !broad.intersectsBox(box)) return 0;
+  const x = (min.x + max.x) / 2 - shape.center.x, z = (min.z + max.z) / 2 - shape.center.z;
+  const forward = shape.axes[0], side = shape.axes[2];
+  if (!circleBoxContact(x * forward.x + z * forward.z, x * side.x + z * side.z, 0, 0,
+    shape.halfSize.x, shape.halfSize.z, contactRadius, postContact) || postContact.depth <= 1e-7) return 0;
+  // El fuste está fijo. El carro se aparta en el sentido contrario a la normal del círculo.
+  if (normal) normal.copy(forward).multiplyScalar(-postContact.nx).addScaledVector(side, -postContact.nz);
+  return postContact.depth;
 }
 
 export class CarjackSystem {
@@ -259,19 +275,23 @@ export class CarjackSystem {
     const sideOffset = car.width / 2 + 0.7, endOffset = car.length / 2 + 0.7;
     const options = [[lx * sideOffset, lz * sideOffset], [-lx * sideOffset, -lz * sideOffset],
       [fx * endOffset, fz * endOffset], [-fx * endOffset, -fz * endOffset]];
-    const spot = options.find(([dx, dz]) => !this._pointBlocked(car.position.x + dx, car.position.z + dz, car.position.y));
+    const from = new THREE.Vector3(), to = new THREE.Vector3();
+    const spot = options.find(([dx, dz]) => {
+      to.set(car.position.x + dx, car.position.y, car.position.z + dz);
+      const ground = this._ground(to.x, to.z, car.position.y);
+      if (Number.isFinite(ground)) to.y = ground;
+      if (Math.abs(to.y - car.position.y) > BOARDING.maxStep) return false;
+      const inward = Math.min(.45 / Math.hypot(dx, dz), .5);
+      from.copy(to);
+      from.x -= dx * inward;
+      from.z -= dz * inward;
+      return !this._pointBlocked(to.x, to.z, to.y, car, from);
+    });
     if (!spot) return false;
     this._estacionar();
     const player = game.player;
-    player.position.set(car.position.x + spot[0], car.position.y, car.position.z + spot[1]);
-    const ground = this._ground(player.position.x, player.position.z, car.position.y);
-    if (Number.isFinite(ground)) player.position.y = ground;
     player.velocity?.set?.(0, 0, 0);
     // Sale desde la puerta, agachado, y da un paso hasta el sitio libre.
-    const length = Math.hypot(spot[0], spot[1]) || 1, inward = Math.min(.45, length * .5);
-    const from = player.position.clone();
-    from.x -= spot[0] / length * inward; from.z -= spot[1] / length * inward;
-    const to = player.position.clone();
     this.transition = { kind: 'exit', phase: 'stepOut', t: 0, from, to, car,
       yaw: Math.atan2(spot[0], spot[1]) };
     if (player.root) {
@@ -418,7 +438,7 @@ export class CarjackSystem {
     const from = player.position.clone();
     const groundAt = (x, z, prev) => {
       const floor = this._ground(x, z, prev), y = Number.isFinite(floor) ? floor : prev;
-      return Math.abs(y - prev) <= .6 && !this._pointBlocked(x, z, y, car) ? y : null;
+      return Math.abs(y - prev) <= BOARDING.maxStep && !this._pointBlocked(x, z, y, car) ? y : null;
     };
     const route = car.driverDoor || car.kind === 'taxi' ? pathToDriverDoor(car, from, door, groundAt) : [door];
     if (!route) return false;
@@ -599,8 +619,9 @@ export class CarjackSystem {
     apoyarModelo(carro, pose, this._ruedasApoyo);
   }
 
-  _pointBlocked(x, z, y, ignoreCar = this.car) {
+  _pointBlocked(x, z, y, ignoreCar = this.car, from) {
     const collisions = this.game.collisions;
+    if (collisions?.postBlocksGroundPath?.(from?.x ?? x, from?.z ?? z, x, z, y)) return true;
     pedestrian.center.set(x, y + .9, z);
     pedestrian.getBounds(pedestrianBounds);
     const hits = entry => horizontalBoxDepth(pedestrian, pedestrianBounds, entry) > 0;
@@ -640,15 +661,18 @@ export class CarjackSystem {
     setCarBody(body, bounds, car, x, y, z, h);
     if (allowEscape) setCarBody(previousBody, previousBounds, car, car.position.x, car.position.y, car.position.z, car.group.rotation.y);
     let deepest = 0;
-    const check = entry => {
-      const depth = horizontalBoxDepth(body, bounds, entry, normal && axisNormal);
+    const check = (entry, measure = horizontalBoxDepth) => {
+      const depth = measure(body, bounds, entry, normal && axisNormal);
       if (depth <= deepest) return;
-      if (allowEscape && depth < horizontalBoxDepth(previousBody, previousBounds, entry) - 1e-7) return;
+      if (allowEscape && depth < measure(previousBody, previousBounds, entry) - 1e-7) return;
       deepest = depth;
       if (normal) normal.copy(axisNormal);
     };
-    const statics = collisions.queryStatic?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, this._nearby ??= []);
+    const nearby = this._nearby ??= [];
+    const statics = collisions.queryStatic?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, nearby);
     for (const entry of statics ?? []) check(entry);
+    const posts = collisions.queryFallObstacles?.(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z, nearby);
+    for (const entry of posts ?? []) if (entry.contactRadius > 0) check(entry, carPostDepth);
     for (const entry of collisions.dynamicColliders ?? []) if (entry.vehicle !== car) check(entry);
     return deepest;
   }

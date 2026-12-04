@@ -12,8 +12,8 @@ function setContact(out, time, nx, nz, depth = 0) {
   return true;
 }
 
-// En el espacio local X/Z de una caja vertical. La normal apunta hacia afuera.
-function roundedBox(x, z, dx, dz, hx, hz, radius, out) {
+// Círculo contra una caja vertical, en los ejes X/Z de la caja. La normal apunta hacia el círculo.
+export function circleBoxContact(x, z, dx, dz, hx, hz, radius, out) {
   const gapX = x - clamp(x, -hx, hx), gapZ = z - clamp(z, -hz, hz);
   const gap = Math.hypot(gapX, gapZ);
   if (gap <= radius + EPS) {
@@ -88,16 +88,16 @@ export function pedestrianContact(pos, dx, dz, radius, entry, out) {
       Math.min(pos.z, pos.z + dz) > box.max.z + radius || Math.max(pos.z, pos.z + dz) < box.min.z - radius) return false;
   if (entry.contactRadius) {
     const x = pos.x - (box.min.x + box.max.x) / 2, z = pos.z - (box.min.z + box.max.z) / 2;
-    return roundedBox(x, z, dx, dz, 0, 0, radius + entry.contactRadius, out);
+    return circleBoxContact(x, z, dx, dz, 0, 0, radius + entry.contactRadius, out);
   }
   if (!obb) {
     const hx = (box.max.x - box.min.x) / 2, hz = (box.max.z - box.min.z) / 2;
-    return roundedBox(pos.x - box.min.x - hx, pos.z - box.min.z - hz, dx, dz, hx, hz, radius, out);
+    return circleBoxContact(pos.x - box.min.x - hx, pos.z - box.min.z - hz, dx, dz, hx, hz, radius, out);
   }
   if (Math.abs(obb.axes[1].y - 1) > EPS) return tiltedBox(pos, dx, dz, radius, obb, out);
   const ax = obb.axes[0], az = obb.axes[2];
   const x = pos.x - obb.center.x, z = pos.z - obb.center.z;
-  if (!roundedBox(x * ax.x + z * ax.z, x * az.x + z * az.z, dx * ax.x + dz * ax.z,
+  if (!circleBoxContact(x * ax.x + z * ax.z, x * az.x + z * az.z, dx * ax.x + dz * ax.z,
       dx * az.x + dz * az.z, obb.halfSize.x, obb.halfSize.z, radius, out)) return false;
   const nx = out.nx, nz = out.nz;
   out.nx = ax.x * nx + az.x * nz;
