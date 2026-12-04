@@ -352,7 +352,7 @@ export class CarBody {
     let previous = 0;
     for (let i = 0; i < this.ns; i++) {
       const first = points.length;
-      for (const row of [ROW.C, ROW.BELT, ROW.E, ROW.T3, ROW.TC]) {
+      for (const row of [ROW.C, ROW.BELT, ROW.E, ROW.T1, ROW.T2, ROW.T3, ROW.T4, ROW.TC]) {
         const [x, y, z] = this.pos(i, row);
         points.push({ x, y, z });
         if (z > .001) points.push({ x, y, z: -z });

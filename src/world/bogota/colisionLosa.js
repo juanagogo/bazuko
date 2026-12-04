@@ -5,7 +5,7 @@ import { VIADUCT, viaductHeight, viaductSurface } from './ColpatriaViaduct.js';
 const depth = VIADUCT.pavementDepth + VIADUCT.thickness;
 const lowRamps = [[VIADUCT.start, VIADUCT.crestStart], [VIADUCT.end, VIADUCT.crestEnd]].map(([foot, crest]) => {
   const direction = Math.sign(crest - foot), sections = [foot];
-  for (let z = direction > 0 ? Math.floor(foot) + 1 : Math.ceil(foot) - 1; z !== crest; z += direction) sections.push(z);
+  for (let z = direction > 0 ? Math.floor(foot) + 1 : Math.ceil(foot) - 1; direction * (crest - z) > 0; z += direction) sections.push(z);
   sections.push(crest);
   return { foot, crest, direction, sections, heights: sections.map(viaductHeight),
     left: bridgeCenter(foot) - VIADUCT.width / 2, right: bridgeCenter(foot) + VIADUCT.width / 2 };
@@ -44,7 +44,7 @@ export function viaductVehicleDepth(car, body, bounds, supportY, normal) {
   if (direction * (near - stationAtHeight(ramp, supportY + height + depth + .35)) > 0) return 0;
   const profile = vehicle?.clearanceProfile ?? fallbackRoof;
   modelPose.identity();
-  if (vehicle?.group) {
+  if (profile !== fallbackRoof && vehicle?.group) {
     vehicle.group.updateMatrix();
     modelPose.copy(vehicle.group.matrix);
     if (vehicle.bodyVisual) {
@@ -60,8 +60,8 @@ export function viaductVehicleDepth(car, body, bounds, supportY, normal) {
     local.applyMatrix4(modelPose);
     const z = center.z + local.x * axes[0].z + local.z * axes[2].z;
     // A esta altura, lo que queda hacia el pie de la rampa ya no cabe bajo el concreto.
-    // Seis milímetros entre chapa y concreto admiten el balanceo visual posterior al subpaso del choque.
-    const margin = direction * (z - stationAtHeight(ramp, supportY + local.y + depth + .006));
+    // El balanceo visual continúa después del subpaso del choque. Reservar un centímetro vertical.
+    const margin = direction * (z - stationAtHeight(ramp, supportY + local.y + depth + .01));
     minMargin = Math.min(minMargin, margin);
     if (atEdge) {
       const x = center.x + local.x * axes[0].x + local.z * axes[2].x;

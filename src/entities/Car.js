@@ -7,7 +7,7 @@ import { getDriverGeometry } from '../world/bogota/VehicleBody.js';
 import { ponerPasajeros } from '../world/bogota/pasajerosBuseta.js';
 import { markerGeometry, markerMaterial } from '../world/bogota/carMarker.js';
 import { withVisualRandom } from '../world/bogota/VisualRandom.js';
-import { createImportedModel, disposeImportedInstance } from '../utils/ImportedModels.js';
+import { createImportedModel, disposeImportedInstance, IMPORTED_MODELS } from '../utils/ImportedModels.js';
 
 const SHIRTS = ['#8a2b2b', '#2b4a8a', '#3a3a3a', '#c9b27a', '#2f6b45', '#e0e0e0'];
 const SKINS = ['#e0b08a', '#c68a5e', '#9a6440', '#6e4529'];
@@ -230,7 +230,8 @@ export class Car {
       this.importedModel = model;
       this.group.add(model);
       // Las ruedas del GLB están integradas en una sola malla texturizada.
-      this.vehicle = { group: model, wheels: [], tailMat: null, dispose() { disposeImportedInstance(model); } };
+      this.vehicle = { group: model, height: IMPORTED_MODELS[this.modelKind].size[1], wheels: [], tailMat: null,
+        dispose() { disposeImportedInstance(model); } };
       // Sus ventanas son opacas: el conductor sentado no se vería y solo añadiría llamadas de dibujo.
       this.driverHidden = true;
       if (this.driver) this.driver.visible = false;

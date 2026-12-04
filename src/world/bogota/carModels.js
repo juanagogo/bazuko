@@ -21,6 +21,13 @@ import { ESMALTE_PATRULLA, VERDE_PATRULLA } from './pinturaPatrulla.js';
 export const LAMP = Object.freeze({ OFF: 0, HEAD: 1, TAIL: 2, LEFT: 3, RIGHT: 4, BLUE: 5, RED: 6, SIGN: 7, PLATE: 10, LIVERY: 20, ROUTE: 27 });
 const signal = side => side < 0 ? LAMP.LEFT : LAMP.RIGHT;
 
+// Un accesorio rígido aporta al gálibo exactamente los puntos que se acaban de dibujar.
+function roofPart(batches, batch, first) {
+  const points = [];
+  for (let i = first; i < batch.P.length; i += 3) points.push({ x: batch.P[i], y: batch.P[i + 1], z: batch.P[i + 2] });
+  (batches.roofParts ??= []).push(points);
+}
+
 /** Ayudas para que cada modelo describa sus piezas en pocas líneas. */
 export function makeKit(body, b, spec, kind) {
   const nose = (o) => patchAround(b.trim, body, 'nose', o);
@@ -170,6 +177,7 @@ export function makeKit(body, b, spec, kind) {
       }
     },
     spoiler(x0, x1, zHalf, y, drop = .05) {
+      const first = b.paint.P.length;
       const uv = () => [.0005, .0005], c = [.94, .94, .94];
       // Nace sobre la chapa y sigue su comba: una tabla recta y más ancha que el techo flota sobre el vidrio.
       const half = Math.min(zHalf, body.edgeZ(x0) * .96), root = z => Math.min(y, body.topY(x0, z) + .004);
@@ -178,6 +186,7 @@ export function makeKit(body, b, spec, kind) {
       const back = .9;
       addGrid(b.paint, 6, 1, (i, j) => [j ? x1 : x0, root(zOf(i)) - (j ? .018 : 0), zOf(i) * (j ? back : 1)], { color: c, mirror: false, out: [0, 1, 0], uv });
       addGrid(b.paint, 6, 1, (i, j) => [x1, root(zOf(i)) - .018 - (j ? drop : 0), zOf(i) * back], { color: c, mirror: false, out: [-1, 0, 0], uv });
+      roofPart(b, b.paint, first);
       // Cara inferior negra y luz de freno alta bajo el alerón.
       addGrid(b.trim, 6, 1, (i, j) => [j ? x0 : x1, root(zOf(i) * .97) - .018 - (j ? 0 : drop) - .004, zOf(i) * .97 * (j ? 1 : back)], { color: COLOR.dark, mirror: false, out: [0, -1, 0] });
     },
@@ -196,10 +205,12 @@ export function makeKit(body, b, spec, kind) {
     },
     roofRails(x0, x1, z, h = .04) {
       for (const side of [1, -1]) {
+        const first = b.trim.P.length;
         const seg = 3, pts = [];
         // Las puntas bajan hasta el techo: la barra nace de él sin necesidad de patas aparte.
         for (let i = 0; i <= seg; i++) { const x = x0 + (x1 - x0) * i / seg, end = i === 0 || i === seg; pts.push([x, body.topY(x, z) + (end ? -.005 : h + .012), z * side]); }
         for (let i = 0; i < seg; i++) bar(b.trim, pts[i], pts[i + 1], .03, .035, { color: COLOR.plasticLight, metal: .3 });
+        roofPart(b, b.trim, first);
       }
     },
   };
@@ -237,6 +248,7 @@ export function addKindParts(k, kind, finish) {
   const { body, b, spec } = k;
   if (kind === 'taxi') {
     const rx = spec.taxiRoofX ?? (spec.windshield[0] - .45);
+    const trimStart = b.trim.P.length, lampStart = b.lamp.P.length;
     // La peana de caucho apoya sobre la comba del techo. La carcasa más ancha y baja le corresponde al sedán.
     const y = body.topY(rx, 0), sedan = spec.id === 'sedanPopular';
     const signW = sedan ? .684 : .574, signH = sedan ? .151 : .180, zSteps = [-1, -.84, 0, .84, 1];
@@ -263,6 +275,8 @@ export function addKindParts(k, kind, finish) {
     addGrid(b.lamp, 4, 1, (i, j) => signPoint(j ? 1 : -1, i, 1), { color: [.5, .4, .09], lamp: LAMP.SIGN, mirror: false, out: [0, 1, 0] });
     addGrid(b.lamp, 2, 1, (i, j) => signPoint(i - 1, 4, j), {
       uv: (u, v) => rectUv(RECT.sign, .085 * (1 - Math.abs(2 * u - 1)), 1 - v), color: [.8, .8, .8], lamp: LAMP.SIGN, out: [0, 0, 1] });
+    roofPart(b, b.trim, trimStart);
+    roofPart(b, b.lamp, lampStart);
     // El damero va pintado en el mapa de detalle (ver dameroDe). Las letras de las puertas, siempre bajo él para que no las tape.
     const { stripeY } = dameroDe(spec, body);
     const [frontDoor, rearDoor] = spec.gaps?.doors ?? [[.1, .9], [-.8, .1]];
@@ -300,6 +314,7 @@ function montarDistintivosPatrulla({ body, b, spec }, finish) {
     cols: 2, rows: 2, off: .004, rect: RECT.policeUnit, lamp: LAMP.PLATE, color: tinta });
 
   // Puente bajo de lentes biseladas. La misma malla de las ópticas conserva ambos extremos en el LOD lejano.
+  const trimStart = b.trim.P.length, lampStart = b.lamp.P.length;
   const x = spec.windshield[0] - .53, y = body.topY(x, 0) + .025, mitad = Math.min(.64, spec.W * .35);
   for (const lado of [-1, 1]) {
     const z = lado * mitad * .65, pie = body.topY(x, z) - .01;
@@ -324,6 +339,8 @@ function montarDistintivosPatrulla({ body, b, spec }, finish) {
       if (c === 1) addGrid(b.lamp, 1, 1, (u, v) => punto(1, v, 2 * u - 1), { ...opts, out: [0, 0, lado] });
     }
   }
+  roofPart(b, b.trim, trimStart);
+  roofPart(b, b.lamp, lampStart);
 }
 
 /** Defensa envolvente con cantos que se recogen en la chapa y una cara abombada que recoge la luz. */
@@ -685,7 +702,11 @@ export const CAR_MODELS = {
         right.computeVertexNormals();
         const left = right.clone().scale(1, 1, -1), indices = left.index.array;
         for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
-        addGeo(b.trim, right, { color, metal }); addGeo(b.trim, left, { color, metal });
+        for (const rail of [right, left]) {
+          const first = b.trim.P.length;
+          addGeo(b.trim, rail, { color, metal });
+          roofPart(b, b.trim, first);
+        }
       }
       k.exhaust(-2.06, .367, -.49);
     },
@@ -931,13 +952,17 @@ export const CAR_MODELS = {
       conAzarPropio(0xB05E7A, () => {
         // Techo, que es lo que más se ve desde arriba: dos claraboyas grises con su marco y las cornetas del pito adelante.
         for (const x of [1.25, -1.7]) {
+          const first = b.trim.P.length;
           const y = body.topY(x, 0);
           box(b.trim, [.74, .02, .74], [x, y + .008, 0], { color: COLOR.rubber });
           box(b.trim, [.6, .05, .6], [x, y + .035, 0], { color: (_, yp) => yp > y + .036 ? [.45, .48, .45] : [.23, .25, .23], metal: .14 });
+          roofPart(b, b.trim, first);
         }
+        const first = b.trim.P.length;
         const hornY = body.topY(2.9, .26) + .05;
         tube(b.trim, [2.62, hornY, .26], [3.02, hornY, .26], .032, 6, { color: COLOR.chrome, metal: 1, mirror: true });
         tube(b.trim, [3.02, hornY, .26], [3.12, hornY, .26], .06, 6, { color: COLOR.chrome, metal: 1, mirror: true });
+        roofPart(b, b.trim, first);
       });
       // Ventanas corredizas: el travesaño de aluminio que parte cada vidrio y la hoja de arriba, que es la que se abre.
       const aluminio = (_, v) => v ? [.39, .42, .42] : [.16, .18, .18];

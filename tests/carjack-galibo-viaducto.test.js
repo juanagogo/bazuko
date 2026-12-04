@@ -20,28 +20,45 @@ for (const mesh of bridge.children) {
 
 function clearanceAt(car) {
   const paint = car.vehicle.bodyVisual;
-  const points = [], p = new Vector3(), seen = new Set();
+  const points = [], world = [], edges = [], p = new Vector3(), seen = new Map(), seenEdges = new Set();
   for (const mesh of [paint, paint.getObjectByName('Vidrios'), paint.getObjectByName('Lámparas y placas')]) {
-    const vertices = mesh.geometry.attributes.position;
+    const vertices = mesh.geometry.attributes.position, index = mesh.geometry.index, ids = [];
     for (let i = 0; i < vertices.count; i++) {
       p.fromBufferAttribute(vertices, i);
-      if (p.y < .65) continue;
       const key = p.toArray().join(',');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      points.push(p.clone());
+      if (!seen.has(key)) {
+        seen.set(key, points.length);
+        points.push(p.clone());
+        world.push(new Vector3());
+      }
+      ids[i] = seen.get(key);
+    }
+    for (let i = 0; i < index.count; i += 3) for (let j = 0; j < 3; j++) {
+      const a = ids[index.getX(i + j)], b = ids[index.getX(i + (j + 1) % 3)];
+      if (Math.max(points[a].y, points[b].y) < .65 || a === b) continue;
+      const key = Math.min(a, b) + '/' + Math.max(a, b);
+      if (!seenEdges.has(key)) { edges.push([a, b]); seenEdges.add(key); }
     }
   }
+  const gapAt = p => {
+    const span = underside.get(Math.floor(p.z));
+    if (!span || p.z < span.z0) return Infinity;
+    return span.y0 + (span.y1 - span.y0) * (p.z - span.z0) / (span.z1 - span.z0) - p.y;
+  };
   return () => {
     paint.updateWorldMatrix(true, false);
     let gap = Infinity;
-    for (const q of points) {
-      p.copy(q).applyMatrix4(paint.matrixWorld);
-      if (p.x < 68 || p.x > 82) continue;
-      const span = underside.get(Math.floor(p.z));
-      if (!span || p.z < span.z0) continue;
-      const ceiling = span.y0 + (span.y1 - span.y0) * (p.z - span.z0) / (span.z1 - span.z0);
-      gap = Math.min(gap, ceiling - p.y);
+    for (let i = 0; i < points.length; i++) {
+      const q = world[i].copy(points[i]).applyMatrix4(paint.matrixWorld);
+      if (q.x >= 68 && q.x <= 82) gap = Math.min(gap, gapAt(q));
+    }
+    // El concreto puede estar tocando una cara del parabrisas aun con sus vértices altos por fuera del puente.
+    for (const [i, j] of edges) {
+      const a = world[i], b = world[j];
+      for (const edge of [68, 82]) if ((a.x < edge) !== (b.x < edge)) {
+        p.lerpVectors(a, b, (edge - a.x) / (b.x - a.x));
+        gap = Math.min(gap, gapAt(p));
+      }
     }
     return gap;
   };
@@ -65,7 +82,7 @@ test('la losa detiene la chapa del sedán en la calle inferior, con el capó o e
       let minimum = Infinity;
       manejar(e, gear > 0 ? 4 : 6, entrada(gear), 60, () => { minimum = Math.min(minimum, gap()); });
       const label = `Z inicial ${start}, marcha ${gear}, Z final ${e.carro.position.z}, holgura ${minimum} m`;
-      assert.ok(minimum >= -.008 && minimum < .06, label);
+      assert.ok(minimum >= -.001 && minimum < .06, label);
       assert.ok(Math.abs(e.sistema.speed) < .5 && (e.carro.position.z - start) * dir > 9, label);
       if (gear > 0) assert.ok(e.juego.stats.salud < 100 && e.avisos.includes('¡Me estrellé!'), label);
       const stopped = e.carro.position.z;
@@ -88,13 +105,30 @@ test('el canto permite entrar el capó desde ambos costados y deja cruzar al sed
       if (contactX === undefined && e.juego.stats.salud < 100) contactX = e.carro.position.x;
     });
     const label = `${model}, desde X ${x} a Z ${z}, golpe en ${contactX}, holgura ${minimum} m`;
-    assert.ok(minimum >= -.01, label);
+    assert.ok(minimum >= -.001, label);
     if (blocked) {
       assert.ok(contactX !== undefined && Math.abs(contactX - (dir > 0 ? 68 : 82)) < e.carro.length / 2, label);
     } else {
       assert.ok((e.carro.position.x - x) * dir > 24 && e.juego.stats.salud === 100, label);
     }
   }
+});
+
+test('el canto del lago desliza el parabrisas por ambos costados y conserva el espacio para salir', t => {
+  for (const [x, dir] of [[63, 1], [87, -1]]) for (const hz of [30, 60, 120]) {
+    const e = drive(t, x, 306, dir > 0 ? 0 : Math.PI), gap = clearanceAt(e.carro);
+    let minimum = Infinity;
+    manejar(e, 4, entrada(1), hz, () => { minimum = Math.min(minimum, gap()); });
+    assert.ok(minimum >= -.001 && minimum < .05, `desde X ${x} a ${hz} Hz, holgura ${minimum} m`);
+    assert.ok(e.carro.position.z < 305, 'la pendiente lo desvía hacia la parte con mayor gálibo');
+  }
+});
+
+test('un sedán que ya estaba bajo la cuña puede salir por donde el concreto sube', t => {
+  const e = drive(t, 78.5, 20.86, -Math.PI / 2);
+  assert.ok(e.sistema._bodyOverlap(78.5, 20.86, e.carro.position.y, -Math.PI / 2) > 0);
+  manejar(e, 2.2, entrada(1));
+  assert.ok(e.carro.position.z > 33 && e.carro.position.y < .15);
 });
 
 test('el carro entra por el pie de la rampa, corona y baja por el mismo tablero', t => {
@@ -129,5 +163,6 @@ test('un carro sin perfil de modelo usa su huella y la altura de la carrocería 
   assert.ok(e.sistema._bodyOverlap(75, 22, .02, 0) > 0);
   assert.equal(e.sistema._bodyOverlap(75, 24, .02, 0), 0);
   car.vehicle.height = 2.35;
+  car.vehicle.group.scale.setScalar(.05); // El GLB se normaliza una vez a sus dimensiones en metros.
   assert.ok(e.sistema._bodyOverlap(75, 24, .02, 0) > 0);
 });
