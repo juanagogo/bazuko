@@ -129,7 +129,7 @@ export class PhotoMode {
     game.cameraRig.camera.updateProjectionMatrix();
     game.cameraRig._snap = true;
     game.cameraRig.releaseControls();
-    game.cameraRig.follow(game.player.position, 0, game.collisions);
+    game.seguirConCamara(0);
     this._syncCameraView();
     this._clearInput();
     game.audio.setPaused(!!(game.paused || game.isSleeping || document.hidden));
@@ -140,7 +140,7 @@ export class PhotoMode {
 
   update(dt) {
     this.game.cameraRig.updateControls(dt, this.game.input);
-    this.game.cameraRig.follow(this.game.player.position, dt, this.game.collisions, 0, false);
+    this.game.seguirConCamara(dt);
     this._syncCameraView();
   }
 

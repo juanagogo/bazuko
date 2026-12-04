@@ -639,9 +639,15 @@ export class Game {
 
   _toggleCamera() {
     if (!this.cameraRig.canControl()) return;
-    const mode = this.cameraRig.toggle(this.player.root.rotation.y);
-    this.cameraRig.follow(this.player.position, 0, this.collisions);
+    const rumboCarro = this.carjack?.rumboVisual;
+    const mode = this.cameraRig.toggle(rumboCarro == null ? this.player.root.rotation.y : rumboCarro + Math.PI / 2);
+    this.seguirConCamara(0);
     this.hud.setCameraMode(mode);
+  }
+
+  seguirConCamara(dt, speed, isRunning, motion) {
+    const foco = this.carjack?.posicionVisual ?? this.player.position;
+    this.cameraRig.follow(foco, dt, this.collisions, speed, isRunning, motion);
   }
 
   /** El mundo se congela mientras hay un menú o el creador abierto */
@@ -1778,7 +1784,7 @@ export class Game {
 
     // 8. Mundo
     // La visibilidad de edificios usa la cámara del mismo cuadro.
-    this.cameraRig.follow(this.player.position, dt, this.collisions, this.player.speed, this.input.isRunning, this.player.movement);
+    this.seguirConCamara(dt, this.player.speed, this.input.isRunning, this.player.movement);
     this.psychosis.update(dt, this.cameraRig);
     this.randomHallucinations?.update(dt, this.player, this.cameraRig, this.clock, this.stats);
     this.substanceEffects?.update(dt);
@@ -1904,7 +1910,32 @@ export class Game {
     }
     const elapsed = this._lastRenderTime === undefined ? 0 : (now - this._lastRenderTime) / 1000;
     this._lastRenderTime = now;
-    this.localLights.update(elapsed, this.player.position, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
+    const visual = this.carjack?.posicionVisual, carro = this.carjack?.car;
+    const rumboVisual = this.carjack?.rumboVisual;
+    if (visual && (!visual.equals(carro.position) || rumboVisual !== carro.group.rotation.y)) {
+      // Las luces, la sombra y todas las piezas del carro se dibujan en la pose que sigue la cámara.
+      const { x, y, z } = carro.position, rumbo = carro.group.rotation.y;
+      try {
+        carro.position.copy(visual);
+        carro.group.rotation.y = rumboVisual;
+        this._dibujarEscena(elapsed, quality, active, visual);
+      } finally {
+        carro.position.set(x, y, z);
+        carro.group.rotation.y = rumbo;
+        carro.group.updateMatrixWorld?.();
+      }
+    } else {
+      this._dibujarEscena(elapsed, quality, active, this.player.position);
+    }
+    if (this._trasRender) { const copiar = this._trasRender; this._trasRender = null; copiar(); }
+    this.substanceEffects?.afterRender(this.cameraRig.camera);
+    if (this.performanceHUD.update(this._frameStamp ?? now, this.player.position, this.renderer, active, this.localLights)) {
+      this.renderer.adaptResolution(this.performanceHUD.metrics.frameMs, performance.now() - now);
+    } else this.renderer.resolution.resetWindow();
+  }
+
+  _dibujarEscena(elapsed, quality, active, foco) {
+    this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
     if (this.contactShadows) {
       const frame = this._contactShadowFrame;
       frame.npcs = this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [];
@@ -1915,7 +1946,7 @@ export class Game {
       this.contactShadows.update(frame);
     }
     const showSilhouette = GRAPHICS_PROFILES[quality].silhouette &&
-      (this.collisions.mayOccludePlayer?.(this.cameraRig.camera.position, this.player.position) ?? true);
+      (this.collisions.mayOccludePlayer?.(this.cameraRig.camera.position, foco) ?? true);
     // El efecto de consumo mueve la cámara solo durante este render y captura su estela al terminar.
     this.substanceEffects?.beforeRender(this.cameraRig.camera, { quality, paused: !active });
     // De espaldas a una pared la cámara queda dentro del cuerpo y lo único que se vería es su interior.
@@ -1923,11 +1954,6 @@ export class Game {
     if (insideBody) this.player.root.visible = false;
     this.renderer.render(this.sceneMgr.scene, this.cameraRig.camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody);
     if (insideBody) this.player.root.visible = true;
-    if (this._trasRender) { const copiar = this._trasRender; this._trasRender = null; copiar(); }
-    this.substanceEffects?.afterRender(this.cameraRig.camera);
-    if (this.performanceHUD.update(this._frameStamp ?? now, this.player.position, this.renderer, active, this.localLights)) {
-      this.renderer.adaptResolution(this.performanceHUD.metrics.frameMs, performance.now() - now);
-    } else this.renderer.resolution.resetWindow();
   }
 
   _getPOIs(now = performance.now()) {
