@@ -24,6 +24,7 @@
 // Solo aritmética sobre los vecinos de la rejilla (crowd.js): nada de memoria nueva por cuadro.
 
 import { hypot } from './hypot.js';
+import { PLAYER_SPEED_WALK } from '../../utils/constants.js';
 
 export const AVOID = {
   query: 6,          // m: vecinos que cuentan. Dos de frente a paso normal se ven unos 2,3 s antes de cruzarse
@@ -49,6 +50,7 @@ export const AVOID = {
   headOn: .25,       // m: con el otro tan centrado da igual por dónde: a la derecha
   centered: .05,     // m: lo mismo, con el otro ya encima (a menos de `faceOff`)
   runner: 2.6,       // m/s: desde aquí es alguien que viene corriendo
+  playerWalk: PLAYER_SPEED_WALK + .2, // admite la marcha normal del jugador y un poco de variación entre cuadros
   runnerRoom: 1.5,   // m que le abre a quien corre
   yieldTime: 1.2,    // s: un cruce así de cerca en el tiempo hace frenar a quien cede
   deadEnd: 4,        // s parado frente a alguien quieto, sin ningún lado libre: busca otro camino
@@ -891,17 +893,19 @@ export function approach(current, target, rate, dt) {
  * ¿Lo va a llevar por delante alguien que corre? Para quien está parado: devuelve el sentido (+1/−1, sobre la
  * perpendicular a la carrera) en que se aparta, o 0 si no hace falta. `out` recibe la dirección de escape.
  */
-export function runnerThreat(px, pz, ax, az, vx, vz, out) {
+export function runnerThreat(px, pz, ax, az, vx, vz, out, walking = false) {
   const speed = hypot(vx, vz);
-  if (speed < AVOID.runner) return 0;
+  if (speed < (walking ? .8 : AVOID.runner)) return 0;
   const rx = px - ax, rz = pz - az; // uno respecto al que corre
   const ux = vx / speed, uz = vz / speed;
   const along = rx * ux + rz * uz;
   if (along < 0 || along > speed * AVOID.yieldTime + .5) return 0; // ya pasó, o le falta mucho
   const lateral = rx * -uz + rz * ux; // + = uno queda a la derecha del que corre
-  if (Math.abs(lateral) > AVOID.runnerRoom) return 0;
+  // A quien anda solo se le abre paso si de verdad viene a tropezarse.
+  if (Math.abs(lateral) > (walking ? .57 : AVOID.runnerRoom)) return 0;
   const sign = lateral >= 0 ? 1 : -1;
   out.x = -uz * sign; out.z = ux * sign;
-  out.need = AVOID.runnerRoom - Math.abs(lateral);
+  out.offset = Math.abs(lateral);
+  out.need = (walking ? .96 : AVOID.runnerRoom) - out.offset;
   return sign;
 }

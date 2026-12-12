@@ -58,6 +58,10 @@ test('el radar dice qué hacer, con precio y a la vista, y con el dedo sin tecla
 
   await sinPlata();
   await expect(orden).toBeVisible();
+  await expect(orden).toContainText('Agua gratis');
+  await expect(page.locator('#minimap-info')).toContainText('Comedor Comunitario');
+  expect(await page.evaluate(() => window.__game.serveComedor())).toBe(true);
+  await sinPlata();
   await expect(orden).toContainText('Sin plata: pida limosna');
   await expect(orden.locator('kbd')).toHaveText('B');
 
@@ -356,22 +360,50 @@ test('la plana: se ve la persona, con cámara propia, y la del juego queda igual
   expect(celda).toEqual([4.5, 5]);
 });
 
-for (const [causa, titulo] of [['carro', 'Me llevó un carro'], ['golpe', 'TE CASCARON']]) {
-  test(`tirado por ${causa}: «${titulo}», sin salirse a 320`, async ({ page }) => {
-    await page.setViewportSize({ width: 320, height: 568 });
-    await readyGame(page);
-    await page.evaluate((causa) => {
-      const g = window.__game, d = g.player.position.clone().set(1, 0, .4);
-      if (causa === 'carro') g.player.receiveVehicleImpact(d, 10);
-      else { g.stats.salud = 30; g.player.receiveHit(d, 2, { salud: 30 }); }
-    }, causa);
-    await expect(page.locator('#cascado')).toBeVisible();
-    await expect(page.locator('#cascado strong')).toHaveText(titulo);
-    const c = await caja(page, '#cascado strong');
-    expect(c.left).toBeGreaterThanOrEqual(0);
-    expect(c.right).toBeLessThanOrEqual(320);
+test('un atropello muestra «Me llevó un carro» dentro de la ventana a 320', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await readyGame(page);
+  await page.evaluate(() => {
+    const { player } = window.__game;
+    player.receiveVehicleImpact(player.position.clone().set(1, 0, .4), 10);
   });
-}
+  await expect(page.locator('#cascado')).toBeVisible();
+  await expect(page.locator('#cascado strong')).toHaveText('Me llevó un carro');
+  const c = await caja(page, '#cascado strong');
+  expect(c.left).toBeGreaterThanOrEqual(0);
+  expect(c.right).toBeLessThanOrEqual(320);
+});
+
+test('con 30 de salud el jugador acusa el golpe de pie y responde a G', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await readyGame(page);
+  await page.evaluate(() => {
+    // El impacto coincide con la pulsación real, incluso si la máquina dibuja pocos cuadros.
+    window.__golpeRecibido = new Promise(resolve => {
+      window.addEventListener('keydown', () => {
+        const g = window.__game, p = g.player, inicio = p.time;
+        g.stats.salud = 30;
+        p.receiveHit(p.position.clone().set(1, 0, .4), 2);
+        const r = { reaccion: p.isStunned && p.hitLean.active, cayo: p.isKnockedDown, cartel: false, menu: false, ataqueEn: null };
+        const observar = () => {
+          const segundos = p.time - inicio;
+          r.cayo ||= p.isKnockedDown;
+          r.cartel ||= !document.getElementById('cascado').hidden;
+          r.menu ||= !document.getElementById('menu').hidden;
+          if (r.ataqueEn === null && p.attack?.weapon === 'punos') r.ataqueEn = segundos;
+          if (segundos >= 1 || g.paused) resolve(r);
+          else requestAnimationFrame(observar);
+        };
+        observar();
+      }, { capture: true, once: true });
+    });
+  });
+  await page.keyboard.press('g');
+  const r = await page.evaluate(() => window.__golpeRecibido);
+  expect(r).toMatchObject({ reaccion: true, cayo: false, cartel: false, menu: false });
+  expect(r.ataqueEn).toBeGreaterThan(0);
+  expect(r.ataqueEn).toBeLessThanOrEqual(.4);
+});
 
 test('la plata se mueve de verdad: vender sube, comprar baja, armar gasta', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -415,8 +447,21 @@ test('la plata se mueve de verdad: vender sube, comprar baja, armar gasta', asyn
 });
 
 test('quieto, en la página casi no se escribe nada: se compara antes de escribir', async ({ page }) => {
+  // Mantener el mismo barrio de partida. Una frase al azar sobre la cabeza
+  // de un vecino que camina actualiza su posición incluso con el HUD quieto.
+  await page.addInitScript(() => {
+    let semilla = 89123;
+    Math.random = () => ((semilla = (Math.imul(semilla, 1664525) + 1013904223) >>> 0) / 4294967296);
+  });
   await page.setViewportSize({ width: 1280, height: 800 });
   await readyGame(page);
+  // La medición dura 11 s. Programar el primer saludo y la primera voz
+  // ambiental para después deja el HUD quieto sin filtrar mutaciones.
+  await page.evaluate(() => {
+    const g = window.__game, ahora = performance.now();
+    for (const n of g.world.active.npcs) n._lastSpokenTime = ahora;
+    g.audio.voces._nextAmbient = g.audio.voces.now() + 14000;
+  });
   const escrituras = () => page.evaluate(async () => {
     let n = 0;
     const quien = {};

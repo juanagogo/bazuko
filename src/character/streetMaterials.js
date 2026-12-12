@@ -3,7 +3,17 @@
 // piel curtida, mugre, ropa recoloreada por persona y lluvia. Las marcas se calculan en coordenadas de
 // reposo, así que siguen a la superficie al animar, y los programas se comparten entre personas.
 import * as THREE from 'three';
+import { chainSunField } from '../world/bogota/SunFieldShader.js';
+import { finishEyes } from './eyeFinish.js';
+import { markSurfaceRelief } from './surfaceRelief.js';
+import { fitShortBeard } from './shortBeard.js';
 import { SKIN_ALBEDO } from './look.js';
+import { CIVIL_FABRIC, CIVIL_FABRIC_SHADE, CIVIL_SHOES } from './civilianFinish.js';
+import { SKIN_FINISH, SKIN_LIGHT } from './skinFinish.js';
+import { closeJacketShirt, JACKET_FINISH } from './jacketFinish.js';
+import { BEARD_FINISH, HAIR_FINISH } from './weathering.js';
+import { WORKWEAR } from './workwear.js';
+import { RECYCLER_VEST_CLOTH, RECYCLER_VEST_FIT } from './recyclerVest.js';
 
 export { SKIN_ALBEDO };
 
@@ -25,7 +35,18 @@ const SKIN_TEXTURES = {
   'mujer-adulta': { todo: [.64, .383, .259], cara: [.541, .249, .163] },
   'mujer-mayor': { todo: [.685, .445, .329], cara: [.523, .259, .185] }
 };
-const FACE_MATCH = .5; // cuánto se acerca la cara al color de los brazos
+const FACE_MATCH = .7; // cuánto se acerca la cara al color de los brazos
+
+// Altura y profundidad de la boca, altura de la ceja y madurez de la piel.
+// Las tres distancias se miden desde el centro de los ojos en reposo.
+const FACE_PROFILE = {
+  'hombre-joven': new THREE.Vector4(-.0425, .014, .0048, 0),
+  'hombre-adulto': new THREE.Vector4(-.043, .013, .0045, .44),
+  'hombre-mayor': new THREE.Vector4(-.0436, .011, .0041, 1),
+  'mujer-joven': new THREE.Vector4(-.0395, .016, .0059, 0),
+  'mujer-adulta': new THREE.Vector4(-.0396, .016, .0058, .4),
+  'mujer-mayor': new THREE.Vector4(-.0397, .015, .0058, 1)
+};
 
 /** Color del material de piel para que la textura de ese cuerpo dé en promedio el tono de la paleta. */
 export function streetSkinColor(tone, bodyId, target = new THREE.Color()) {
@@ -69,20 +90,21 @@ const CLOTH_MARGIN = .0028, UNDER_MARGIN = .001, UNDER_LAYER = /pants/i, UNDER_T
 
 const PATTERNS = { liso: 0, rayas: 1, franela: 2 };
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+export const isStreetColor = value => typeof value === 'string' && HEX_COLOR.test(value);
 
 /** `look.real.tonos` válido o null: sin él, o con un color roto, la prenda conserva su textura. */
 export function normalizeTonos(raw) {
-  if (!raw || !HEX_COLOR.test(raw.arriba) || !HEX_COLOR.test(raw.abajo)) return null;
+  if (!raw || !isStreetColor(raw.arriba) || !isStreetColor(raw.abajo)) return null;
   const patron = Object.hasOwn(PATTERNS, raw.patron ?? '') ? raw.patron : 'liso';
-  const tonos = { arriba: raw.arriba, abajo: raw.abajo, patron, patronColor: HEX_COLOR.test(raw.patronColor) ? raw.patronColor : raw.abajo };
-  if (HEX_COLOR.test(raw.calzado)) tonos.calzado = raw.calzado;
+  const tonos = { arriba: raw.arriba, abajo: raw.abajo, patron, patronColor: isStreetColor(raw.patronColor) ? raw.patronColor : raw.abajo };
+  if (isStreetColor(raw.calzado)) tonos.calzado = raw.calzado;
   return tonos;
 }
 
 /** La misma apariencia conserva sus zonas de desgaste al vestirse o volver a cargar. */
 export function streetMaterialSeed(look = {}) {
-  const identity = [look.nombre ?? '', look.piel ?? 2, look.peloColor ?? 0,
-    ...Object.entries(look.real ?? {}).sort(([a], [b]) => a.localeCompare(b)).flat()].join('|');
+  const { sexo = 'hombre', edad = 'adulto', talla } = look.real ?? {};
+  const identity = [look.nombre ?? '', look.piel ?? 2, sexo, edad, talla?.alto, talla?.ancho].join('|');
   let hash = 2166136261;
   for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return (hash >>> 0) % 10000 / 137;
@@ -119,8 +141,10 @@ export function createStreetFrame(root, bones, bodyMesh) {
   const elbow = landmark('LeftForeArm', [.2, .69, .01]);
   const armDir = new THREE.Vector2(elbow.x - shoulder.x, elbow.y - shoulder.y).normalize();
   return {
-    worldToNormalized, height,
-    eyes: new THREE.Vector4(eyeCenter.x, eyeCenter.y, eyeCenter.z, eyeWidth * .26),
+    worldToNormalized, height, skinGeometry: bodyMesh?.geometry,
+    hygieneDirt: { value: 0 }, miradaIris: { value: new THREE.Vector2() },
+    // El iris queda a un tercio del ancho conjunto desde el eje de la nariz en los seis cuerpos.
+    eyes: new THREE.Vector4(eyeCenter.x, eyeCenter.y, eyeCenter.z, eyeWidth * .335),
     arm: new THREE.Vector4(shoulder.x, shoulder.y, armDir.x, armDir.y),
     leftHand: landmark('LeftHand', [.28, .6, .02]), rightHand: landmark('RightHand', [-.28, .6, .02]),
     leftElbow: landmark('LeftForeArm', [.22, .73, 0]), rightElbow: landmark('RightForeArm', [-.22, .73, 0]),
@@ -172,6 +196,43 @@ export function markGarmentZones(geometry, restMatrix, garment) {
   geometry.setAttribute('streetZone', new THREE.BufferAttribute(zone, 1, true));
 }
 
+// Los bordes abiertos de la malla de pelo siguen la frente y las patillas.
+// Se excluyen las láminas sueltas y la costura entre las dos mitades del UV.
+function markHairline(geometry, rest, eyes, scalp) {
+  if (geometry.attributes.streetRoot || !geometry.index) return;
+  const { position } = geometry.attributes, index = geometry.index.array;
+  const roots = new Uint8Array(position.count);
+  geometry.setAttribute('streetRoot', new THREE.BufferAttribute(roots, 1, true));
+  if (!scalp) return;
+  const islands = meshIslands(geometry, rest), border = new Set();
+  const local = new THREE.Vector3(), edge = new THREE.Vector3();
+  for (let i = 0; i < index.length; i += 3) {
+    if (islands[index[i]].count < 100) continue;
+    for (let j = 0; j < 3; j++) {
+      const a = index[i + j], b = index[i + (j + 1) % 3];
+      const key = Math.min(a, b) * position.count + Math.max(a, b);
+      if (!border.delete(key)) border.add(key);
+    }
+  }
+  const rim = [];
+  for (const key of border) {
+    local.fromBufferAttribute(position, Math.floor(key / position.count)).applyMatrix4(rest);
+    edge.fromBufferAttribute(position, key % position.count).applyMatrix4(rest);
+    if (local.z < eyes.z - .042 || local.y < eyes.y - .022 || local.y > eyes.y + .045) continue;
+    if (local.distanceToSquared(edge) < 1e-12) continue;
+    if (Math.max(Math.abs(local.x), Math.abs(edge.x)) < .004 && Math.abs(local.y - edge.y) > .001) continue;
+    rim.push(new THREE.Line3(local.clone(), edge.clone()));
+  }
+  for (let i = 0; i < roots.length; i++) {
+    if (islands[i].count < 100) continue;
+    local.fromBufferAttribute(position, i).applyMatrix4(rest);
+    if (local.z < eyes.z - .054 || local.y < eyes.y - .028 || local.y > eyes.y + .052) continue;
+    let distance = .0064 ** 2;
+    for (const segment of rim) distance = Math.min(distance, segment.closestPointToPoint(local, true, edge).distanceToSquared(local));
+    roots[i] = Math.round(255 * (1 - Math.sqrt(distance) / .0064));
+  }
+}
+
 const trimmed = new WeakMap();
 /** Versión de una geometría compartida sin ciertas islas; sigue siendo una sola por pieza. */
 function withoutIslands(geometry, restMatrix, isDropped) {
@@ -206,10 +267,12 @@ export const curlsWithoutCards = (geometry, restMatrix) =>
 
 const COMMON = /* glsl */ `
 uniform float uStreetWear;
+uniform float uStreetHygiene;
 uniform float uStreetSeed;
 uniform float uStreetWet;
 uniform float uStreetStubble;
 uniform float uStreetCurl;
+uniform float uStreetCurlRelief;
 uniform vec3 uStreetFaceTint;
 uniform vec4 uStreetBrows;
 uniform vec4 uStreetEyes;
@@ -226,6 +289,11 @@ uniform vec3 uStreetTop;
 uniform vec3 uStreetBottom;
 uniform vec3 uStreetPatternColor;
 uniform vec2 uStreetLight;
+uniform float uStreetCivil;
+uniform vec3 uStreetUpperCloth;
+uniform vec3 uStreetLowerCloth;
+uniform vec2 uStreetShoeFinish;
+uniform vec3 uStreetRubber;
 varying vec3 vStreetRest;
 float streetHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float streetNoise(vec2 p) {
@@ -244,6 +312,11 @@ float streetSpot(vec3 p, vec3 center, vec3 radius) {
 float streetPair(vec3 p, vec3 a, vec3 b, float radius) {
   return max(streetSpot(p, a, vec3(radius)), streetSpot(p, b, vec3(radius)));
 }
+// Desplegar ambas mejillas hacia fuera, sin comprimir el grano en rayas al
+// llegar al perfil. Una coordenada continua entre barba, mandíbula y cuello.
+float streetCheekU(vec3 local) {
+  return local.x + clamp(51. * local.x, -1., 1.) * .82 * (.052 - abs(local.z + .04));
+}
 // Onda cuadrada con el borde suavizado: s en periodos, w el ancho de un píxel en periodos. De lejos
 // se funde con su promedio en vez de vibrar.
 float streetStripe(float s, float duty, float w) {
@@ -253,65 +326,17 @@ float streetStripe(float s, float duty, float w) {
 `;
 
 const SURFACES = {
-  skin: /* glsl */ `
-    vec3 eye = uStreetEyes.xyz;
-    vec3 side = vec3(abs(p.x), p.yz); // la cara es simétrica: basta mirar un lado
-    float pixel = max(length(dFdx(p)), length(dFdy(p)));
-    float faceFront = smoothstep(eye.z - .018, eye.z + .004, p.z);
-    float face = smoothstep(eye.y - .088, eye.y - .066, p.y);
-    diffuseColor.rgb *= mix(vec3(1.), uStreetFaceTint, face);
-    // Sol de altura: nariz, pómulos y frente, y más en quien vive en la calle. Cuanto más oscura la piel, menos
-    // se le nota, y la cara no pierde su forma a la sombra.
-    float skinLum = dot(diffuse, vec3(.2126, .7152, .0722));
-    float weathered = uStreetWear * mix(.35, 1., smoothstep(.15, .5, skinLum));
-    float nose = streetSpot(p, eye + vec3(0., -.016, .016), vec3(.013, .022, .03));
-    float cheekbone = streetSpot(side, eye + vec3(.029, -.016, -.006), vec3(.024, .017, .05));
-    float forehead = streetSpot(p, eye + vec3(0., .032, -.006), vec3(.05, .032, .06));
-    float sun = max(nose, max(cheekbone, forehead * .8));
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.86, .68, .56), sun * (.22 + .4 * weathered) * (.72 + surfaceNoise * .56));
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .84, .77), face * weathered * .7);
-    // Labios y orejas algo más rojos.
-    float lips = streetSpot(p, eye + vec3(0., -.038, .006), vec3(.016, .0078, .035));
-    float ears = streetSpot(side, vec3(.05, eye.y - .011, eye.z - .053), vec3(.013, .021, .019));
-    // La textura ya da los labios rojos: un poco menos, y más en piel clara, y se quedan en su color en vez de salmón.
-    float paleSkin = smoothstep(.34, .72, skinLum);
-    diffuseColor.rgb *= mix(vec3(1.), vec3(1.03, .84, .82), lips * mix(.32, .08, paleSkin));
-    float lipLum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
-    diffuseColor.rgb = mix(diffuseColor.rgb, lipLum * vec3(1.32, .92, .8), lips * mix(.26, .42, paleSkin));
-    diffuseColor.rgb *= mix(vec3(1.), vec3(1.04, .84, .8), ears * .6);
-    // Sombra de barba: de lejos es un tono, y solo de muy cerca se ve el grano.
-    float jaw = streetSpot(p, eye + vec3(0., -.058, -.012), vec3(.047, .03, .08));
-    float upperLip = streetSpot(p, eye + vec3(0., -.0305, .012), vec3(.019, .0062, .03));
-    float stubble = clamp(max(jaw, upperLip) - lips * 1.4, 0., 1.) * uStreetStubble * faceFront;
-    float grain = mix(streetNoise(p.xy * 950. + uStreetSeed), .5, clamp(pixel * 950. - .25, 0., 1.));
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.5, .49, .5), stubble * (.42 + grain * .62));
-    // Ojeras; el albedo conserva su detalle.
-    vec3 eyeOffset = vec3(uStreetEyes.w, -.012, .012);
-    float underEyes = max(streetSpot(p, eye + eyeOffset, vec3(.014, .007, .05)),
-      streetSpot(p, eye + vec3(-eyeOffset.x, eyeOffset.yz), vec3(.014, .007, .05))) * faceFront;
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.62, .68, .76), underEyes * (.14 + .10 * uStreetWear));
-    // El modelo liviano no trae cejas: se pintan para que no salten al cambiar de modelo.
-    float brow = streetSpot(side, eye + vec3(.021, .0065, .006), vec3(.0175, .0042, .03)) * uStreetBrows.a;
-    diffuseColor.rgb = mix(diffuseColor.rgb, uStreetBrows.rgb, brow);
-    // Mugre: manos, cuello y, si va descalzo, los pies, que sin zapatos no se salvan de ensuciarse.
-    float hands = streetPair(p, uStreetLeftHand, uStreetRightHand, .085);
-    float neck = (1. - smoothstep(eye.y - .07, eye.y - .05, p.y)) * smoothstep(eye.y - .155, eye.y - .1, p.y) * (1. - smoothstep(.065, .09, abs(p.x)));
-    float dirt = max(hands, neck * .85) * uStreetWear * (.3 + .7 * surfaceNoise);
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.56, .5, .43), dirt);
-    float feet = 1. - smoothstep(.018, .085, p.y);
-    diffuseColor.rgb *= mix(vec3(1.), vec3(.42, .37, .31), feet * (.55 + .4 * uStreetWear) * (.55 + .6 * surfaceNoise));
-    // Lo que quita la cera: moteado fino de color y poros de aspereza desigual, que de lejos se funden en su promedio.
-    float mottleFade = clamp(pixel * 240. - .3, 0., 1.);
-    float mottle = mix(streetNoise(p.xy * 240. + uStreetSeed) * .55 + streetNoise(p.zy * 560. + uStreetSeed) * .45, .5, mottleFade);
-    float blotch = streetNoise(vec2(p.x * 95. + p.z * 60., p.y * 95.) + uStreetSeed);
-    diffuseColor.rgb *= mix(vec3(.9, .875, .87), vec3(1.07, 1.085, 1.09), mottle);
-    diffuseColor.rgb *= mix(vec3(1.03, .965, .95), vec3(.985, 1.015, 1.02), blotch);
-    float shine = max(nose, forehead * .5) * (1. - uStreetWear * .35);
-    streetRoughness = clamp(.8 + (surfaceNoise - .5) * .07 + (mottle - .5) * .22 + hands * .05 - shine * .09 + dirt * .08, .62, .94);
-    diffuseColor.rgb *= 1. - uStreetWet * .06;
-    streetRoughness = mix(streetRoughness, streetRoughness * .66, uStreetWet);
-  `,
+  skin: SKIN_FINISH,
   fabric: /* glsl */ `
+    #ifdef USE_MAP
+    if (uStreetClothUniform > .5) {
+      // El uniforme ya lleva su color en diffuse. El atlas aporta luz RELATIVA por pieza:
+      // multiplicar dos colores oscuros volvía idénticos el buzo, los puños y el jean.
+      float meanLight = mix(uStreetLight.x, uStreetLight.y, step(.5, vStreetZone));
+      float clothLight = dot(sampledDiffuseColor.rgb, vec3(.2126, .7152, .0722)) / meanLight;
+      diffuseColor.rgb = diffuse * clamp(2. * clothLight / (1. + clothLight), .36, 1.6);
+    }
+    #endif
     if (uStreetTint > .5) {
       // Recoloreado por luminancia: la textura aporta pliegues, costuras y grano; el color es de la persona.
       float below = step(.5, vStreetZone);
@@ -340,7 +365,9 @@ const SURFACES = {
           tone = mix(tone, tone * .55 + .3, thin * .4);
         }
       }
-      diffuseColor.rgb = tone * mix(1., clamp(shade, .42, 1.55), .82);
+      float fabricShade = mix(1., clamp(shade, .42, 1.55), .82);
+      ${CIVIL_FABRIC_SHADE}
+      diffuseColor.rgb = tone * fabricShade;
     }
     float cuffs = streetPair(p, uStreetLeftHand, uStreetRightHand, .075);
     float elbows = streetPair(p, uStreetLeftElbow, uStreetRightElbow, .08);
@@ -351,7 +378,7 @@ const SURFACES = {
     float lum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum), .14 * uStreetWear);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * 1.1 + .01, faded * .42);
-    float dust = (hem * .7 + cuffs * .22) * uStreetWear * smoothstep(.3, .78, surfaceNoise);
+    float dust = (hem * .7 + cuffs * .36) * min(1., uStreetWear + uStreetHygiene) * smoothstep(.3, .78, surfaceNoise);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.16, .135, .105), dust * .40);
     // Manchas grandes de mugre: solo quien lleva mucho tiempo en la calle.
     float grime = smoothstep(.62, 1., uStreetWear);
@@ -365,82 +392,105 @@ const SURFACES = {
       diffuseColor.rgb = mix(diffuseColor.rgb, dirty, stains * .72);
     }
     streetRoughness = clamp(.88 + abrasion * .07 + dust * .06 + stains * .05 + (surfaceNoise - .5) * .035, .84, .99);
-    diffuseColor.rgb *= 1. - uStreetWet * .4;
-    streetRoughness = mix(streetRoughness, streetRoughness * .84, uStreetWet);
+    float clothPixel = max(length(dFdx(p)), length(dFdy(p)));
+    ${CIVIL_FABRIC}
+    ${JACKET_FINISH}
+    ${WORKWEAR}
+    ${RECYCLER_VEST_CLOTH}
+    float soiled = uStreetHygiene * (.32 + .62 * max(hem, abrasion)) * smoothstep(.22, .72, surfaceNoise);
+    diffuseColor.rgb *= mix(vec3(1.), vec3(.58, .52, .48), soiled);
+    // Lluvia primero en los hombros y salpicaduras en los bajos.
+    float exposure = max(hem, smoothstep(.723, .825, p.y));
+    float wet = clamp(uStreetWet * (.61 + .46 * exposure + .52 * surfaceNoise), 0., 1.);
+    diffuseColor.rgb *= 1. - wet * .44;
+    streetRoughness = clamp(streetRoughness * (1. - wet * .21), .34, .99);
   `,
   shoes: /* glsl */ `
     float sole = 1.0 - smoothstep(.025, .065, p.y);
     float toe = smoothstep(.055, .115, p.z);
-    float use = clamp(sole * .8 + toe * .55, 0.0, 1.0) * uStreetWear;
+    float use = clamp(sole * .8 + toe * .55, 0.0, 1.0) * mix(uStreetWear, 1., uStreetHygiene);
     float lum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
     // El cuero se recolorea por luminancia con el tono de la persona: la textura solo aporta pliegues y costuras.
     if (uStreetTint > .5) {
-      diffuseColor.rgb = uStreetTop * clamp(lum / uStreetLight.x, .5, 1.7);
+      float leather = clamp(lum / uStreetLight.x, .12, 2.2);
+      diffuseColor.rgb = uStreetTop * (.12 + .73 * leather + .24 * leather * leather);
       lum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
     }
     // El polvo de la calle les quita el color aunque no estén rotos.
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * vec3(1.04, .98, .9), .32 + .38 * uStreetWear) * (.92 - .26 * uStreetWear);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.19, .16, .12), use * (.19 + surfaceNoise * .14));
+    // La tierra se adhiere menos al cuero liso. Conserva la sombra de la lengüeta.
+    float dust = mix(.19 + surfaceNoise * .14, .041 + .16 * smoothstep(.29, .85, surfaceNoise), uStreetTint);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.19, .16, .12), use * dust);
     diffuseColor.rgb *= 1.0 + toe * .05;
     // La planta es caucho oscuro: con el pie en el aire, clara parece la planta de un pie descalzo.
     // La cara, medida en el cuerpo de pie, apunta hacia quien la ve: oscurece solo lo que se ve desde abajo, nunca el empeine.
     float underside = smoothstep(.7, .9, -normalize(cross(dFdx(p), dFdy(p))).y);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.2126, .7152, .0722))) * vec3(.34, .32, .3), underside);
     streetRoughness = clamp(.82 + use * .12 + surfaceNoise * .035, .80, .98);
+    ${CIVIL_SHOES}
     diffuseColor.rgb *= 1. - uStreetWet * .3;
     streetRoughness = mix(streetRoughness, streetRoughness * .72, uStreetWet);
   `,
-  hair: /* glsl */ `
-    // La textura original aporta el detalle de mechones; el moteado solo varía su tono.
-    diffuseColor.rgb *= .88 + surfaceNoise * .14;
-    float silver = smoothstep(.65, .86, surfaceNoise) * (.02 + uStreetWear * .035);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.38, .40, .41), silver);
-    streetRoughness = .74 + surfaceNoise * .10;
-    if (uStreetCurl > .5) {
-      // El crespo es una mata lisa: un grano fino y mate la hace leer como rizos apretados, y de lejos se funde.
-      float pixel = max(length(dFdx(p)), length(dFdy(p)));
-      vec3 q = p * 340. + uStreetSeed;
-      float curls = streetNoise(q.xy + q.z * .7) * .6 + streetNoise(q.yz * 2.1 + 9.) * .4;
-      diffuseColor.rgb *= .5 + mix(curls, .5, clamp(pixel * 340. - .4, 0., 1.));
-      streetRoughness = .92;
-    }
-    diffuseColor.rgb *= 1. - uStreetWet * .28;
-    streetRoughness = mix(streetRoughness, streetRoughness * .8, uStreetWet);
-  `,
-  beard: /* glsl */ `
-    float roots = smoothstep(uStreetEyes.y - .09, uStreetEyes.y - .035, p.y);
-    diffuseColor.rgb *= (.74 + surfaceNoise * .3) * mix(1.0, .86, roots);
-    float silver = smoothstep(.61, .85, surfaceNoise) * (.02 + uStreetWear * .025);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.35, .37, .38), silver);
-    // Grano de pelo: la barba corta es una lámina lisa y sin esto se lee como pintura negra; de lejos se funde.
-    float pixel = max(length(dFdx(p)), length(dFdy(p)));
-    vec3 q = p * 520. + uStreetSeed;
-    float bristle = streetNoise(q.xy + q.z * .7) * .6 + streetNoise(q.yz * 2.3 + 5.) * .4;
-    bristle = mix(bristle, .5, clamp(pixel * 520. - .4, 0., 1.));
-    diffuseColor.rgb = diffuseColor.rgb * (.45 + bristle * 1.1) + (bristle - .5) * .018;
-    streetRoughness = .78 + surfaceNoise * .12;
-    diffuseColor.rgb *= 1. - uStreetWet * .28;
-    streetRoughness = mix(streetRoughness, streetRoughness * .8, uStreetWet);
-  `
+  hair: HAIR_FINISH,
+  beard: BEARD_FINISH
 };
 
 // Tono del zapato de cuero cuando la persona no trae el suyo, y luminancia media de su textura sobre el cuero.
 const PLAIN_SHOE = '#33261d', SHOE_LIGHT = .11;
 const BLACK = new THREE.Color(0);
+const NO_FACE_TINT = new THREE.Vector3(1, 1, 1);
+const NO_WAIST = new THREE.Vector3(1e6, 1, 0);
+const NO_CLOTH_FINISH = new THREE.Vector3();
+const NO_SHOE_FINISH = new THREE.Vector2();
 const NO_BROWS = new THREE.Vector4(0, 0, 0, 0);
 const toneColor = hex => hex ? new THREE.Color(hex) : BLACK;
+
+const FABRIC_VERTEX_DECLARATIONS = /* glsl */ `
+attribute float streetZone;
+varying float vStreetZone;
+uniform float uStreetMargin;
+uniform vec3 uStreetWaist;
+uniform float uStreetRecyclerVest;
+uniform vec4 uStreetArm;
+${RECYCLER_VEST_FIT}
+`;
+
+const FABRIC_VERTEX = /* glsl */ `
+vStreetZone = streetZone;
+transformed += normal * (uStreetMargin - uStreetWaist.z * smoothstep(uStreetWaist.x - uStreetWaist.y, uStreetWaist.x, position.y));
+transformed.y = min(transformed.y, uStreetWaist.x);
+if (uStreetRecyclerVest > .5) {
+  float edge = recyclerVestEdge(vStreetRest, uStreetArm.xy);
+  float fold = 1. - smoothstep(-.019, .001, edge);
+  transformed += normal * fold * mix(.006, .011, step(1.5, uStreetRecyclerVest));
+}
+`;
+
+const FABRIC_FRAGMENT_DECLARATIONS = /* glsl */ `
+varying float vStreetZone;
+uniform float uStreetClothUniform;
+uniform float uStreetJacket;
+uniform float uStreetWorkwear;
+uniform float uStreetRecyclerVest;
+${RECYCLER_VEST_FIT}
+`;
 
 /**
  * Aplica sobre un material de instancia. Mapas/UV/alpha/geometría permanecen compartidos.
  * `stubble`, `faceTint` y `brows` son de la piel; `curl`, del pelo; `tonos` y `garment`, de la ropa que los recibe;
  * `leather` y `shoeTone`, del zapato de cuero, que nadie lleva del naranja de su textura.
  */
-export function applyStreetMaterial(material, mesh, { kind, frame, wear = 2, seed = 0, detailTexture = null, stubble = 0, faceTint = null, brows = null, curl = 0, tonos = null, garment = null, leather = false, shoeTone = null } = {}) {
+export function applyStreetMaterial(material, mesh, {
+  kind, frame, wear = 2, seed = 0, detailTexture = null, stubble = 0, faceTint = null, brows = null, bodyId, iris, beardTone, curl = 0, curlRelief = 0,
+  tonos = null, garment = null, clothUniform = false, leather = false, shoeTone = null, civilian = false, textiles = null, shoeFinish = null, workwear = 0, recyclerVest = 0
+} = {}) {
   if (!KINDS.has(kind)) throw new Error(`Superficie de personaje desconocida: ${kind}`);
   material.metalness = 0;
   material.userData.streetSurface = kind;
+  if (recyclerVest && kind === 'fabric') material.userData.chalecoReciclador = recyclerVest;
   if (kind === 'eyes') {
     material.roughness = .22;
+    finishEyes(material, iris, frame?.miradaIris);
     return;
   }
   if (!frame?.worldToNormalized) throw new Error('El material necesita el marco de reposo del personaje.');
@@ -449,58 +499,138 @@ export function applyStreetMaterial(material, mesh, { kind, frame, wear = 2, see
     material.normalMap = detailTexture;
     material.normalScale.set(.5, .5);
   }
+  if (kind === 'skin') {
+    const { cara } = SKIN_TEXTURES[bodyId] ?? SKIN_TEXTURES['hombre-adulto'];
+    frame.scalp = new THREE.Vector3(cara[0] * material.color.r, cara[1] * material.color.g, cara[2] * material.color.b);
+    if (faceTint) frame.scalp.multiply(faceTint);
+  }
   mesh.updateWorldMatrix(true, false);
   const restMatrix = frame.worldToNormalized.clone().multiply(mesh.matrixWorld);
-  const tinted = kind === 'fabric' && !!tonos && !!garment;
+  const scruff = kind === 'beard' && /scruffy_beard/i.test(mesh.name);
+  if (scruff) mesh.geometry = fitShortBeard(mesh.geometry, frame.skinGeometry, restMatrix, frame.eyes);
+  if (garment === GARMENTS.chaqueta && /male_casualsuit05/i.test(mesh.name)) mesh.geometry = closeJacketShirt(mesh.geometry, restMatrix);
+  if (kind === 'hair') markHairline(mesh.geometry, restMatrix, frame.eyes, !/eyebrow/i.test(mesh.name));
+  const cloth = kind === 'fabric';
+  const tinted = cloth && !!tonos && !!garment;
   const shoeColor = kind === 'shoes' && leather ? shoeTone ?? PLAIN_SHOE : null;
+  const civilSurface = civilian && (kind === 'skin' || (kind === 'fabric' && textiles) || (kind === 'shoes' && shoeFinish));
   if (garment) markGarmentZones(mesh.geometry, restMatrix, garment);
+  const relief = kind === 'skin' || cloth;
+  if (relief) markSurfaceRelief(mesh.geometry);
   const scale = restMatrix.getMaxScaleOnAxis();
   const underLayer = garment && UNDER_LAYER.test(mesh.name);
   const margin = garment ? (underLayer ? UNDER_MARGIN : CLOTH_MARGIN) / scale : 0;
   if (underLayer && !mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
   const waist = underLayer
     ? new THREE.Vector3(mesh.geometry.boundingBox.max.y - UNDER_TRIM / scale, UNDER_TUCK[0] / scale, garment.metePretina ? UNDER_TUCK[1] / scale : 0)
-    : new THREE.Vector3(1e6, 1, 0);
+    : NO_WAIST;
   const previous = material.onBeforeCompile;
   const previousKey = material.customProgramCacheKey?.() ?? '';
   material.onBeforeCompile = (shader, renderer) => {
     previous?.call(material, shader, renderer);
-    Object.assign(shader.uniforms, {
+    // Cada peatón viste varias piezas. Solo guardar los parámetros usados por
+    // esta superficie, sin copiar colores de ropa ni articulaciones al pelo.
+    const u = shader.uniforms;
+    Object.assign(u, {
       uStreetRestMatrix: { value: restMatrix },
-      uStreetWear: { value: THREE.MathUtils.clamp(wear / 2, 0, 1) },
       uStreetSeed: { value: seed },
-      uStreetWet: streetWetness,
-      uStreetStubble: { value: stubble },
+      uStreetWet: streetWetness
+    });
+    if (kind === 'hair' || kind === 'beard' || kind === 'skin') u.uStreetEyes = { value: frame.eyes };
+    if (kind === 'hair') Object.assign(u, {
       uStreetCurl: { value: curl },
-      uStreetFaceTint: { value: faceTint ?? new THREE.Vector3(1, 1, 1) },
+      uStreetCurlRelief: { value: curlRelief },
+      uStreetScalp: { value: frame.scalp ?? BLACK }
+    });
+    if (kind === 'beard') u.uStreetScruff = { value: scruff ? 1 : 0 };
+    if (relief || kind === 'shoes') Object.assign(u, {
+      uStreetWear: { value: THREE.MathUtils.clamp(wear / 2, 0, 1) },
+      uStreetHygiene: frame.hygieneDirt,
+      uStreetCivil: { value: civilSurface ? 1 : 0 }
+    });
+    if (relief) Object.assign(u, {
+      uStreetLeftHand: { value: frame.leftHand },
+      uStreetRightHand: { value: frame.rightHand },
+      uStreetRecyclerVest: { value: recyclerVest }
+    });
+    if (kind === 'skin') Object.assign(u, {
+      uStreetStubble: { value: stubble },
+      uStreetFaceTint: { value: faceTint ?? NO_FACE_TINT },
       uStreetBrows: { value: brows ?? NO_BROWS },
-      uStreetEyes: { value: frame.eyes },
-      uStreetArm: { value: frame.arm },
+      uStreetFaceProfile: { value: FACE_PROFILE[bodyId] ?? FACE_PROFILE['hombre-adulto'] },
+      uStreetBeardTone: { value: beardTone ? new THREE.Vector4(beardTone.r, beardTone.g, beardTone.b, 1) : NO_BROWS }
+    });
+    if (cloth || kind === 'shoes') Object.assign(u, {
       uStreetTint: { value: tinted || shoeColor ? 1 : 0 },
-      uStreetPattern: { value: tinted ? PATTERNS[tonos.patron] : 0 },
       uStreetTop: { value: toneColor(shoeColor ?? (tinted && tonos.arriba)) },
+      uStreetLight: { value: new THREE.Vector2(...(garment?.luz ?? [shoeColor ? SHOE_LIGHT : 1, 1])) }
+    });
+    if (kind === 'shoes') Object.assign(u, {
+      uStreetShoeFinish: { value: shoeFinish ? new THREE.Vector2(shoeFinish.height, shoeFinish.roughness) : NO_SHOE_FINISH },
+      uStreetRubber: { value: toneColor(shoeFinish?.rubber) }
+    });
+    if (cloth) Object.assign(u, {
+      uStreetArm: { value: frame.arm },
+      uStreetLeftElbow: { value: frame.leftElbow },
+      uStreetRightElbow: { value: frame.rightElbow },
+      uStreetLeftKnee: { value: frame.leftKnee },
+      uStreetRightKnee: { value: frame.rightKnee },
+      uStreetPattern: { value: tinted ? PATTERNS[tonos.patron] : 0 },
       uStreetBottom: { value: toneColor(tinted && tonos.abajo) },
       uStreetPatternColor: { value: toneColor(tinted && tonos.patronColor) },
-      uStreetLight: { value: new THREE.Vector2(...(garment?.luz ?? [shoeColor ? SHOE_LIGHT : 1, 1])) },
+      uStreetClothUniform: { value: clothUniform && garment ? 1 : 0 },
+      uStreetJacket: { value: garment === GARMENTS.chaqueta && !clothUniform && !workwear && !recyclerVest ? 1 : 0 },
+      uStreetWorkwear: { value: workwear },
+      uStreetUpperCloth: { value: textiles ? new THREE.Vector3(...textiles[0]) : NO_CLOTH_FINISH },
+      uStreetLowerCloth: { value: textiles ? new THREE.Vector3(...textiles[1]) : NO_CLOTH_FINISH },
       uStreetMargin: { value: margin },
-      uStreetWaist: { value: waist },
-      ...Object.fromEntries(['leftHand', 'rightHand', 'leftElbow', 'rightElbow', 'leftKnee', 'rightKnee']
-        .map(name => [`uStreet${name[0].toUpperCase()}${name.slice(1)}`, { value: frame[name] }]))
+      uStreetWaist: { value: waist }
     });
-    const cloth = kind === 'fabric';
+    const reliefVarying = relief ? 'varying float vStreetRelief;' : '';
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nuniform mat4 uStreetRestMatrix;\nvarying vec3 vStreetRest;\n${cloth ? 'attribute float streetZone;\nvarying float vStreetZone;\nuniform float uStreetMargin;\nuniform vec3 uStreetWaist;\n' : ''}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvStreetRest = (uStreetRestMatrix * vec4(position, 1.0)).xyz;\n${cloth ? 'vStreetZone = streetZone;\ntransformed += normal * (uStreetMargin - uStreetWaist.z * smoothstep(uStreetWaist.x - uStreetWaist.y, uStreetWaist.x, position.y));\ntransformed.y = min(transformed.y, uStreetWaist.x);' : ''}`);
+      .replace('#include <common>', `#include <common>
+        uniform mat4 uStreetRestMatrix;
+        varying vec3 vStreetRest;
+        ${kind === 'hair' ? 'attribute float streetRoot; varying float vStreetRoot;' : ''}
+        ${relief ? 'attribute float streetRelief;' + reliefVarying : ''}
+        ${cloth ? FABRIC_VERTEX_DECLARATIONS : ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vStreetRest = (uStreetRestMatrix * vec4(position, 1.0)).xyz;
+        ${kind === 'hair' ? 'vStreetRoot = streetRoot;' : ''}
+        ${relief ? 'vStreetRelief = streetRelief;' : ''}
+        ${cloth ? FABRIC_VERTEX : ''}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${COMMON}${cloth ? 'varying float vStreetZone;\n' : ''}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat streetRoughness = roughness;\n{
+      .replace('#include <common>', `#include <common>
+        ${COMMON}${reliefVarying}
+        ${kind === 'skin' ? 'uniform vec4 uStreetFaceProfile; uniform vec4 uStreetBeardTone;' : ''}
+        ${kind === 'beard' ? 'uniform float uStreetScruff;' : ''}
+        ${kind === 'hair' ? 'uniform vec3 uStreetScalp; varying float vStreetRoot;' : ''}
+        ${cloth ? FABRIC_FRAGMENT_DECLARATIONS : ''}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat streetRoughness = roughness;\nfloat streetHeight = 0.;\n{
         vec3 p = vStreetRest; float surfaceNoise = streetPatch(p);\n${SURFACES[kind]}\n}`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor *= streetRoughness / max(roughness, .001);');
+    if (kind === 'skin') shader.fragmentShader = shader.fragmentShader
+      .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${SKIN_LIGHT}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        #ifdef USE_NORMALMAP_TANGENTSPACE
+          normal = normalize(mix(nonPerturbedNormal, normal, .48));
+        #endif`);
     // Pelo y barba son láminas sueltas con la normal de la cabeza: las que quedan al revés no deben
     // apagarse como si les diera la espalda a la luz, o la coronilla se llena de parches negros.
     if (kind === 'hair' || kind === 'beard') shader.fragmentShader = shader.fragmentShader
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+    if (kind !== 'skin') shader.fragmentShader = shader.fragmentShader
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        // Pendiente de la fibra en metros, en el marco de la superficie animada.
+        {
+          vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
+          vec3 across = cross(dy, normal), along = cross(normal, dx);
+          float area = dot(dx, across);
+          vec3 gradient = dFdx(streetHeight) * across + dFdy(streetHeight) * along;
+          normal = normalize(normal - sign(area) * gradient / max(abs(area), 1e-9));
+        }`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|street:v2:${kind}`;
+  material.customProgramCacheKey = () => `${previousKey}|street:v8:${kind}`;
+  chainSunField(material);
   material.needsUpdate = true;
 }

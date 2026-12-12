@@ -5,6 +5,10 @@ import { beforeEach, test } from 'node:test';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Dog, DOG_ACCESSORIES } from '../src/entities/Dog.js';
+import { Car } from '../src/entities/Car.js';
+import { PRIVATE_MIX } from '../src/world/bogota/carModels.js';
+import { COLOR } from '../src/world/bogota/carParts.js';
+import { getCarGeometry } from '../src/world/bogota/VehicleBody.js';
 
 const ARCHIVO = new URL('../public/models/perro.glb', import.meta.url);
 // Pose de reposo de los 22 huesos que mueve Dog._animate: posición y giro (cuaternión) respecto a su padre.
@@ -48,18 +52,95 @@ function mallas(root) {
 }
 
 /** Vértices en reposo que se mueven sobre todo con un hueso. */
-function verticesDe(root, hueso) {
+function verticesDe(root, hueso, animados = false) {
   const puntos = [];
   for (const mesh of mallas(root)) {
     const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+    if (animados) mesh.skeleton.update();
     for (let i = 0; i < position.count; i++) {
       let mayor = 0;
       for (let k = 1; k < 4; k++) if (skinWeight.getComponent(i, k) > skinWeight.getComponent(i, mayor)) mayor = k;
-      if (mesh.skeleton.bones[skinIndex.getComponent(i, mayor)].name === hueso) puntos.push(new THREE.Vector3().fromBufferAttribute(position, i));
+      if (mesh.skeleton.bones[skinIndex.getComponent(i, mayor)].name !== hueso) continue;
+      const punto = new THREE.Vector3();
+      puntos.push(animados ? mesh.localToWorld(mesh.getVertexPosition(i, punto)) : punto.fromBufferAttribute(position, i));
     }
   }
   return puntos;
 }
+
+function plantar(dog, altura = () => dog.position.y) {
+  dog.group.updateMatrixWorld(true);
+  return ['mano_L', 'mano_R', 'pie_L', 'pie_R'].map(name =>
+    Math.min(...verticesDe(dog.model, name, true).map(p => p.y - altura(p.x, p.z)))
+  );
+}
+
+// La chapa exterior es curva y el forro interior tiene menos tramos. Probar
+// contra los triángulos del forro que de verdad se dibujan sobre el asiento.
+function techoDelCarro({ index, attributes: { color, position } }, body) {
+  const caras = [];
+  for (let i = 0; i < index.count; i += 3) {
+    if (!COLOR.headliner.every((v, k) => Math.abs(color.getComponent(index.getX(i), k) - v) < 1e-6)) continue;
+    caras.push([0, 1, 2].map(j => new THREE.Vector3().fromBufferAttribute(position, index.getX(i + j))));
+  }
+  const ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+  const hit = new THREE.Vector3();
+  return (x, z) => {
+    ray.origin.set(x, 0, z);
+    for (const [a, b, c] of caras) if (ray.intersectTriangle(a, b, c, false, hit)) return hit.y;
+    return body.topY(x, z) - .025; // delante del cielo raso ya está el panorámico
+  };
+}
+
+test('en cada particular apoya las patas y asoma los ojos sin atravesar el puesto del pasajero', async () => {
+  const dog = await dogWithModel();
+  dog.befriend();
+  for (const [model] of PRIVATE_MIX) {
+    const car = new Car(dog.scene, new THREE.Vector3(10, 0, 10), .82, { model, kind: 'carro' });
+    const { trim, spec, body } = getCarGeometry(model);
+    const { seat, dash, belt, floor, height } = spec.interior;
+    const techo = techoDelCarro(trim, body);
+    const player = car.driverDoor();
+    const options = { carjack: { car } };
+    dog.resetNear(car.group.localToWorld(new THREE.Vector3(0, 0, -2)));
+    for (let i = 0; i < 120 && !dog.riding; i++) dog.update(1 / 60, player, [], [], options);
+    assert.ok(dog.riding === car, model);
+    for (const tamano of [.8, 1.25]) {
+      dog.setLook({ tamano, accesorio: tamano === .8 ? 'panuelo' : 'gorra' });
+      for (const frames of [0, 42, 75, 88]) {
+        for (let i = 0; i < frames; i++) dog.update(1 / 60, player, [], [], options);
+        car.group.updateMatrixWorld(true);
+        const inverse = car.vehicle.bodyVisual.matrixWorld.clone().invert();
+        const p = new THREE.Vector3();
+        let margen = Infinity, ojos = Infinity;
+        for (const mesh of [...mallas(dog.model), dog._accessory]) {
+          mesh.skeleton?.update();
+          const { position, color } = mesh.geometry.attributes;
+          for (let i = 0; i < position.count; i++) {
+            const { x, y, z } = mesh.localToWorld(mesh.getVertexPosition(i, p)).applyMatrix4(inverse);
+            margen = Math.min(margen, z, techo(x, z) - y, body.sideZ(x, y) - z - .03,
+              x - seat + .168 + .09 * (y - floor - .16) / height, y - floor - .16);
+            const h = y - belt + .112; // quiebre del tablero
+            if (h > -.228 && h < .13) margen = Math.min(margen, dash - .14 + h * (h > 0 ? .032 / .13 : -.129 / .228) - x);
+            if (mesh.material.name === 'detalle' && color.getX(i) > .95) ojos = Math.min(ojos, y - body.belt(x));
+          }
+        }
+        assert.ok(margen > -.004, `${model}, escala ${tamano}, margen ${margen}`);
+        assert.ok(Number.isFinite(ojos) && ojos > .01, `${model}, brillo de ojos a ${ojos} m del borde`);
+        for (const pata of ['mano_L', 'mano_R', 'pie_L', 'pie_R']) {
+          const apoyo = verticesDe(dog.model, pata, true).some(v => {
+            const { x, y } = v.applyMatrix4(inverse);
+            return x > seat - .25 && x < seat + .21 && Math.abs(y - floor - .16) < .01;
+          });
+          assert.ok(apoyo, `${model}, ${pata} fuera del cojín`);
+        }
+      }
+    }
+    dog.resetNear(player);
+    car.dispose();
+  }
+  dog.destroy();
+});
 
 test('el archivo cabe en el presupuesto: una malla de dos materiales, pocos triángulos y poco peso', async () => {
   assert.ok(fs.statSync(ARCHIVO).size < 250 * 1024, `${fs.statSync(ARCHIVO).size} bytes`);
@@ -92,6 +173,121 @@ test('trae el esqueleto que anima el juego, en su pose de reposo y con las patas
   for (const name of ['mano_L', 'mano_R', 'pie_L', 'pie_R']) {
     const suelo = Math.min(...verticesDe(dog.model, name).map(p => p.y));
     assert.ok(Math.abs(suelo) < .005, `${name} pisa en y = ${suelo}`);
+  }
+});
+
+test('las cuatro patas de El Chato apoyan en la postura sentada y echada', async () => {
+  for (const tamano of [.8, 1, 1.25]) {
+    const dog = await dogWithModel({ tamano });
+    dog.position.y = .12;
+    dog.befriend();
+    const player = new THREE.Vector3(.8, .12, 1.4);
+    const advance = frames => { for (let frame = 0; frame < frames; frame++) dog.update(1 / 60, player); };
+    const checkContact = posture => plantar(dog).forEach((bottom, i) =>
+      assert.ok(bottom >= -.015 && bottom < .02, `${posture}, escala ${tamano}, pata ${i}: ${bottom} m sobre el suelo`)
+    );
+
+    advance(270);
+    assert.ok(dog._posture.sit > .99);
+    checkContact('sentado');
+    dog.restAt(new THREE.Vector3(0, .12, 0));
+    assert.equal(dog._posture.sit, 0);
+    assert.equal(dog._posture.lie, 1);
+    checkContact('dormido tras sentarse');
+
+    dog.wake();
+    advance(990);
+    assert.ok(dog._posture.lie > .99);
+    checkContact('echado por espera');
+    dog.destroy();
+  }
+});
+
+test('al dormir en el borde del andén descansa la grupa sobre el pasto y recoge la cola', async () => {
+  const dog = await dogWithModel();
+  dog.befriend();
+  const contacts = Array.from({ length: 4 }, () => ({ center: new THREE.Vector3() }));
+  for (const size of [.8, 1, 1.25]) for (const step of [.06, -.06, .12, -.12]) {
+    const floor = (_, z) => z >= 0 ? .12 : .12 - step;
+    dog.navigation = { district: { getMovementGroundHeight: floor } };
+    dog.setLook({ tamano: size });
+    dog.restAt(new THREE.Vector3(-1, .12, 0));
+    for (const y of plantar(dog, floor)) assert.ok(Math.abs(y) < .005, `${size}, escalón ${step}, apoyo ${y}`);
+    assert.equal(dog._blink.value, 1);
+    dog.samplePawContacts(contacts);
+    for (const { center, valid } of contacts) assert.ok(valid && Math.abs(center.y - floor(center.x, center.z)) < .012);
+    const tip = verticesDe(dog.model, 'cola_3', true).map(p => p.y - floor(p.x, p.z));
+    assert.ok(Math.min(...tip) > -.01 && Math.max(...tip) < .1, 'la punta queda recogida a ras del pasto');
+    dog.wake();
+  }
+  dog.destroy();
+});
+
+test('la gradación del manto conserva la topología original y se comparte al recargar sin heredar el parpadeo', async () => {
+  const original = mallas((await model()).scene);
+  const a = await dogWithModel(), b = await dogWithModel();
+  const first = mallas(a.model), second = mallas(b.model);
+  for (let i = 0; i < original.length; i++) {
+    const mesh = first[i], { geometry } = mesh;
+    assert.notEqual(geometry, original[i].geometry, 'no modifica el GLB cargado');
+    assert.equal(geometry, second[i].geometry);
+    assert.deepEqual(geometry.index.array, original[i].geometry.index.array);
+    assert.deepEqual(geometry.attributes.skinWeight.array, original[i].geometry.attributes.skinWeight.array);
+    assert.equal(mesh.material.map, null);
+    if (mesh.material.name === 'pelaje') {
+      const { color } = geometry.attributes;
+      const tones = new Set(Array.from({ length: color.count }, (_, j) => color.getX(j).toFixed(3)));
+      assert.ok(tones.size > 100);
+    }
+  }
+  a.befriend();
+  a.restAt(new THREE.Vector3());
+  assert.equal(a._blink.value, 1);
+  assert.equal(b._blink.value, 0);
+  a.destroy();
+  b.destroy();
+});
+
+test('al levantarse y caminar fija las patas de apoyo y despega las que avanzan', async () => {
+  for (const floor of [() => .12, (_, z) => .12 + .1 * z, (_, z) => z < 2 ? .02 : .14]) {
+    const dog = await dogWithModel();
+    dog.navigation = { district: { getGroundHeight: floor }, route: (_, target) => [target.clone()] };
+    dog.befriend();
+    const player = new THREE.Vector3(0, floor(0, 1.8), 1.8);
+    for (let i = 0; i < 230; i++) dog.update(1 / 60, player);
+    assert.ok(dog._posture.sit > .99);
+
+    const pelvis = dog._rig.get('pelvis').bone;
+    const paw = dog._stride.legs[0];
+    const lastSupport = new THREE.Vector3();
+    const wrist = new THREE.Vector3();
+    let supporting = false, movedWhilePlanted = 0, coveredWhilePlanted = 0, airborne = 0;
+    let previousHip = pelvis.getWorldPosition(new THREE.Vector3()).y - dog.position.y;
+    for (let i = 0; i < 230; i++) {
+      const z = 3.3 + (i + 1) * .025;
+      const previousZ = dog.position.z;
+      player.set(0, floor(0, z), z);
+      dog.update(1 / 60, player);
+      const heights = plantar(dog, floor);
+      assert.ok(Math.min(...heights) >= -.015, `pata bajo el suelo en cuadro ${i}: ${heights}`);
+      if (dog._posture.sit > .1) {
+        const currentHip = pelvis.getWorldPosition(new THREE.Vector3()).y - dog.position.y;
+        assert.ok(currentHip >= previousHip - .005, 'la grupa sube al levantarse');
+        previousHip = currentHip;
+      }
+      paw.paw.getWorldPosition(wrist);
+      const planted = i > 70 && paw.planted;
+      if (planted && supporting && z > 7) {
+        movedWhilePlanted += Math.hypot(wrist.x - lastSupport.x, wrist.z - lastSupport.z);
+        coveredWhilePlanted += dog.position.z - previousZ;
+      }
+      if (i > 70 && !planted && heights[0] > .045) airborne++;
+      lastSupport.copy(wrist);
+      supporting = planted;
+    }
+    assert.ok(coveredWhilePlanted > .2 && movedWhilePlanted / coveredWhilePlanted < .06, 'la planta no arrastra con el tronco');
+    assert.ok(airborne > 10, 'el ciclo conserva un arco de avance separado del apoyo');
+    dog.destroy();
   }
 });
 
@@ -190,4 +386,100 @@ test('la gorra no atraviesa las orejas y el pañuelo cae sobre el pecho', async 
   dog.group.updateMatrixWorld(true);
   const panuelo = new THREE.Box3().setFromObject(dog._accessory);
   assert.ok(panuelo.min.y < .42 && panuelo.max.y > .62, 'del nudo en la nuca a la punta sobre el pecho');
+});
+
+test('la caricia inclina la cabeza y aviva la cola sin saltos de fase aunque lleve horas despierto', async () => {
+  const dog = await dogWithModel();
+  dog.befriend();
+  dog.time = 7200;
+  const player = new THREE.Vector3(0, 0, 1.5);
+  const head = dog._rig.get('cabeza').bone;
+  const tail = dog._rig.get('cola_1').bone;
+  for (let i = 0; i < 360; i++) dog.update(1 / 60, player);
+  const neutral = head.quaternion.clone(), previous = tail.quaternion.clone();
+  assert.ok(dog.pet());
+  let wag = 0;
+  for (let i = 0; i < 100; i++) {
+    dog.update(1 / 60, player);
+    const change = previous.angleTo(tail.quaternion);
+    assert.ok(change < .23, `giro brusco de la cola: ${change}`);
+    wag += change;
+    previous.copy(tail.quaternion);
+    if (i === 40) assert.ok(neutral.angleTo(head.quaternion) > .18, 'ladea el hocico al recibir cariño');
+  }
+  assert.ok(wag > 5, 'batea la cola varias veces');
+  assert.equal(dog.pet(), false, 'el gesto no acorta el enfriamiento');
+  dog.destroy();
+});
+
+test('sigue el olor útil más cercano y levanta la cabeza si oye la patrulla', async () => {
+  const dog = await dogWithModel();
+  dog.befriend();
+  const player = new THREE.Vector3(0, 0, 1.5);
+  const nearby = new THREE.Vector3(2, 0, 2);
+  const bags = [{ position: new THREE.Vector3(0, 0, 6) }, { used: true, position: player }, { position: nearby }];
+  const muzzle = () => {
+    dog.group.updateMatrixWorld(true);
+    return Math.min(...verticesDe(dog.model, 'cabeza', true).map(p => p.y));
+  };
+  dog._barkTimer = 11;
+  for (let i = 0; i < 60; i++) dog.update(1 / 60, player, bags);
+  assert.equal(dog._lookAt, nearby);
+  const sniff = muzzle();
+  assert.ok(sniff > 0 && sniff < .34, `baja el hocico, sin enterrarlo: ${sniff}`);
+  const patrol = { police: true, state: 'chase', car: { position: new THREE.Vector3(-8, 0, 5) } };
+  let alerts = 0;
+  window.addEventListener('dog-alert', () => alerts++);
+  for (let i = 0; i < 45; i++) dog.update(1 / 60, player, bags, [], { patrols: [patrol] });
+  assert.equal(alerts, 1);
+  assert.equal(dog._lookAt, patrol.car.position);
+  assert.ok(muzzle() > sniff + .17 && dog._posture.ears > .5, 'alza el hocico y las orejas');
+  dog.destroy();
+});
+
+test('bajo el viaducto las patas y el cuerpo siguen en la calle al recuperar la ruta', async () => {
+  const dog = await dogWithModel();
+  const floor = .08;
+  const point = () => new THREE.Vector3(0, 6, 0);
+  dog.navigation = {
+    district: { getGroundHeight: () => 6, getMovementGroundHeight: (x, z, height) => height < 2 ? floor : 6 },
+    nearest: () => 0, point,
+    route: (_, target) => [point(), target.clone()],
+  };
+  dog.befriend();
+  dog.resetNear(new THREE.Vector3(0, floor, 0));
+  const player = new THREE.Vector3(0, floor, 6);
+  for (let i = 0; i < 45; i++) {
+    dog.update(1 / 60, player);
+    assert.equal(dog.position.y, floor);
+    assert.ok(Math.max(...plantar(dog)) < .13, 'las patas no buscan la cara superior del puente');
+  }
+  assert.ok(dog.position.z > 1, 'el primer nodo se descarta aunque esté a otra altura');
+  dog.destroy();
+});
+
+test('en la transición al trote alterna las patas traseras y recoge los codos en sentido opuesto a las rodillas', async () => {
+  const dog = await dogWithModel();
+  const upper = new THREE.Vector3(), lower = new THREE.Vector3(), paw = new THREE.Vector3();
+  dog.state = 'follow';
+  dog.speed = 1.92; // punto medio de la mezcla de paso y trote
+  let alternate = 0;
+  for (let i = 0; i < 120; i++) {
+    dog.position.z += dog.speed / 60;
+    dog._groundAndPlace();
+    dog._animate(1 / 60);
+    let left;
+    for (const [index, leg] of dog._stride.legs.entries()) {
+      leg.upper.getWorldPosition(upper);
+      leg.lower.getWorldPosition(lower);
+      leg.paw.getWorldPosition(paw);
+      const fraction = (lower.y - upper.y) / (paw.y - upper.y);
+      const bend = lower.z - THREE.MathUtils.lerp(upper.z, paw.z, fraction);
+      assert.ok(index < 2 ? bend < 0 : bend > 0, `flexión de la pata ${index}`);
+      if (index === 2) left = paw.y;
+      if (index === 3 && Math.abs(left - paw.y) > .02) alternate++;
+    }
+  }
+  assert.ok(alternate > 80, 'las dos traseras no se levantan y bajan al tiempo');
+  dog.destroy();
 });

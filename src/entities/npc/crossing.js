@@ -87,18 +87,38 @@ export function signalAllows(time, axis, crossTime) {
 
 const _v = { x: 0, z: 0, hx: 0, hz: 0, speed: 0, halfLength: 0, halfWidth: 0 };
 
+/** Rumbo de la mirada al acercarse a la cebra y al esperar. Si viene alguien, sigue su posición real.
+ * Si el paso está vacío, comprueba ambos lados durante la última baldosa y vuelve a mirar al esperar. */
+export function streetLook(c, p, id) {
+  if (c.threat?.position) return Math.atan2(c.threat.position.x - p.x, c.threat.position.z - p.z);
+  const forward = Math.atan2(c.ux, c.uz);
+  if (c.approach) {
+    const d2 = (c.ax - p.x) ** 2 + (c.az - p.z) ** 2;
+    if (d2 > 2.4 ** 2) return forward;
+    return forward + (d2 > 1 ? 1.07 : -1.07);
+  }
+  const phase = (c.waited + id * .71) % 4.2;
+  return forward + (phase < .9 ? 1.08 : phase > 2 && phase < 3 ? -1.08 : 0);
+}
+
 /**
  * El primero que llega al paso de cebra entre los carros del tráfico (`{ car, speed }`) y los buses de la troncal.
  * Devuelve sus segundos (Infinity si nadie) y deja en `span.threat` quién es, para mirarlo. Sin crear objetos.
  */
-export function firstArrival(span, vehicles, buses, y = 0) {
+export function firstArrival(span, vehicles, buses, y = 0, driven = null) {
   let best = Infinity;
   span.threat = null;
   const mx = span.ax + span.ux * span.length / 2, mz = span.az + span.uz * span.length / 2;
   const reach = CROSS.look + span.length / 2, reach2 = reach * reach;
+  // El carro del jugador puede venir de reversa o deslizando. Su trayectoria ya está proyectada.
+  if (driven?.car && Math.abs(driven.y - y) <= 1.5 &&
+      (driven.x - mx) ** 2 + (driven.z - mz) ** 2 <= reach2) {
+    best = vehicleArrival(driven, span);
+    if (best < Infinity) span.threat = driven.car;
+  }
   for (let i = 0; i < (vehicles?.length ?? 0); i++) {
     const vehicle = vehicles[i], car = vehicle?.car;
-    if (!car?.position) continue;
+    if (!car?.position || car === driven?.car || Math.abs(car.position.y - y) > 1.5) continue;
     const dx = car.position.x - mx, dz = car.position.z - mz;
     if (dx * dx + dz * dz > reach2) continue;
     const yaw = car.group?.rotation.y ?? 0;

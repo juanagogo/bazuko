@@ -66,7 +66,7 @@ test('el bus rodea la torre, gira sin saltos y evita los sólidos con toda su ca
 
 test('la caja de colisión del bus gira junto con la carrocería', () => {
   const bus = new BusService(new Bogota().getBusRoute());
-  bus.position.z = 140; bus._alignToGround();
+  bus.position.z = 140; bus.update(0);
   const collisions = new CollisionSystem(); collisions.setVehicles([], bus);
   const { box, obb } = collisions.dynamicColliders[0];
   assert.ok(obb.quaternion.equals(bus.group.quaternion));

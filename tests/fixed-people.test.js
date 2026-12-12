@@ -6,7 +6,7 @@ import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { insideTower } from '../src/world/bogota/EastZones.js';
 
 // La ciudad real, armada entera; solo se sustituyen las texturas y la carga de modelos.
-const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), emissiveMap: new THREE.Texture() });
+const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), roughnessMap: null, emissiveMap: new THREE.Texture() });
 const replacements = { ...textures };
 for (const name of ['asphalt', 'sidewalk', 'brick', 'facade', 'roofTiles', 'slab', 'cardboard', 'trashBag', 'dirt', 'concrete']) replacements[name] = textureSet;
 for (const name of ['radialSprite', 'lightbox', 'neon']) replacements[name] = () => new THREE.Texture();
@@ -49,9 +49,10 @@ function bodyInsideStatic(x, y, z, radius) {
   });
 }
 
-test('siguen siendo 88 personas: 8 vendedores y, de los otros 80, entre 15 y 20 se quedan en su sitio', () => {
-  assert.equal(everyone.length, 88);
-  assert.equal(vendors.length, 8);
+test('la plaza conserva su vendedora, los ocho puestos ambulantes y los 80 peatones', () => {
+  assert.equal(everyone.length, 89);
+  assert.equal(vendors.length, 9);
+  assert.ok(vendors.includes(city.favorStall.attendant));
   assert.ok(fixed.length >= 15 && fixed.length <= 20, `${fixed.length} fijos`);
   assert.equal(walkers.length + fixed.length, 80);
   assert.ok(new Set(fixed.map(npc => npc.fijo.stance)).size >= 5, 'hay sentados, dormidos, quien pide, quien conversa…');
@@ -179,7 +180,11 @@ test('lo que ocupa sitio sin detener a nadie está anotado para quien cae, y no 
   for (const bench of city.benchSpots) assert.ok(room(bench.x, bench.z).length, `banca en ${bench.x}, ${bench.z}`);
   for (const { position } of [...city.vendors, ...city.fireBarrels]) assert.ok(room(position.x, position.z).length, `puesto o caneca en ${position.x}, ${position.z}`);
   for (const tree of city.treePlan) assert.ok(room(tree.x, tree.z).length, `árbol en ${tree.x}, ${tree.z}`);
-  for (const pole of city.signals.poles) assert.ok(room(pole.x, pole.z).length, `semáforo en ${pole.x}, ${pole.z}`);
+  for (const pole of city.signals.poles) {
+    const shaft = room(pole.x, pole.z).find(({ contactRadius, box }) => contactRadius > 0
+      && Math.abs((box.min.x + box.max.x) / 2 - pole.x) < .001 && Math.abs((box.min.z + box.max.z) / 2 - pole.z) < .001);
+    assert.equal(!!shaft, !pole.onRoadway, `semáforo visible en ${pole.x}, ${pole.z}`);
+  }
   const all = [];
   for (const bucket of collisions._fallGrid.cells.values()) for (const entry of bucket) all.push(entry);
   const unique = [...new Set(all)], size = ({ box }) => box.max.x - box.min.x;
@@ -210,5 +215,61 @@ test('las parejas que conversan se turnan: nunca gesticulan los dos a la vez', (
       if (speaker && speaker !== last) { turns++; last = speaker; }
     }
     assert.ok(turns >= 4, `la palabra pasa de uno a otro (${turns} turnos)`);
+  }
+});
+
+test('los dos vecinos del Portal siguen solo su B12 y ceden la mirada ante un saludo o un susto', () => {
+  const plataforma = fixed.filter(onPlatform);
+  assert.equal(plataforma.length, 2);
+  assert.equal(fixed.filter(npc => npc.fijo.espera).length, 2);
+  const dePie = plataforma.find(npc => !onBench(npc)), sentada = plataforma.find(onBench);
+  assert.equal(city.reverseBusService.relevo, city.stationGroup.relevos.sur);
+  assert.equal(city.busService.relevo, city.stationGroup.relevos.norte);
+  for (const [bus, mira, otra] of [[city.reverseBusService, sentada, dePie], [city.busService, dePie, sentada]]) {
+    const lugar = mira.position.clone(), voz = mira.voiceRole, rumbo = mira.fijo.facing;
+    bus.group.visible = true;
+    bus.speed = 4;
+    bus.position.z = bus.stationZ - 12 * bus.direction;
+    mira._stayAtSpot(.05);
+    otra._stayAtSpot(.05);
+    assert.equal(otra.fijo.foco, null);
+    assert.equal(mira.fijo.foco.x, bus.laneX);
+    assert.ok((mira.fijo.foco.z - bus.position.z) * bus.direction > 8, 'mira al frente del bus que llega');
+    bus.position.z = bus.stationZ;
+    bus.speed = 0;
+    bus.servedStation = true;
+    bus.dwellRemaining = 2;
+    bus.doorOpen = 1;
+    for (let i = 0; i < 30; i++) mira._stayAtSpot(1 / 30);
+    assert.equal(mira.fijo.foco.z, bus.relevo.z);
+    assert.equal(mira.stance, onBench(mira) ? 'banca' : 'cambiar-peso');
+    if (onBench(mira)) assert.equal(mira.root.rotation.y, rumbo);
+    else assert.ok(mira.root.rotation.y > .5, 'se vuelve al carril oriental');
+    assert.deepEqual(mira.position, lugar);
+    assert.equal(mira.voiceRole, voz);
+    assert.equal(mira.navigation, null);
+    const mente = mira.mind;
+    let saludo = true;
+    mira.mind = { busy: () => false, encounter: { target: () => saludo ? otra : null },
+      aware: { level: 0, gazeUntil: 0 }, system: { time: 10 }, startledUntil: 0 };
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    saludo = false;
+    mira.mind.startledUntil = 10.5;
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    mira.mind = mente;
+    mira.talk = { partner: otra };
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    mira.talk = null;
+    bus.dwellRemaining = 0;
+    bus.doorOpen = 0;
+    bus.speed = 3;
+    bus.position.z = bus.stationZ + bus.direction * 9;
+    for (let i = 0; i < 30; i++) mira._stayAtSpot(1 / 30);
+    assert.equal(mira.fijo.foco, null);
+    assert.ok(Math.abs(mira.root.rotation.y - rumbo) < .08, 'vuelve a menos de cinco grados en un segundo');
+    bus.group.visible = false;
   }
 });

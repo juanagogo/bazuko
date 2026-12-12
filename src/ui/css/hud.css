@@ -6,6 +6,7 @@
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
+  --ancho-hud-escritorio: 340px;
   --fila: 28px;
   --fila-salud: 36px;
   --fila-letra: 19px;
@@ -20,7 +21,7 @@
 #hud-dock {
   position: fixed; z-index: 25;
   left: calc(20px + var(--safe-l)); bottom: calc(20px + var(--safe-b));
-  width: 340px; padding: 0;
+  width: var(--ancho-hud-escritorio); padding: 0;
   display: flex; flex-direction: column;
 }
 #hud { order: 2; padding: 5px 12px 9px; }
@@ -141,6 +142,10 @@
   width: min(56vw, 800px); padding: 8px 22px 12px;
 }
 #wanted[data-estado="encima"] .wanted__grito { grid-column: 1 / -1; font-size: 96px; line-height: .98; }
+/* El grito de un agente (el aviso del agarrón) sale en la placa misma, sin hacer cola: tres destellos. */
+#wanted[data-grito] { animation: wanted-destello .16s steps(1, end) 3; }
+@keyframes wanted-destello { 50% { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { #wanted[data-grito] { animation: none; } }
 
 /* ---------- arriba a la izquierda: una tira de cinta, solo dibujos ---------- */
 #game-settings {
@@ -314,7 +319,7 @@ body.mojado #quickbar .qb-slot.elegido::after { border-image-source: var(--m-cir
 .is-photo-mode #steal-minigame { visibility: hidden !important; }
 
 /* ---------- cuando no toca ---------- */
-body:has(#menu:not([hidden]), #inv-overlay.open, #craft-panel.open, #talent-panel.open, #dealer-panel.open, #creator-modal:not([hidden]), #cerrado:not([hidden])) :is(#topbar, #hud-dock, #panel-dock, #quickbar, #game-settings, #camera-controls, #controls-help, #controls-help-toggle, #interaction-prompt, #movement-status, #poop-hud-ammo, #mision, #tarea, #boost-indicator, #cart-indicator, #zona-cartel) {
+body:has(#menu:not([hidden]), #inv-overlay.open, #craft-panel.open, #talent-panel.open, #dealer-panel.open, #creator-modal:not([hidden]), #cerrado:not([hidden])) :is(#topbar, #hud-dock, #carjack-hud, #panel-dock, #quickbar, #game-settings, #camera-controls, #controls-help, #controls-help-toggle, #interaction-prompt, #movement-status, #poop-hud-ammo, #mision, #tarea, #boost-indicator, #cart-indicator, #zona-cartel) {
   visibility: hidden; pointer-events: none;
 }
 body.is-loading :is(#performance-panel, #quickbar, #hud-dock, #panel-dock) { visibility: hidden; }
@@ -330,6 +335,20 @@ body.is-loading :is(#performance-panel, #quickbar, #hud-dock, #panel-dock) { vis
   #controls-help-content { right: 0; width: min(560px, calc(100vw - 486px)); }
   #interaction-prompt { max-width: 30vw; }
   #boost-indicator { right: calc(240px + var(--safe-r)); bottom: calc(204px + var(--safe-b)); }
+}
+
+/* La cinta de la acción cabe entre el radar y el costal equipado. Si crece hasta la fila de
+   paneles, estos suben lo necesario para dejar 8 px entre el último botón y la cinta. */
+@media (min-width: 900px) and (min-height: 501px) {
+  body:not(.tactil) #interaction-prompt {
+    --medio-contexto: min(270px, 19vw);
+    left: max(calc(32px + var(--safe-l) + var(--ancho-hud-escritorio)), calc(50% - var(--medio-contexto)));
+    right: max(calc(32px + var(--safe-r) + var(--ancho-barra-rapida, 0px)), calc(50% - var(--medio-contexto)));
+    width: auto; max-width: none; transform: none;
+  }
+  body:not(.tactil) :is(#panel-dock, #camera-controls, #controls-help, #boost-indicator, #cart-indicator, #poop-hud-ammo) {
+    translate: 0 min(0px, calc(74px - var(--alto-contexto-cruzado, 0px)));
+  }
 }
 
 /* ==================== celular y ventanas angostas: lo común ==================== */
@@ -501,7 +520,9 @@ body.is-loading :is(#performance-panel, #quickbar, #hud-dock, #panel-dock) { vis
   .retazo__grito { font-size: 20px; }
   .retazo__orden { display: none; }
   #quickbar .qb-slot { width: 44px; }
-  #panel-dock { left: calc(228px + var(--safe-l)); gap: 2px; }
+  #panel-dock { left: auto; right: calc(4px + var(--safe-r)); gap: 2px; }
+  body:not(.tactil):has(#quickbar.visible) #panel-dock { bottom: calc(58px + var(--safe-b)); }
+  body:not(.tactil):has(#quickbar.visible) #interaction-prompt { bottom: calc(112px + var(--safe-b)); }
   /* Con la patrulla encima hay que ver la calle: el cartón se pliega a destino y cifras, sin radar ni barras. */
   body:has(#wanted[data-estado="encima"]) #hud-dock { display: block; padding-top: 44px; }
   body:has(#wanted[data-estado="encima"]) #minimap-container { padding: 0; }
@@ -552,10 +573,66 @@ body.mando kbd:not([data-k], .cx kbd, #steal-ayuda kbd) { display: none; }
   display: grid; gap: 2px; padding: 6px 12px 7px; text-align: right; pointer-events: none;
 }
 #carjack-hud[hidden] { display: none; }
-#carjack-speed { font-weight: 800; font-size: 30px; line-height: 1; }
+.carjack-fila { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#carjack-panel:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; padding: 2px 5px; font-size: var(--letra-juego); }
+#carjack-panel .picto { --picto: 20px; }
+#carjack-distancia { margin-left: auto; font-size: var(--letra-juego); }
+#carjack-hud #carjack-taller { padding: 3px 1px 6px; font-size: var(--letra-juego); text-align: center;
+  background: linear-gradient(to right, var(--marcador) var(--reparado, 0%), var(--cinta) 0) bottom left / 100% 3px no-repeat; }
+#carjack-speed { margin-left: auto; font-weight: 800; font-size: 30px; line-height: 1; }
 #carjack-hud p { margin: 0; font-weight: 800; font-size: 15px; line-height: 1.2; }
 #carjack-hud kbd { font-size: 13px; }
+.carjack-cabina { display: none; }
 .is-photo-mode #carjack-hud { visibility: hidden !important; }
+
+/* Cabina en PC. Dejar libres el parabrisas y las dos manos. El radar se
+   despliega con el puntero, al enfocarlo o al abrir las necesidades con H. */
+@media (min-width: 900px) and (min-height: 501px) {
+  body.en-cabina { --borde-mandos: calc(18px + var(--safe-b)); }
+  body.en-cabina:has(#quickbar.visible) { --borde-mandos: calc(94px + var(--safe-b)); }
+  body.en-cabina #carjack-hud {
+    bottom: calc(var(--borde-mandos) + 56px);
+    max-width: min(39vw, 480px); padding: 7px 12px 9px; gap: 5px;
+  }
+  body.en-cabina .carjack-fila { flex-wrap: wrap; }
+  body.en-cabina .carjack-exterior { display: none; }
+  body.en-cabina .carjack-cabina { display: inline; }
+  body.en-cabina #carjack-speed { font-size: 38px; white-space: nowrap; }
+  body.en-cabina #carjack-mandos { white-space: nowrap; }
+  body.en-cabina :is(#panel-dock, #camera-controls, #controls-help) { bottom: var(--borde-mandos); }
+  body.en-cabina #panel-dock .dock-label { display: none; }
+  body.en-cabina #panel-dock button { gap: 5px; padding-inline: 8px; }
+  body.en-cabina #camera-controls { right: calc(30px + var(--panel-dock-w, 210px) + var(--safe-r)); }
+  body.en-cabina #controls-help { right: calc(var(--ayuda-r) + var(--safe-r)); }
+  body.en-cabina #camera-hint { right: 65px; }
+  body.en-cabina #controls-help-content { right: 0; width: min(570px, calc(100vw - 664px)); }
+  body.en-cabina #mision { font-size: 21px; max-width: 34vw; white-space: normal; }
+  body.en-cabina #zona-cartel { font-size: clamp(24px, 2.3vw, 40px); padding: 6px 15px; }
+  body.en-cabina .topbar__hoja { width: max-content; max-width: 100%; }
+  body.en-cabina #money { font-size: 30px; }
+  body.en-cabina .topbar__yo:has(#talent-points[hidden]) { display: none; }
+
+  body.en-cabina #hud-dock:not(:hover, :focus-within):has(#needs-details[hidden]) {
+    width: clamp(240px, 19vw, 284px);
+    --fila-nombre: 68px; --fila-cifra-ancho: 34px;
+    --fila-letra: 15px; --salud-letra: 16px;
+    --fila-cifra: 17px; --salud-cifra: 18px;
+    --fila: 22px; --fila-salud: 23px;
+  }
+  body.en-cabina #hud-dock:not(:hover, :focus-within):has(#needs-details[hidden]) :is(.radar__metros, .radar__nombre) { font-size: 16px; }
+  body.en-cabina #hud-dock[data-radar-size="m"]:not(:hover, :focus-within):has(#needs-details[hidden]) #minimap-container {
+    --radar-alto: clamp(100px, 13.5vh, 142px);
+  }
+  body.en-cabina #hud-dock[data-radar-size="s"]:not(:hover, :focus-within):has(#needs-details[hidden]) #minimap-container { --radar-alto: 98px; }
+  body.en-cabina #hud-dock:not(:hover, :focus-within):has(#needs-details[hidden]) #hud-vitals {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px 6px;
+  }
+  body.en-cabina #hud-dock:not(:hover, :focus-within):has(#needs-details[hidden]) #hud-vitals .stat-bar[data-level="ok"] {
+    grid-template-columns: 22px 0 minmax(0, 1fr) 32px; column-gap: 1px;
+  }
+  body.en-cabina #hud-dock:not(:hover, :focus-within):has(#needs-details[hidden]) #hud-vitals .stat-bar[data-level="ok"] .stat-bar__name { display: none; }
+  body.en-cabina #hud-vitals .stat-bar:not([data-level="ok"]) { grid-column: 1 / -1; }
+}
 /* Pantalla baja acostada: bajo la barra de arriba, encima de los botones de abajo. */
 @media (max-height: 500px) and (orientation: landscape) {
   #carjack-hud { bottom: calc(60px + var(--safe-b, 0px)); padding: 4px 8px 5px; }
