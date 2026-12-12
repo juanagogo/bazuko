@@ -81,6 +81,7 @@ export const POLICE_GRAB = {
   hand: .5,              // m a los que se le echa al que sigue derecho: de ahí el brazo hace el resto
   lungeMax: 1.6,         // m que alcanza a echarse
   reach: 1.3,            // m: hasta aquí lo agarra
+  shoulderSpan: .65,     // m: desvío lateral máximo al extender el brazo de frente
   cone: 40 * Math.PI / 180, // a cada lado del rumbo del zarpazo, visto desde donde se echó
   hold: .3,              // s del agarre, frenando los dos; después, el arresto
   holdGap: .55,          // m entre los dos mientras lo tiene del hombro
@@ -93,7 +94,7 @@ export const POLICE_GRAB = {
   sure: 2,               // zarpazos al aire seguidos: el siguiente ya no es un zarpazo, se le tira encima con todo el cuerpo
   sureTurn: 12,          // rad/s que gira entonces, avisando y echado: quebrar ya no lo deja de lado
   sureSwept: 1,          // rad que trae girados hacia un mismo lado sin enderezar...
-  sureSweptTime: .3,     // ...y s que lleva girándolos: al que viene dando vueltas se le tira encima de una. Un quiebre suelto dura menos
+  sureSweptTime: .4,     // ...y duración del arco. Un solo apoyo y giro tarda hasta unos 0,35 s.
   sweptTurn: .6,         // rad/s: menos que eso no es venir girando
   sweptRest: .8,         // s derecho (o quieto) para que lo girado se le olvide
   sureFar: 8,            // m: si se le aleja así, la cuenta de zarpazos al aire vuelve a cero...
@@ -1040,7 +1041,11 @@ export class PoliceOfficer extends Npc {
       // Se resuelve una sola vez: a su alcance y por delante de donde se echó. Saltar no lo salva.
       const dx = target.x - this.position.x, dz = target.z - this.position.z, distance = Math.hypot(dx, dz);
       const bearing = Math.atan2(target.x - g.fromX, target.z - g.fromZ);
-      const hit = distance <= G.reach && (g.sure || Math.abs(wrap(bearing - g.yaw)) <= G.cone)
+      // El cono parte del pie de despegue. Al terminar el paso, alguien
+      // puede seguir dentro del cono y quedar ya fuera de los hombros.
+      // En el abrazo de frente cuenta además la separación lateral actual.
+      const across = Math.abs(dx * Math.cos(g.yaw) - dz * Math.sin(g.yaw));
+      const hit = distance <= G.reach && (g.sure || (across <= G.shoulderSpan && Math.abs(wrap(bearing - g.yaw)) <= G.cone))
         && canReachCombatTarget({ from: this.position, to: target, maxDistance: G.reach, physicalContact: true,
           collisions: this.collisions, getWaterInfo: this.getWaterInfo });
       if (hit) {
@@ -1096,9 +1101,12 @@ export class PoliceOfficer extends Npc {
       const v = this._seenVelocity, heading = Math.hypot(v.x, v.z) > 2 ? Math.atan2(v.z, v.x) : null;
       const step = heading !== null && this._seenHeading !== null ? wrap(heading - this._seenHeading) : 0;
       if (Math.abs(step) > POLICE_GRAB.sweptTurn * dt) {
+        // Un arco hecho con las ocho direcciones del teclado tiene tramos
+        // rectos entre pasos. Solo cuentan si después sigue girando hacia
+        // el mismo lado. En un cambio de dirección aislado nunca se suman.
         if (step * this._seenSwept < 0) this._seenSwept = this._seenTurning = 0;
+        this._seenTurning += dt + (this._seenSwept ? this._seenStraight : 0);
         this._seenSwept += step;
-        this._seenTurning += dt;
         this._seenStraight = 0;
       } else if ((this._seenStraight += dt) >= POLICE_GRAB.sweptRest) this._seenSwept = this._seenTurning = 0;
       this._seenHeading = heading;

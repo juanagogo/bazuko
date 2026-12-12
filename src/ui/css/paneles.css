@@ -32,6 +32,7 @@ body.tactil .cierre { padding: 0; }
     background: linear-gradient(90deg, rgba(20, 17, 12, .68), rgba(20, 17, 12, .15) 52%, transparent 70%);
   }
   #menu[data-mostrador] .sign--menu { width: min(640px, 48vw); }
+  #menu[data-mostrador="comedor"] .sign--menu { width: min(550px, 43vw); }
   #app:has(#menu[data-mostrador]) > :not(#menu, #game-canvas) {
     visibility: hidden;
   }

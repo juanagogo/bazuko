@@ -104,7 +104,17 @@ export class BenchRest {
       this.offered = seat;
       best = d2;
     }
-    return this.offered ? Math.sqrt(best) : Infinity;
+    if (!this.offered) return Infinity;
+    const d = Math.sqrt(best);
+    // Una banca a la espalda no tapa el aviso de la persona que tenemos
+    // delante. Al volvernos hacia la madera la E vuelve a ser para sentarse.
+    const yaw = player.root.rotation.y;
+    const ahead = (this.offered.x - origin.x) * Math.sin(yaw) + (this.offered.z - origin.z) * Math.cos(yaw);
+    if (ahead < -.35 * d && steal?.facingPersonWithin?.(d)) {
+      this.offered = null;
+      return Infinity;
+    }
+    return d;
   }
 
   sit() {

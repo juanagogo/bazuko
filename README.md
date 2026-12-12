@@ -12,6 +12,7 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 - Entra al carro con `Y` y cambia a la cabina con `V`. Las gotas y las plumillas siguen la lluvia. Mira el cruce en los espejos o mantén `Shift` para ver la calle detrás de ti. El [GPS](docs/gps-en-carro.md) te da una ruta para conducir y otra para llegar a pie desde donde te bajas.
 - Los vecinos comparten las bancas del parque. Si El Chato te acompaña, busca un sitio a tu lado y se echa mientras recuperas fuerzas. [Descanso en el parque](docs/choques-peleas-peatones.md#descansar-en-el-parque).
+- Pasa por el [comedor del parque](docs/choques-peleas-peatones.md#el-comedor-del-parque). Don Álvaro te sirve un sancocho con seco y te muestra cuándo puedes volver por otra ración.
 
 - Los choques abollan la zona golpeada, pueden cuartear el vidrio y dejar un faro apagado. La gasolinera tiene taller. Al cruzar, los peatones miran por dónde viene tu carro. A pie puedes cubrirte y avanzar entre puños. [Guía de controles y comparaciones en la ciudad](docs/choques-peleas-peatones.md).
 

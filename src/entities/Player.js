@@ -7,7 +7,7 @@ import {
   CHARACTER_SCALE
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
-import { advanceStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
+import { advanceStride, groundStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
 import { HitLean } from '../character/HitLean.js';
 import { StreetResponse } from '../character/StreetResponse.js';
 import { Guardia } from '../systems/Guardia.js';
@@ -883,13 +883,11 @@ export class Player {
       const targetVelX = moving ? dir.x * targetSpeed : 0;
       const targetVelZ = moving ? dir.z * targetSpeed : 0;
       if (free && !hard) {
-        const wet = THREE.MathUtils.clamp(this.game?.weather?.wetness ?? 0, 0, 1);
-        const grip = 1 - .16 * wet - .11 * Math.min(1, this.load);
         // Sigue habiendo corrección de trayectoria en el salto. Soltar la tecla en el aire
         // conserva el impulso de salida: solo se puede clavar el pie al recuperar el suelo.
-        const rate = this.isGrounded ? (moving ? 17 : 21) * grip : moving ? 17 * JUMP.airControl : 1.6;
-        const acceleration = this.isGrounded ? (moving ? 37 : 46) * grip : 37 * JUMP.airControl;
-        delta = advanceStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, rate, acceleration);
+        delta = this.isGrounded
+          ? groundStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, moving, this.game?.weather?.wetness, this.load)
+          : advanceStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, moving ? 17 * JUMP.airControl : 1.6, 37 * JUMP.airControl);
       } else {
         const air = !this.isGrounded && !this.waterMovement.swimming ? JUMP.airControl : 1;
         const rate = (this.waterMovement.swimming ? (moving ? 5 : 4) : (moving ? 22 : 18)) * air;

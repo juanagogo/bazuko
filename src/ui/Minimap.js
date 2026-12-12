@@ -41,11 +41,22 @@ export const metrosALaVista = metros;
 
 const cercaDeLaBajada = (gps, distancia) => gps.driving && gps.dropOff && distancia <= 5;
 
+function entradaAlTaller(gps, distancia) {
+  for (const { remaining, right, approach = Infinity } of gps.workshopTurns ?? []) {
+    const hastaGiro = distancia - remaining;
+    if (hastaGiro > Math.min(12, approach)) return 'Acceso en carro';
+    if (hastaGiro > 2) return (right ? 'Der.' : 'Izq.') + ' en ' + formatDistance(hastaGiro);
+    if (hastaGiro > -6) return right ? 'Gire a la der.' : 'Gire a la izq.';
+  }
+  return 'Frene bajo techo';
+}
+
 /** Lectura compartida por radar, pausa y mapa. El destino guardado sigue siendo la puerta del local. */
 export function resumenDeRuta(gps, posicion) {
   if (!gps?.route?.length || !posicion) return gps?.driving ? 'Sin ruta en carro' : 'Sin ruta a pie';
   const falta = gps.remainingDistance(posicion);
   if (!gps.driving) return formatDistance(falta) + ' a pie';
+  if (gps.toWorkshop) return formatDistance(falta) + ' en carro. ' + entradaAlTaller(gps, falta);
   const pie = formatDistance(gps.walkingDistance ?? 0);
   if (cercaDeLaBajada(gps, falta)) return gps.walkingDistance < 2 ? 'Bájate aquí' : 'Bájate aquí y sigue ' + pie + ' a pie';
   const carro = formatDistance(falta) + ' en carro';
@@ -527,7 +538,9 @@ export class Minimap {
         const distancia = gps.remainingDistance(playerPos), cerca = cercaDeLaBajada(gps, distancia);
         flecha = cerca ? dibujo('bandera') : this._sector(playerPos, yaw, ahead.x, ahead.z).split(' ')[0];
         metros = cerca ? 'Aquí' : metrosALaVista(distancia);
-        if (gps.driving) {
+        if (gps.toWorkshop) {
+          bajada = { precio: '', hacer: entradaAlTaller(gps, distancia) };
+        } else if (gps.driving) {
           const pie = gps.walkingDistance >= 2 ? metrosALaVista(gps.walkingDistance) + ' a pie' : '';
           if (cerca || pie) bajada = { precio: '', hacer: cerca ? 'Bajarse (Y)' : 'Luego ' + pie };
         }

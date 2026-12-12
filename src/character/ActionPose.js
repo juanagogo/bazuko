@@ -3,6 +3,7 @@ import { createMeleeOverlay, rotateInFrame } from './melee.js';
 import { apoyarDefensa } from './contactoPuno.js';
 import { createSmokeOverlay } from './smoking.js';
 import { aplicarMalabares } from './rebusquePose.js';
+import { indicarManiobra } from './tallerPose.js';
 import { createBasucoOverlay } from './pipe.js';
 import { createPointOverlay } from './pointing.js';
 import { stepAdjustment } from './OnFootMotion.js';
@@ -359,7 +360,8 @@ export class ActionPose {
     const transfer = stride && (stride.drive + stride.brake + Math.abs(stride.bank) + Math.abs(stride.slope)
       + Math.abs(stride.step) + stride.brace + stride.exertion + (stride.shoulder ?? 0) > .002);
     const reply = !this.procedural && !action && !attack && !combatGuard && movement.reply;
-    const gestures = transfer || reply?.hand || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
+    const taller = !this.procedural && movement.taller;
+    const gestures = transfer || taller || reply?.hand || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
     // El LOD mantiene animación barata salvo una reacción de combate visible.
     if (this.lod && !punch && !hit && !gestures && !this.greetWeight && !this.warmWeight && !footSupport) return;
     const swimTarget = swim ? Math.min(3, Math.max(0, finite(speed))) : 0;
@@ -437,6 +439,7 @@ export class ActionPose {
       this._rotate('rightHand', -.12, .11, reply.wrist * .17, reply.hand);
     }
     if (this.warmWeight) this._warm(this.warmWeight);
+    if (taller) indicarManiobra(this, taller);
     if (this.rebusqueWeight) aplicarMalabares(this, this.rebusqueWeight, this.rebusqueTime);
     return footSupport;
   }

@@ -12,6 +12,15 @@ const copia = base => withVisualRandom(() => base.clone());
 const costuras = new WeakMap();
 const faros = new WeakMap();
 const pigmentos = new WeakMap();
+const recortes = new WeakMap();
+const TIEMPO_ARREGLO = .42;
+
+// Una puerta abierta reparte la superficie del carro entre dos vistas.
+// Mantenerlas al día hasta volver a montar la pieza entera al cerrar.
+export function vincularRecorte(original, actualizar) {
+  recortes.set(original, actualizar);
+  return () => recortes.delete(original);
+}
 
 function pieza(malla, base = malla.geometry) {
   return { malla, base, propia: null };
@@ -97,8 +106,8 @@ function publicar(geo, original, cantidad, pulso) {
 
 // Igual que las posiciones, las dos muestras del acabado usan siete valores
 // por vértice tocado. Se descartan al llegar al pliegue, antes del rebote.
-function muestra(parte, i) {
-  const { normal, color, roce } = parte.propia.attributes;
+function muestra(parte, i, origen = parte.propia) {
+  const { normal, color, roce } = origen.attributes;
   if (!normal || !color) return;
   (parte.acabado ??= []).push(normal.getX(i), normal.getY(i), normal.getZ(i),
     color.getX(i), color.getY(i), color.getZ(i), roce?.getW(i) ?? 0);
@@ -125,6 +134,35 @@ function plegarAcabado(parte, pendiente) {
   if (roce) roce.needsUpdate = true;
   if (parte.aro) tramoCompleto(normal);
   if (!pendiente) parte.acabado = null;
+}
+
+// El taller parte de la suma de todos los golpes, con el mismo trazado de
+// vértices que la compresión. El destino es la pieza de fábrica. El volante
+// y el velocímetro siguen en manos del conductor durante todo el recorrido.
+function desdoblar(parte, cantidad) {
+  const { propia, base, aro } = parte;
+  if (!propia) return;
+  const { position, roce, lamp, corner } = propia.attributes;
+  const origen = base.attributes.position.array, actual = position.array;
+  // El faro y su haz vuelven a funcionar juntos en el instante del pago.
+  if (lamp) { lamp.array.set(base.attributes.lamp.array); lamp.needsUpdate = true; }
+  if (corner) { corner.array.set(base.attributes.corner.array); corner.needsUpdate = true; }
+  const datos = [];
+  const fin = cantidad ?? position.count;
+  for (let i = 0; i < fin; i++) {
+    if (aro && i >= aro.start && i < aro.end + 4) continue;
+    const j = i * 3, dx = origen[j] - actual[j], dy = origen[j + 1] - actual[j + 1], dz = origen[j + 2] - actual[j + 2];
+    if (!dx && !dy && !dz && !roce?.getW(i)) continue;
+    datos.push(j, origen[j], origen[j + 1], origen[j + 2], dx, dy, dz);
+    muestra(parte, i);
+  }
+  if (!datos.length) return;
+  parte.pulso = new Float32Array(datos);
+  if (parte.acabado) {
+    for (let j = 0; j < datos.length; j += 7) muestra(parte, datos[j] / 3, base);
+    parte.acabado = new Float32Array(parte.acabado);
+  }
+  limites(propia, parte.pulso);
 }
 
 // El contacto cubre todo el tramo que tocó la pared. Si fue un poste,
@@ -440,6 +478,20 @@ export class Abolladuras {
     turnWheel(pieza.aro, pieza.base, pieza.propia, this.giro, kmh, soloAguja);
   }
 
+  restituir(activas, alTerminar) {
+    // Si lo tocan mientras paga, partir de lo que se ve en ese instante,
+    // sin adelantar el último golpe ni cambiar el reloj del vecino.
+    this.compresion?.activas.delete(this);
+    for (const pieza of this.piezas) {
+      pieza.pulso = pieza.acabado = null;
+      desdoblar(pieza, pieza === this.molduras ? this.cantidad : undefined);
+    }
+    this.tiempo = 0;
+    this.vibrando = true;
+    this.compresion = { activas, alTerminar };
+    activas.add(this);
+  }
+
   animar(dt, desdeChoque = false) {
     // El contacto común usa un único reloj, aunque ambos carros se actualicen
     // antes o después que el sistema. Las abolladuras directas usan el del carro.
@@ -447,7 +499,14 @@ export class Abolladuras {
     this.tiempo += dt;
     const t = this.tiempo;
     if (this.compresion) {
-      const { duracion, rebote } = this.compresion;
+      const { duracion, rebote, alTerminar } = this.compresion;
+      if (alTerminar) {
+        const fin = t >= TIEMPO_ARREGLO - 1e-9;
+        this._vibrar(0, fin ? 0 : 1 - smoothstep(t, 0, TIEMPO_ARREGLO));
+        if (fin) alTerminar();
+        else for (const fisura of this.fisuras.values()) fisura.opacidad(1 - smoothstep(t, .08, TIEMPO_ARREGLO));
+        return;
+      }
       if (t < duracion) {
         const u = t / duracion;
         this._vibrar(rebote * u * u * (3 - 2 * u), (1 - u) * (1 - u));
@@ -476,6 +535,7 @@ export class Abolladuras {
       pos.needsUpdate = true;
       if (pieza.aro) tramoCompleto(pos);
       if (pieza.acabado) plegarAcabado(pieza, pendiente);
+      recortes.get(pieza.propia)?.();
       if (fin) pieza.pulso = null;
     }
     if (fin) {
@@ -508,7 +568,9 @@ export class Abolladuras {
     for (const fisura of this.fisuras.values()) fisura.dispose();
     for (const { malla, base, propia } of this.piezas) {
       if (!propia) continue;
-      malla.geometry = base;
+      const recorte = recortes.get(propia);
+      if (recorte) recorte(base);
+      else malla.geometry = base;
       propia.dispose();
     }
   }

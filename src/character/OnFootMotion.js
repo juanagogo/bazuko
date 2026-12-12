@@ -4,6 +4,12 @@ import { criticalSpring, snapSpring, spring } from './springs.js';
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
+/** En tierra, el peso y el piso mojado afectan tanto el impulso como el freno. */
+export function groundStride(v, delta, x, z, dt, moving, wet = 0, load = 0) {
+  const grip = 1 - .16 * clamp(wet, 0, 1) - .11 * clamp(load, 0, 1);
+  return advanceStride(v, delta, x, z, dt, (moving ? 17 : 21) * grip, (moving ? 37 : 46) * grip);
+}
+
 /**
  * Un impulso limitado al despegar el pie y una cola exponencial para llegar sin golpe al ritmo del
  * paso. Integra el desplazamiento y la velocidad por separado, incluso si el cambio de tramo cae

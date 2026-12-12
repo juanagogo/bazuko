@@ -2,6 +2,7 @@
 import { Howl, Howler } from 'howler';
 import { VehicleAudio } from './VehicleAudio.js';
 import { CarDoorAudio } from './CarDoorAudio.js';
+import { LunchAudio } from './LunchAudio.js';
 import { FootstepAudio, STEP_SPRITES } from './FootstepAudio.js';
 import { STREET_VOICES, StreetVoices } from './StreetVoices.js';
 import { setPan, voicePan } from './voiceVariety.js';
@@ -19,6 +20,9 @@ export const MIX_CATEGORIES = ['ambient', 'traffic', 'voices', 'effects'];
 const AUDIO_BASE = `${import.meta.env?.BASE_URL ?? '/'}audio/`;
 // Mientras suena una frase, tráfico y ambiente bajan a esta fracción para que se entienda.
 const VOICE_DUCK = .45, DUCK_ATTACK = 10, DUCK_RELEASE = 2.5;
+// El aviso de misión coincide con el cucharón y lo tapaba por 20 dB.
+// A −29 dB la nota de «Almuerzo solidario» queda detrás del servicio.
+const LUNCH_REWARD_GAIN = .035;
 
 // Las tomas originales que carecen de transcripción completa conservan un subtítulo de acción.
 const RECLAMOS_ESPEJO = [
@@ -240,6 +244,7 @@ export class AudioSystem {
     this._removeUnlock = () => { eventTarget?.removeEventListener('click', unlock); eventTarget?.removeEventListener('keydown', unlock); };
     this._visibilityChanged = () => {
       if (globalThis.document?.hidden) {
+        this._stopLunch();
         this._activeTransit?.stop(true);
         this.vocesMundo.cerrarJibaro();
         this.setPaused(true);
@@ -267,8 +272,17 @@ export class AudioSystem {
   setMix(category, value) {
     if (!MIX_CATEGORIES.includes(category)) return 1;
     this.mix[category] = Math.max(0, Math.min(1, Number(value) || 0));
-    if (category === 'effects') this._feet.setLevel(this.mix.effects);
-    if (category === 'effects' && !this.mix.effects) this._doorAudio?.stop();
+    if (category === 'effects') {
+      this._feet.setLevel(this.mix.effects);
+      if (this._lunchBus) this._lunchBus.gain.value = this._level('effects');
+      if (!this.mix.effects) {
+        this._doorAudio?.stop();
+        this._stopLunch();
+      } else if (this._lunchRewardId != null && this.sounds.treasure.playing(this._lunchRewardId)) {
+        const s = this.sounds.treasure;
+        s.volume(this._baseVolume.get(s) * this._level('effects') * LUNCH_REWARD_GAIN, this._lunchRewardId);
+      }
+    }
     if (category === 'traffic') this._syncRoad();
     if (this._effectsBus) this._effectsBus.gain.value = this._paused ? 0 : this._level('effects');
     this._applyLevels(true);
@@ -326,6 +340,7 @@ export class AudioSystem {
     if (this.muted || !this.volume) {
       this._feet.stop();
       this._doorAudio?.stop();
+      this._stopLunch();
     }
     if (!guardar) return;
     try {
@@ -335,11 +350,36 @@ export class AudioSystem {
     this.eventTarget?.dispatchEvent(new CustomEvent('audio-settings-change', { detail: { volume: this.volume, muted: this.muted } }));
   }
 
-  play(name) {
+  play(name, scene = null) {
     const s = this.sounds[name];
     if (!s || s.playing()) return;
+    const level = this._baseVolume.get(s) * this._level('effects');
+    if (name === 'treasure') {
+      const lunch = scene === 'comedor';
+      if (lunch && (this.muted || !this.volume || !level || globalThis.document?.hidden || s.state() !== 'loaded')) return;
+      // El banco es monofónico. Fijar el nivel antes de play evita un primer
+      // bloque fuerte y restituye el volumen en el siguiente premio.
+      s.volume(lunch ? level * LUNCH_REWARD_GAIN : level);
+      const id = s.play();
+      this._lunchRewardId = lunch ? id : null;
+      return;
+    }
     const id = s.play();
-    s.volume(this._baseVolume.get(s) * this._level('effects'), id);
+    s.volume(level, id);
+  }
+
+  _stopLunch() {
+    if (this._lunchRewardId != null) this.sounds.treasure.stop(this._lunchRewardId);
+    this._lunchRewardId = null;
+    this._lunch?.stop();
+  }
+
+  playLunch() {
+    if (this.muted || !this.volume || !this.mix.effects || globalThis.document?.hidden) return false;
+    try {
+      this._lunch ??= new LunchAudio();
+      return this._lunch.play(this);
+    } catch { return false; }
   }
 
   /** Ladrido breve sintetizado; usa el mismo volumen maestro y silencio que los vehículos. */
@@ -591,6 +631,7 @@ export class AudioSystem {
     if (paused) {
       this._feet.stop();
       this._doorAudio?.stop();
+      this._stopLunch();
       this.updateSteps(false, false); this.updateBoost(false);
       this.actualizarDerrape(0);
       if (this._ambientId !== undefined) this.sounds.ambient.pause(this._ambientId);
@@ -641,6 +682,10 @@ export class AudioSystem {
   }
 
   dispose() {
+    this._stopLunch();
+    this._lunch = null;
+    this._lunchBus?.disconnect();
+    this._lunchBus = null;
     this._activeTransit?.stop(true);
     this._transitBus?.disconnect();
     this._transitBus = null;
@@ -671,11 +716,12 @@ export class AudioSystem {
 
   /** Contexto activo para efectos sintetizados; pasan por el volumen maestro y callan en pausa. */
   _fx(category = 'effects', scene = null) {
-    // Solo la ventanilla usa Tráfico en pausa. Su canal independiente deja
-    // en cero los motores y las colas de efectos de la calle.
+    // La ventanilla y el servicio del comedor no reactivan los canales
+    // pausados de calle. El último puede terminar al cerrar su menú.
     const transit = scene === 'transit' && category === 'traffic';
-    if ((transit ? !this._paused : this._paused) || this.muted || typeof window === 'undefined') return null;
-    if (transit && (!this.volume || !this.mix.traffic || globalThis.document?.hidden)) return null;
+    const lunch = scene === 'lunch' && category === 'effects';
+    if ((transit ? !this._paused : this._paused && !lunch) || this.muted || typeof window === 'undefined') return null;
+    if ((transit || lunch) && (!this.volume || !this.mix[category] || globalThis.document?.hidden)) return null;
     const ctx = this.howler.ctx;
     if (!ctx || ctx.state !== 'running' || !this.howler.masterGain) return null;
     // Entre el salto de la ventanilla y el primer cuadro de calle puede haber
@@ -684,7 +730,7 @@ export class AudioSystem {
       this._transitBus?.gain.cancelScheduledValues?.(ctx.currentTime);
       this._transitReleaseAt = 0;
     } else if (category === 'traffic' && this._transitReleaseAt > ctx.currentTime) return null;
-    const channel = transit ? '_transitBus' : category === 'traffic' ? '_trafficBus' : '_effectsBus';
+    const channel = lunch ? '_lunchBus' : transit ? '_transitBus' : category === 'traffic' ? '_trafficBus' : '_effectsBus';
     if (!this[channel] || this[channel].context !== ctx) {
       this[channel] = ctx.createGain();
       this[channel].connect(this.howler.masterGain);

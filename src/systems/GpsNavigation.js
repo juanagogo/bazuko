@@ -4,6 +4,7 @@
 // La grilla incluye filas con Z negativa para la extensión del Portal del Centro.
 import { DrivingNavigation } from './DrivingNavigation.js';
 import { walkFromDoor } from './WalkingDeparture.js';
+import { isWorkshop, missedTurn, onDriveway, underWorkshopRoof } from './WorkshopNavigation.js';
 
 const SQRT2 = Math.SQRT2;
 const NEIGHBORS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
@@ -63,6 +64,8 @@ export class GpsNavigation {
   }
 
   _resetWalk() {
+    this.toWorkshop = false;
+    this.workshopTurns = null;
     this.dropOff = null;
     this.walkingRoute = [];
     this.walkingDistance = 0;
@@ -285,16 +288,20 @@ export class GpsNavigation {
     this._plannedCar = car ? new WeakRef(car) : null;
     let path = null;
     if (this.driving && from) {
+      this.toWorkshop = isWorkshop(this._district, this.waypoint);
       if (this._district?.tileTypeAt && !this._roads?.fits(car)) this._roads = new DrivingNavigation(this._district, this, car);
       if (!occupancyUpdated && this._parkedCars) this._roads?.parking.refresh(this._parkedCars(), car);
       this._nextParkingCheck = now + REPLAN_INTERVAL;
       this._roadOrigin = this._roads?.origin(from);
-      const plan = this._roads?.plan(from, this.waypoint, this._roadOrigin);
+      const plan = this._roads?.plan(from, this.waypoint, this._roadOrigin, car.group?.rotation?.y);
       if (plan) {
         path = plan.road;
-        this.dropOff = plan.stop;
-        this.walkingRoute = plan.walk;
-        this.walkingDistance = plan.meters;
+        if (this.toWorkshop) this.workshopTurns = plan.turns;
+        else {
+          this.dropOff = plan.stop;
+          this.walkingRoute = plan.walk;
+          this.walkingDistance = plan.meters;
+        }
       }
     } else if (from) {
       path = this.findPath(from, this.waypoint);
@@ -357,8 +364,10 @@ export class GpsNavigation {
   update(pos, now = performance.now()) {
     if (!this.waypoint || !pos) return null;
     const car = this._currentCar?.() ?? null;
-    if (!car && Math.hypot(pos.x - this.waypoint.x, pos.z - this.waypoint.z) < (this.waypoint.arrivalDistance ?? GPS_ARRIVAL_DISTANCE)
-      && this._acceptsArrival(this.waypoint, pos)) {
+    const arrived = car ? this.toWorkshop && underWorkshopRoof(pos)
+      : Math.hypot(pos.x - this.waypoint.x, pos.z - this.waypoint.z) < (this.waypoint.arrivalDistance ?? GPS_ARRIVAL_DISTANCE)
+        && this._acceptsArrival(this.waypoint, pos);
+    if (arrived) {
       const reached = this.waypoint;
       this.clear();
       this.lastArrival = reached;
@@ -382,9 +391,10 @@ export class GpsNavigation {
         }
       }
       const origin = this._roads?.origin(pos);
-      if (!this.route.length && origin === this._roadOrigin) return null;
-      if (origin < 0 || !this.route.length) {
-        if (origin < 0 || now - this._lastPlan >= REPLAN_INTERVAL) {
+      const access = this.toWorkshop && onDriveway(pos);
+      if (!this.route.length && origin === this._roadOrigin && !access) return null;
+      if ((origin < 0 && !access) || !this.route.length) {
+        if ((origin < 0 && !access) || now - this._lastPlan >= REPLAN_INTERVAL) {
           this._plan(pos, now);
           return 'replanned';
         }
@@ -393,7 +403,10 @@ export class GpsNavigation {
     }
     const off = this.route.length > 1 ? this._track(pos) : this.dropOff
       ? Math.hypot(pos.x - this.dropOff.x, pos.z - this.dropOff.z) : Infinity;
-    if (off > GPS_OFF_ROUTE_DISTANCE && now - this._lastPlan >= REPLAN_INTERVAL) {
+    // Una desviación de seis metros en la entrada ya podría atravesar un surtidor.
+    const atEntrance = this.toWorkshop && this._suffix[this._progress + 1] <= 30 && this.remainingDistance(pos) <= 32;
+    const missed = atEntrance && (off > 2 || missedTurn(this.route[this._progress], this.route[this._progress + 1], car.group?.rotation?.y));
+    if ((off > GPS_OFF_ROUTE_DISTANCE || missed) && now - this._lastPlan >= REPLAN_INTERVAL) {
       this._plan(pos, now);
       return 'replanned';
     }
@@ -412,7 +425,7 @@ export class GpsNavigation {
 
   remainingDistance(pos) {
     if (!this.waypoint) return 0;
-    if (this.driving && !this.dropOff) return null;
+    if (this.driving && !this.route.length) return null;
     const next = this.route[this._progress + 1];
     const target = this.dropOff ?? this.waypoint;
     if (!next) return Math.hypot(target.x - pos.x, target.z - pos.z);
@@ -440,7 +453,7 @@ export class GpsNavigation {
 
   /** Punto de la ruta a `ahead` metros del jugador, para indicar el giro siguiente. */
   lookAhead(pos, ahead = 10) {
-    if (!this.waypoint || (this.driving && !this.dropOff)) return null;
+    if (!this.waypoint || (this.driving && !this.route.length)) return null;
     const route = this.remainingRoute(pos);
     const target = this.dropOff ?? this.waypoint;
     if (route.length < 2) return { x: target.x, z: target.z };

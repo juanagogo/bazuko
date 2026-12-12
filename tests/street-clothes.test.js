@@ -986,6 +986,52 @@ test('el jugador se sienta y sale de la banca sobre sus dos pies, sin saltar al 
   }
 });
 
+test('al escuchar, el vecino del parque mete las manos en los bolsillos o rodea la cintura para juntarlas detrás', async () => {
+  // Vecino del parque en (103.5, 95), con su encorvamiento al conversar.
+  const real = { ...SIMPLE, sexo: 'hombre', edad: 'mayor', ropa: 'saco', pelo: 'corto', cabeza: 'boina',
+    calzado: 'zapatos', talla: { alto: .945, ancho: 1.006 } };
+  const style = { stoop: .365, swing: .517, limp: .136 };
+  const look = personLook({ piel: 2, peloColor: 1, real }, () => .5);
+  const point = new THREE.Vector3();
+  for (const lod of [true, false]) {
+    const model = await createRealisticCharacter(look, { lod, andar: 'lento' });
+    try {
+      const skin = meshesOf(model, 'skin')[0], fingers = handVertices(skin);
+      function check(stance, frame, held) {
+        const trousers = trouserSurface(model);
+        let hidden = 0, behind = 0;
+        for (let i = 0; i < fingers.length; i += held ? 1 : 6) {
+          skin.getVertexPosition(fingers[i], point).applyMatrix4(skin.matrixWorld);
+          // Una mano queda más alta que la pretina cuando están juntas a la espalda.
+          if (held && stance === 'manos-atras') assert.ok(point.z < -.09);
+          if (!trousers.covered(point, 0, 1)) continue;
+          if (trousers.covered(point, 0, -1)) hidden++;
+          else if (point.z < 0) behind++;
+        }
+        const key = [lod, stance, frame, hidden, behind].join('/');
+        if (stance === 'bolsillos') {
+          assert.equal(behind, 0, key);
+          if (held) assert.ok(hidden > fingers.length * .9, key);
+        } else {
+          assert.equal(hidden, 0, key);
+          if (held) assert.ok(behind > fingers.length * .4, key);
+        }
+      }
+      model.snapPose();
+      model.update(1 / 60, { style, stance: 'bolsillos' });
+      check('bolsillos', 0, true);
+      for (const stance of ['bolsillos', 'manos-atras']) {
+        model.snapPose();
+        model.update(1, { style, stance: 'hablar' });
+        for (let i = 1; i <= 44; i++) {
+          model.update(1 / 60, { style, stance: i <= 24 ? stance : 'hablar' });
+          if (i % 2 === 0) check(stance, i, i === 24);
+        }
+      }
+    } finally { model.dispose(); }
+  }
+});
+
 test('las manos libres quedan fuera del pantalón al descansar, mirar y cargar el peso en una pierna', async () => {
   const point = new THREE.Vector3();
   for (const [id, sexo, edad, ropa, alto, ancho] of [

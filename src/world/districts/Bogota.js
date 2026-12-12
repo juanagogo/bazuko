@@ -189,6 +189,15 @@ const repeatAll = (t) => { if (!t) return t; t.wrapS = t.wrapT = THREE.RepeatWra
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const W = (t) => t * T; // tile → metros (centro del tile)
 
+// El paso de la Calle 9 entre las islas y el giro de salida al primer carril de la Carrera 8.
+// Solo para repartir objetos y parqueados nuevos; un carro conducido puede cruzarlos y quedarse.
+const GAS_EXIT_Z = 109, GAS_TURN = 6, GAS_MERGE = 4;
+const PARK_HALF_LENGTH = 2.7, PARK_HALF_WIDTH = 1.15;
+const gasEntrance = (x, z, hx, hz) => Math.abs(x - GAS_STATION.x) < 4 + hx &&
+  z + hz > 77 && z - hz < GAS_STATION.z0;
+const gasExit = (x, z, hx, hz, salida = 0) => x + hx > GAS_STATION.x1 && x - hx < 172 &&
+  z + hz > GAS_EXIT_Z - GAS_TURN && z - hz < GAS_EXIT_Z + GAS_TURN + salida;
+
 function lightFacades(district) {
   const amount = district.scene?.userData?.streetLightMap?.windowLevel ?? (district._nightMode ? 1 : 0);
   const level = Math.round(amount * 255) / 255;
@@ -394,7 +403,11 @@ export class Bogota {
         for (let tx = 2; tx < this.width - 2; tx += 3) {
           const t = map[tz][tx];
           if (!['sidewalk', 'dirt', 'grass', 'plaza'].includes(t)) continue;
-          const x = W(tx), z = W(tz);
+          let x = W(tx), z = W(tz);
+          // Los tres puntos de los accesos van entre las filas del solar contiguo.
+          // Conservan su zona y lugar en la baraja de bolsas, canecas y reapariciones.
+          if (gasEntrance(x, z, .4, .4)) { x = 139; z = 91; }
+          else if (gasExit(x, z, .4, .4)) { x = 139; z -= 3; }
           if (this.isNearReserved(x, z) || inGasStation(x, z)) continue;
           // En el oriente tampoco sobre la fuente, los puestos del mercado ni detrás de un cierre.
           if (tx >= EAST_SEAM && this._pedestrianRules().isBlocked(tx, tz)) continue;
@@ -481,6 +494,12 @@ export class Bogota {
           // andén a los lados en x → la calle corre a lo largo de z
           const alongZ = dx !== 0;
           const spot = { x: W(x) + dx * 0.4, z: W(z) + dz * 0.4, rot: alongZ ? Math.PI / 2 : 0 };
+          // Repartir las marcas del vado en los huecos de la misma acera a ambos lados.
+          // Tras el giro se dejan 4 m más de calzada para enderezar el carro en el carril +Z.
+          if (alongZ && gasExit(spot.x, spot.z, PARK_HALF_WIDTH, PARK_HALF_LENGTH, GAS_MERGE)) {
+            const margen = Math.ceil(GAS_TURN + PARK_HALF_LENGTH);
+            spot.z += spot.z < GAS_EXIT_Z ? -margen : margen + GAS_MERGE;
+          }
           if (this._spotOnPavement(spot)) spots.push(spot);
         }
       }
@@ -491,7 +510,9 @@ export class Bogota {
   /** El carro entero cabe en calzada y andén: con media carrocería sobre el pasto quedaba enterrado de un lado. */
   _spotOnPavement({ x, z, rot }) {
     const [alongX, alongZ] = rot ? [0, 1] : [1, 0];
-    for (const along of [-2.7, 0, 2.7]) for (const across of [-1.15, 1.15]) {
+    const hx = rot ? PARK_HALF_WIDTH : PARK_HALF_LENGTH, hz = rot ? PARK_HALF_LENGTH : PARK_HALF_WIDTH;
+    if (gasEntrance(x, z, hx, hz) || gasExit(x, z, hx, hz, GAS_MERGE)) return false;
+    for (const along of [-PARK_HALF_LENGTH, 0, PARK_HALF_LENGTH]) for (const across of [-PARK_HALF_WIDTH, PARK_HALF_WIDTH]) {
       const tile = this.map[Math.round((z + alongZ * along + alongX * across) / T)]?.[Math.round((x + alongX * along + alongZ * across) / T)];
       if (tile !== 'road' && tile !== 'sidewalk') return false;
     }

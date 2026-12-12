@@ -153,6 +153,26 @@ test('la parada del carro enlaza dos trazos y la indicación de bajarse solo apa
   assert.equal(resumenDeRuta({ ...gps, driving: false, remainingDistance: () => 4 }, parada), '4 m a pie');
 });
 
+test('el radar del taller avisa el giro y pide frenar bajo techo sin ofrecer la Y', () => {
+  const map = new Minimap(), pos = { x: 140, z: 82 }, target = { x: 154, z: 102 };
+  map.flechaEl = {}; map.metrosEl = {}; map.ordenEl = {}; map.nombreEl = {};
+  let meters = 31;
+  const gps = {
+    waypoint: { name: 'Gasolinera', icon: '⛽', ...target },
+    driving: true, toWorkshop: true, workshopTurns: [{ remaining: 24, right: true }],
+    route: [pos, target], remainingRoute: () => [pos, target], remainingDistance: () => meters, lookAhead: () => target,
+    dropOff: null, walkingRoute: [], walkingDistance: 0
+  };
+  for (const [distance, text] of [[31, 'Der. en 7 m'], [24, 'Gire a la der.'], [12, 'Frene bajo techo']]) {
+    meters = distance;
+    map.update(pos, 0, [], 10000 - distance * 100, { gps });
+    assert.ok(map.ordenEl.innerHTML.includes(text));
+    assert.ok(map.infoEl.textContent.includes(text));
+    assert.doesNotMatch(map.ordenEl.innerHTML, /Bajar|kbd|a pie/);
+    assert.equal(map.metrosEl.textContent, distance + ' m');
+  }
+});
+
 test('sin vía al destino no se dibuja un atajo en carro ni se ofrece bajar', () => {
   const map = new Minimap();
   map.flechaEl = {}; map.metrosEl = {}; map.ordenEl = {}; map.nombreEl = {};

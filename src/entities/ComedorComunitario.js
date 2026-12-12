@@ -1,73 +1,30 @@
 // src/entities/ComedorComunitario.js
 // Comedor Comunitario: Almuerzo caliente gratuito cada 5 minutos.
 import * as THREE from 'three';
-import { signMesh } from '../utils/signs.js';
+import { armarCarpaComedor } from './comedorCarpa.js';
 import { INTERACT_RANGE } from '../utils/constants.js';
 import { addComedorCounter, BASKET_SHELF } from './comedorMostrador.js';
+import { ServicioAlmuerzo } from './ServicioAlmuerzo.js';
+import { Cocinero } from './Cocinero.js';
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 
 export const COMEDOR_NAME = 'Comedor Comunitario';
 // A 1,65 m del centro quedan 15 cm hasta la colisión y otros 15 hasta perder la E.
 const COUNTER_RADII = Object.freeze({ x: .54, z: .12 });
 
 export class ComedorComunitario {
-  constructor(scene, position) {
+  constructor(scene, position, npcs = []) {
     this.scene = scene;
     this.kind = 'comedor';
+    this.npcs = npcs;
+    this.frame = { viewer: new THREE.Vector3() };
 
     this.group = new THREE.Group();
     this.group.position.copy(position);
     scene.add(this.group);
 
-    const lam = (color) => new THREE.MeshLambertMaterial({ color, flatShading: true });
-
-    // Base / Plataforma
-    const platform = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.15, 2.2), lam(0x8a857b));
-    platform.position.set(0, 0.075, 0);
-    platform.receiveShadow = true;
-    this.group.add(platform);
-
-    addComedorCounter(this.group);
-
-    // Toldo institucional (franjas amarillo y rojo Bogotá)
-    const awning = new THREE.Group();
-    for (let i = 0; i < 8; i++) {
-      const stripe = new THREE.Mesh(
-        new THREE.BoxGeometry(0.38, 0.05, 1.8),
-        lam(i % 2 === 0 ? 0xc0392b : 0xf2c600)
-      );
-      stripe.position.set(-1.33 + i * 0.38, 0, 0);
-      awning.add(stripe);
-    }
-    awning.position.set(0, 2.35, -0.1);
-    awning.rotation.x = 0.2;
-    awning.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-    this.group.add(awning);
-
-    // 4 Postes esquineros
-    for (const x of [-1.4, 1.4]) {
-      for (const z of [-0.85, 0.75]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.4, 6), lam(0x333333));
-        post.position.set(x, 1.2, z);
-        post.castShadow = true;
-        this.group.add(post);
-      }
-    }
-
-    // Letrero oficial
-    const sign = signMesh({
-      title: 'COMEDOR COMUNITARIO',
-      sub: 'ALCALDÍA MAYOR - INTEGRACIÓN SOCIAL',
-      bg: '#991b1b',
-      fg: '#ffffff',
-      accent: '#fef08a'
-    }, 2.8);
-    sign.position.set(0, 2.7, 0.2);
-    this.group.add(sign);
-
-    // Luz cálida del local
-    const light = new THREE.PointLight(0xffeedd, 2.8, 8);
-    light.position.set(0, 2.1, 0.2);
-    this.group.add(light);
+    armarCarpaComedor(this.group, addComedorCounter);
   }
 
   get position() { return this.group.position; }
@@ -91,9 +48,49 @@ export class ComedorComunitario {
     return interactionTarget === this && position.z > this.position.z;
   }
 
-  update() {}
+  get serving() { return !!this.servicio?.pose.serving; }
+
+  _preparar() {
+    if (this.servicio || !this.group.parent) return;
+    this.servicio = withVisualRandom(() => new ServicioAlmuerzo(this.group));
+    this.cocinero = withVisualRandom(() => new Cocinero(this.group));
+    this.cocinero.preparar(this.npcs);
+  }
+
+  serve() {
+    this._preparar();
+    // Game ya confirmó la ración. Si el PC durmió cinco minutos, la
+    // animación de la anterior pudo quedar en pausa a medio servir.
+    return this.servicio?.serve(true) ?? false;
+  }
+
+  update(elapsed, player, camera, active, menu) {
+    const open = menu?.counter === this;
+    if (!camera || (!open && !active) || !this.group.parent) return;
+    const frame = this.frame;
+    const d2 = camera.position.distanceToSquared(this.position);
+    // Detrás del azulejo no se ve la atención. Al alejarse, acabar primero
+    // el gesto en curso y dejar el puesto sin trabajo de animación.
+    const back = camera.position.z < this.position.z - .85;
+    const far = !open && (back || d2 > 24 ** 2 || !this.group.visible);
+    if (far && !(this.cocinero?.root.visible || this.servicio?.t >= 0)) return;
+    this._preparar();
+    frame.open = open;
+    frame.active = active;
+    frame.distance = far ? Infinity : Math.sqrt(d2);
+    frame.near = !far && player.z > this.position.z + .3 && player.distanceToSquared(this.position) < 3.2 ** 2;
+    frame.reduced = prefiereMovimientoReducido();
+    frame.viewer.copy(open ? camera.position : player).sub(this.position);
+    if (!open) frame.viewer.y += 1.55;
+    const dt = Math.min(.15, Math.max(0, elapsed));
+    frame.pose = this.servicio.update(dt, frame);
+    this.cocinero.update(dt, frame);
+  }
 
   dispose() {
+    this.cocinero?.dispose();
+    this.servicio?.dispose();
+    this.npcs = this.servicio = this.cocinero = null;
     this.scene.remove(this.group);
     this.group.traverse((o) => {
       o.geometry?.dispose?.();

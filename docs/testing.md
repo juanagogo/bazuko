@@ -327,6 +327,19 @@ La prueba larga de tráfico monta el tráfico como una partida: ciudad completa,
 
 `motos-domicilio.test.js` cuida las motos de reparto (`motos.js`): con cajón gastan del azar del juego lo mismo que antes de tenerlo; la mitad de los grupos del juego es de domicilio y cada cajón va sobre su moto, y la moto con su cajón cabe en la huella que choca y no pasa de su tope de triángulos; la llanta va marcada como caucho y con poco polvo, la placa lleva trazos finos y el casco es gris con borde.
 
+## Comedor y taller
+
+Para probar las dos paradas en escritorio, ejecuta las pruebas en serie desde la raíz del proyecto.
+
+```sh
+node --experimental-test-module-mocks --test --test-concurrency=1 tests/{comedor,cocinero,servicio-almuerzo,audio-comedor,carpa-comedor,taller-accesos,taller-estacion,mecanica-taller,uniforme-taller,taller-chapa,gps-driving,traffic-driver}.test.js
+npx playwright test tests/e2e/comedor.spec.js --workers=1
+```
+
+En el comedor se revisan la cuchara, la bandeja, los gestos del cocinero, el sonido y las porciones. En navegador se comprueba que al pulsar `E` se abre la carta, que el botón entrega una sola ración, que la cuenta se actualiza y que se puede seguir caminando al salir.
+
+Para revisar la conducción, choca con la barrera de la terminal, marca la gasolinera con `M` y entra desde el norte. Repite por la calle oriental y con `?carro=fisica`. La ruta debe guiarte por la curva hasta el patio. Al frenar, mantén `Q` medio segundo y suelta. Comprueba que siguen el dinero y el daño. Completa el arreglo manteniendo `Q` durante 1,4 segundos. Debe descontarse una sola vez el precio de $900. Repite con `E` y una chatarra en el costal. Desde la cámara exterior se puede seguir la recuperación del capó.
+
 ## Descanso en el parque
 
 Con `npx playwright test tests/e2e/banca.spec.js --workers=1` se comprueban en PC el aviso de la banca junto al comedor, la entrada con `E`, el descanso al lado del vecino, la llegada de El Chato y la vuelta a pie. Las pruebas de Node para esta secuencia son `banca-parque`, `banca-procedural`, `street-clothes`, `npc-banca`, `npc-esquiva`, `dog-banca` y `hud-estados`. Cubren distintas tallas, vecinos que regresan, espacio para salir, interrupciones y frío.

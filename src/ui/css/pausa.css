@@ -146,12 +146,30 @@ body.mojado :is(#menu, #inv-overlay, #craft-panel, #talent-panel, #dealer-panel)
 .pause-mission-foot { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
 .pause-mission-status.chulo { font-weight: 800; color: #166534; }
 
-.comedor-menu { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
-.comedor-box { padding: 12px 14px; border: 1.5px solid var(--marcador); background: var(--cinta); display: flex; flex-direction: column; gap: 6px; }
-.comedor-box.is-waiting { background: var(--flauta), var(--cara); opacity: 0.9; }
-.comedor-box__title { font-size: 18px; font-weight: 800; margin: 0; }
-.comedor-box__sub { font-size: 15px; margin: 0; }
-.comedor-box__beneficios { list-style: none; padding: 0; margin: 4px 0 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; font-weight: 800; }
+.comedor-menu { padding: 6px 3px; }
+.comedor-plato { display: grid; gap: 10px; }
+.comedor-plato__titulo { display: flex; align-items: center; gap: 12px; }
+.comedor-plato__titulo h3 { font-size: clamp(23px, 2.3vw, 34px); margin: 0; line-height: 1.03; }
+.comedor-plato__titulo div > span { display: block; font-size: 16px; margin-bottom: 3px; }
+.comedor-plato p { margin: 0; font-size: 18px; line-height: 1.18; }
+.comedor-porcion {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 20px;
+  padding: 11px 0; margin: 1px 0; list-style: none;
+  background: var(--m-regla) top / 100% 3px no-repeat, var(--m-regla) bottom / 100% 3px no-repeat;
+}
+.comedor-porcion li, .comedor-plato .comedor-calor {
+  display: flex; align-items: center; gap: 6px; font-size: var(--letra-juego);
+}
+.comedor-porcion__numero, .comedor-calor b {
+  margin-left: auto; font-size: var(--letra-cifra); display: flex; align-items: center; gap: 6px;
+}
+.comedor-porcion__numero > span:first-child { text-align: right; min-width: 1.48em; }
+.comedor-porcion__numero > b { text-align: right; min-width: 1.48em; }
+@media (max-width: 1099px) {
+  .comedor-porcion { grid-template-columns: 1fr; gap: 1px; }
+  .comedor-plato { gap: 6px; }
+  .comedor-plato p { font-size: var(--letra-juego); }
+}
 
 .missions-modal-body { display: flex; flex-direction: column; gap: 10px; max-width: 580px; width: 100%; }
 .missions-summary-text { font-size: 16px; margin: 0; line-height: 1.25; }

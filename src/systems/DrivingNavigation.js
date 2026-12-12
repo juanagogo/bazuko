@@ -4,6 +4,7 @@
 import { PORTAL_LANES, TERMINAL } from '../world/bogota/TransitTerminal.js';
 import { MandosCarro } from './MandosCarro.js';
 import { ParkedNavigation, STEPS } from './ParkedNavigation.js';
+import { planWorkshop } from './WorkshopNavigation.js';
 
 const WALK_WEIGHT = 7;
 const MAX_WALKS = 4;
@@ -31,6 +32,7 @@ export class DrivingNavigation {
     const steer = new MandosCarro(this.wheelbase).actualizar(1, 3, 0, 1, false).giro;
     this.shift = Math.min(this.size, 1.5 * this.size - this.halfWidth);
     const radius = this.wheelbase / Math.tan(steer);
+    this.turnRadius = radius;
     // El eje delantero llega antes al borde. Reservamos además espacio para
     // enderezar las ruedas sin montar la banda exterior en el sardinel.
     this.span = Math.ceil(Math.max(Math.sqrt(6 * this.shift * radius), 4.5 * this.wheelbase));
@@ -261,7 +263,7 @@ export class DrivingNavigation {
   }
 
   stillClear(pos, route, index, walk) {
-    return this._doors(route.at(-1), this.exitAlong) &&
+    return (!walk.length || this._doors(route.at(-1), this.exitAlong)) &&
       this._clearPath([pos, ...route.slice(index + 1)]) && this._clearPath(walk, true);
   }
 
@@ -327,8 +329,8 @@ export class DrivingNavigation {
     return true;
   }
 
-  _approach({ entry, delta, lane, along }, start, from, stop) {
-    if (!delta) return [stop];
+  /** Reconstruye el tramo por la calzada hasta el inicio de la maniobra final. */
+  streetPath({ entry, delta, lane }, start, from) {
     const road = [lane];
     if (entry === start || entry - this.previous[entry] !== delta) road.push(this._point(entry));
     // Solo se compactan tramos colineales. El suavizado del peatón podría
@@ -344,7 +346,13 @@ export class DrivingNavigation {
       if (road.length > 1 && this._clear(from, road.at(-2))) road.pop();
       road.push({ x: from.x, z: from.z });
     }
-    const path = this._turns(road.reverse());
+    return this._turns(road.reverse());
+  }
+
+  _approach(option, start, from, stop) {
+    const { delta, lane, along } = option;
+    if (!delta) return [stop];
+    const path = this.streetPath(option, start, from);
     path.pop();
     // Se entra de frente, con el coche paralelo al andén al principio y al
     // final. Los dos extremos también tienen curvatura nula.
@@ -363,9 +371,10 @@ export class DrivingNavigation {
     return path;
   }
 
-  plan(from, to, start) {
+  plan(from, to, start, heading) {
+    if (start >= 0) this._drive(start);
+    if (this.gps.toWorkshop) return planWorkshop(this, start, from, heading);
     if (start < 0) return null;
-    this._drive(start);
     const exit = this._dropOff(to, start, from);
     this.exitAlong = exit?.along;
     return exit;

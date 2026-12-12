@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Box3, Scene, Vector3 } from 'three';
 import { Player } from '../src/entities/Player.js';
 import { BenchRest } from '../src/systems/BenchRest.js';
+import { StealSystem } from '../src/features/steal.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { InteractionSystem } from '../src/systems/InteractionSystem.js';
 import { textoDelPrompt } from '../src/ui/HUD.js';
@@ -74,6 +75,35 @@ test('solo se ofrece por delante, en el mismo piso y con acceso a un lado libre'
   npcs.pop();
   collision.colliders.push({ box: new Box3().setFromCenterAndSize(point(.36, .54), new Vector3(.13, 2, .13)) });
   tick(); assert.equal(interaction.currentTarget, null, 'poste en el espacio de las piernas');
+});
+
+test('una banca a la espalda cede ante una persona de frente, cercana y alcanzable', () => {
+  for (const yaw of [0, -.84, Math.PI]) {
+    const { game, player, bench, tick, at, npcs, point, interaction } = park(yaw);
+    const s = game.steal = new StealSystem(game);
+    const facing = () => { player.root.rotation.y = yaw; };
+    at(0, 1.56); facing(); tick();
+    assert.equal(interaction.currentTargetType, 'bench');
+    const vecino = { position: point(0, 2.46), stance: 'quieto' };
+    npcs.push(vecino);
+    tick();
+    assert.equal(bench.offered, null);
+    assert.equal(interaction.currentTargetType, null);
+    s.update(.016);
+    assert.equal(s.targetNpc, vecino);
+    player.root.rotation.y = yaw + Math.PI;
+    tick();
+    assert.equal(interaction.currentTargetType, 'bench');
+    s.update(.016);
+    assert.equal(s.targetNpc, null);
+    facing();
+    for (const args of [{ stance: 'banca' }, { stance: 'quieto', _robadoTimer: 3 },
+      { _robadoTimer: 0, isVendor: true }, { isVendor: false, position: point(0, 3.25) },
+      { position: point(1.1, 1.56) }]) {
+      Object.assign(vecino, args); tick();
+      assert.equal(interaction.currentTargetType, 'bench');
+    }
+  }
 });
 
 for (const hz of [20, 60, 144]) {

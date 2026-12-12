@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { signTexture } from '../../utils/signs.js';
 import { caidaDeManguera, ensuciarTapa, luzPintada, piezasDeGasolinera, recortar, repetir, texturasDeGasolinera } from './gasolineraPiezas.js';
+import { crearTallerEstacion } from './TallerEstacion.js';
 
 export const GAS_STATION = Object.freeze({ x0: 145, x1: 163, z0: 89, z1: 117,
   x: 154, z: 102, name: 'Estación de gasolina' });
@@ -64,14 +65,27 @@ export function buildGasStation({ createSign = signTexture } = {}) {
       }
     }
   }
-  repetir(box(13, 3.4, 4, 154, 1.82, 114, white), 3);
+  // La primera vitrina queda entre la tienda y el taller. El mostrador cierra
+  // la parte abierta al patio en la misma línea del choque original.
+  repetir(box(8.25, 3.4, 4, 156.375, 1.82, 114, white), 2);
   ensuciarTapa(repetir(box(13.3, .3, 4.3, 154, 3.65, 114, red), 5));
-  for (const x of [150, 154, 158]) box(2.9, 1.9, .06, x, 1.72, 111.95, glass).castShadow = false;
-  label('TIENDA', 'CAFÉ · AGUA · VÍVERES', 8, .6, 154, 3.12, 111.9);
+  const vitrina = (x, z, inicio) => {
+    const pano = box(2.9, 1.9, .06, x, 1.72, z, glass);
+    pano.castShadow = false;
+    const uv = pano.geometry.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, inicio + uv.getX(i) * .5);
+    return pano;
+  };
+  vitrina(152.215, 114, .25).rotation.y = -Math.PI / 2;
+  vitrina(154, 111.95, 0);
+  vitrina(158, 111.95, .5);
+  label('TIENDA', 'CAFÉ · AGUA · VÍVERES', 7.64, .6, 156.42, 3.12, 111.9);
   box(.36, 8.8, .26, 146, 4.52, 91, dark);
   box(2, 3.2, .3, 146, 7.6, 91, red);
   label('TEXACO', 'ABIERTO 24 H', 1.9, .8, 146, 8.4, 90.83);
   label('CORRIENTE', 'EXTRA · DIÉSEL', 1.9, .8, 146, 7.1, 90.83, '#252c32');
-  group.add(piezasDeGasolinera(tx));
+  const detalle = piezasDeGasolinera(tx);
+  detalle.add(crearTallerEstacion());
+  group.add(detalle);
   return group;
 }

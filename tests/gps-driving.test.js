@@ -9,6 +9,10 @@ import { Bogota, CollisionSystem } from './helpers/traffic-world.js';
 const { GpsNavigation } = await import('../src/systems/GpsNavigation.js');
 const { PORTAL_LANES } = await import('../src/world/bogota/TransitTerminal.js');
 const { viaductSurface } = await import('../src/world/bogota/ColpatriaViaduct.js');
+const { CarjackSystem } = await import('../src/systems/CarjackSystem.js');
+const { TallerCarro } = await import('../src/systems/TallerCarro.js');
+const { cityLandmarks } = await import('../src/world/bogota/CityMapRaster.js');
+const { resumenDeRuta } = await import('../src/ui/Minimap.js');
 
 const scene = new THREE.Scene(), collisions = new CollisionSystem(), city = new Bogota();
 city.build(scene, collisions);
@@ -20,6 +24,182 @@ function sedan(x, z, yaw = 0) {
   return { ...car, position: { x, y: 0, z }, group: { rotation: { y: yaw } }, traffic: false };
 }
 after(() => { shop.dispose(); city.dispose(scene); });
+
+// La misma selección que guarda el mapa sin conservar el objeto del lugar.
+const gas = cityLandmarks().find(p => p.taller);
+const workshop = { name: gas.name, icon: gas.icon, x: gas.x, z: gas.z };
+
+test('el taller recibe al conductor por el norte o por el oriente sin pedirle bajar ni cruzar las islas', () => {
+  // Las bases elevadas sobresalen más que las cajas de cada surtidor. Incluirlas
+  // en el barrido de la carrocería orientada sin tocar los sólidos del distrito.
+  const islands = new CollisionSystem();
+  for (const x of [149, 159]) islands.add({ position: new THREE.Vector3(x, 0, 100) }, new THREE.Vector3(2.1, 1, 10.6));
+  for (const [x, z, heading, east] of [[130, 104, Math.PI / 2, false], [64, -20, -Math.PI / 2, false],
+    [170, 92, -Math.PI / 2, true], [176, 122, Math.PI / 2, true]]) {
+    const gps = city.createGpsNavigation(), vehicle = sedan(x, z, heading), pos = vehicle.position;
+    const game = { world: { active: city }, collisions, gps };
+    const system = Object.assign(Object.create(CarjackSystem.prototype), { game, car: vehicle, _rapidez: () => 0 });
+    vehicle.danos = { ultimo: 'frente' };
+    const taller = new TallerCarro();
+    gps.setVehicleSource(city, () => vehicle);
+    assert.ok(gps.setWaypoint(workshop, pos, 0));
+    assert.deepEqual(gps.serialize(), workshop);
+    assert.equal(gps.dropOff, null);
+    assert.equal(gps.walkingDistance, 0);
+    assert.deepEqual(gps.walkingRoute, []);
+    assert.deepEqual(gps.route.at(-1), { x: 154, z: 102 });
+    assert.ok(gps.route.some(p => east ? p.z === 109 : p.x === 154 && p.z === 89));
+    assert.equal(gps.workshopTurns.length, east ? 2 : 1);
+    let now = 0, arrivals = 0;
+    const path = gps.route;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const yaw = vehicle.group.rotation.y = Math.atan2(a.z - b.z, b.x - a.x);
+      const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / .25);
+      for (let j = 1; j <= steps; j++) {
+        pos.x = a.x + (b.x - a.x) * j / steps;
+        pos.z = a.z + (b.z - a.z) * j / steps;
+        pos.y = city.getGroundHeight(pos.x, pos.z);
+        assert.equal(system._bodyOverlap(pos.x, pos.z, pos.y, yaw), 0, `carro en ${pos.x},${pos.z}`);
+        game.collisions = islands;
+        assert.equal(system._bodyOverlap(pos.x, pos.z, pos.y, yaw), 0, `isla en ${pos.x},${pos.z}`);
+        game.collisions = collisions;
+        taller.update(0, system, {});
+        const status = gps.update(pos, now += 80);
+        if (!arrivals && taller.enTaller) {
+          assert.equal(status, 'arrived');
+          assert.equal(gps.lastArrival.name, workshop.name);
+          arrivals++;
+        } else assert.equal(status, null);
+        if (!arrivals) {
+          assert.ok(gps.lookAhead(pos));
+          assert.doesNotMatch(resumenDeRuta(gps, pos), /[Pp]ie|[Bb]ájate|[Ss]in ruta/);
+        }
+      }
+    }
+    assert.equal(arrivals, 1);
+    assert.equal(gps.waypoint, null);
+    assert.equal(taller.detenido, true);
+  }
+});
+
+test('el GPS conserva la curva de entrada al taller al adelantar o retrasar el giro y al frenar', () => {
+  // Puntos de referencia de los dos motores al cruzar el andén, en X, Z y rumbo.
+  // Se intercalan un alto y una nueva selección en plena maniobra.
+  for (const [inicio, cruce, alto, salida, techo] of [
+    [[140, 82, 0], [151.0399, 85.1529, -.71], [152.5607, 86.2178, -.88], [153.04, 90.29, -1.35], [153.52, 94.71]],
+    [[140, 82, 0], [153.9, 85.1, -.92], [155, 86.2, -1.28], [154.8, 89, -1.61], [154, 93]],
+    [[170, 92, -1.57], [166.92, 106.54, -2.4], [166.2984, 107.0258, -2.6], [161.63, 108.29, -3.19], [157.74, 107.07]],
+    [[170, 92, -1.57], [166.93, 105.96, -2.31], [165.9686, 107.446, -2.54], [160.97, 107.69, -3.12], [158.14, 107.23]],
+    [[170, 92, -1.57], [166.55, 108.8, -2.7], [164.25, 109.74, -3.08], [161, 109.5, -3.1], [157, 107.1]]
+  ]) {
+    const gps = city.createGpsNavigation(), vehicle = sedan(...inicio), pos = vehicle.position;
+    gps.setVehicleSource(city, () => vehicle);
+    assert.ok(gps.setWaypoint(workshop, pos, 0));
+    let now = 0;
+    for (const [x, z, heading] of [cruce, alto, alto, salida]) {
+      Object.assign(pos, { x, z, y: city.getGroundHeight(x, z) });
+      vehicle.group.rotation.y = heading;
+      assert.equal(gps.update(pos, now += 1400), null, `en ${x}, ${z}`);
+      assert.ok(gps.lookAhead(pos, 5));
+      assert.doesNotMatch(resumenDeRuta(gps, pos), /Sin ruta|Bájate|a pie/);
+    }
+    assert.equal(gps.update({ x: techo[0], z: techo[1] }, now + 300), 'arrived');
+    for (const [x, z, heading] of [cruce, alto]) {
+      vehicle.group.rotation.y = heading;
+      assert.ok(gps.setWaypoint(workshop, { x, z, y: city.getGroundHeight(x, z) }, now += 1400));
+      assert.deepEqual(gps.route.at(-1), { x: 154, z: 102 });
+      assert.equal(gps.dropOff, null);
+    }
+  }
+});
+
+test('la curva de acceso del taller no permite saltarse postes, surtidores, tienda ni estacionados', () => {
+  const gps = city.createGpsNavigation(), vehicle = sedan(154, 88), parked = [];
+  gps.setVehicleSource(city, () => vehicle, () => parked);
+  for (const [x, z, heading] of [[148, 86, -.6], [150, 88, -.6], [166, 102, -2.4],
+    [163, 106, -2.9], [160, 111.5, Math.PI], [154, 85, 0], [166.93, 105.96, .8]]) {
+    vehicle.group.rotation.y = heading;
+    assert.equal(gps.setWaypoint(workshop, { x, z }, 0), false, `en ${x}, ${z}`);
+  }
+  const pos = { x: 166.93, z: 105.96, y: .12 };
+  vehicle.group.rotation.y = -2.31;
+  assert.ok(gps.setWaypoint(workshop, pos, 0));
+  parked.push(sedan(163, 109));
+  assert.equal(gps.update(pos, 1100), 'replanned');
+  assert.equal(gps.lookAhead(pos), null);
+  parked.pop();
+  assert.equal(gps.update(pos, 2200), 'replanned');
+  assert.ok(gps.lookAhead(pos));
+});
+
+test('el aviso del taller espera a que termine el giro de la calle anterior', () => {
+  for (const [x, z, yaw, salida] of [[140, 76, -Math.PI / 2, { x: 143, z: 82 }], [174, 96, Math.PI, { x: 170, z: 98 }]]) {
+    const gps = city.createGpsNavigation(), vehicle = sedan(x, z, yaw);
+    gps.setVehicleSource(city, () => vehicle);
+    assert.ok(gps.setWaypoint(workshop, vehicle.position, 0));
+    assert.match(resumenDeRuta(gps, vehicle.position), /Acceso en carro/);
+    vehicle.group.rotation.y = yaw + Math.PI / 2;
+    gps.update(salida, 1100);
+    assert.match(resumenDeRuta(gps, salida), /Der\. en 4 m/);
+  }
+});
+
+test('el taller cambia de entrada al ocuparse, espera si ambas se bloquean y recupera la guía', () => {
+  const gps = city.createGpsNavigation(), vehicle = sedan(130, 104, Math.PI / 2), parked = [];
+  gps.setVehicleSource(city, () => vehicle, () => parked);
+  assert.ok(gps.setWaypoint(workshop, from, 0));
+  assert.equal(gps.workshopTurns.length, 1);
+  parked.push(sedan(154, 90));
+  assert.equal(gps.update(from, 1100), 'replanned');
+  assert.equal(gps.workshopTurns.length, 2);
+  parked.push(sedan(163, 109));
+  assert.equal(gps.update(from, 2200), 'replanned');
+  assert.equal(gps.lookAhead(from), null);
+  assert.equal(gps.remainingDistance(from), null);
+  assert.equal(gps.dropOff, null);
+  assert.deepEqual(gps.serialize(), workshop);
+  parked.shift();
+  assert.equal(gps.update(from, 3300), 'replanned');
+  assert.equal(gps.workshopTurns.length, 1);
+});
+
+test('el radar anticipa el giro del taller y, si lo deja atrás, busca el acceso de oriente', () => {
+  const gps = city.createGpsNavigation(), vehicle = sedan(140, 82), pos = vehicle.position;
+  gps.setVehicleSource(city, () => vehicle);
+  assert.ok(gps.setWaypoint(workshop, pos, 0));
+  assert.match(resumenDeRuta(gps, pos), /Der\. en 7 m/);
+  pos.x = 147;
+  assert.equal(gps.update(pos, 1200), null);
+  assert.match(resumenDeRuta(gps, pos), /Gire a la der\./);
+  pos.x = 153;
+  assert.equal(gps.update(pos, 2400), 'replanned');
+  assert.ok(gps.lookAhead(pos, 5).x > pos.x);
+  assert.ok(gps.route.some(p => p.z === 109));
+  assert.equal(gps.dropOff, null);
+  assert.deepEqual(gps.serialize(), workshop);
+});
+
+test('el acceso del taller respeta la cota, el sentido de entrada, las marcas libres y el recorrido a pie', () => {
+  const gps = city.createGpsNavigation(), pos = { x: 154, y: .12, z: 88 };
+  let vehicle = sedan(154, 88, -Math.PI / 2);
+  gps.setVehicleSource(city, () => vehicle);
+  assert.ok(gps.setWaypoint(workshop, pos, 0));
+  assert.equal(gps.update({ ...pos, z: 102, y: 5 }, 100), 'replanned');
+  assert.equal(gps.remainingDistance(pos), null);
+  assert.equal(gps.update(pos, 1200), 'replanned');
+  assert.equal(gps.update({ ...pos, z: 95 }, 1250), 'arrived');
+  assert.ok(gps.setWaypoint({ x: gas.x, z: gas.z }, from, 1300));
+  assert.equal(gps.toWorkshop, false);
+  assert.ok(gps.dropOff && gps.walkingDistance > 0);
+  assert.notEqual(gps.update({ ...pos, z: 95 }, 1350), 'arrived');
+  assert.ok(gps.setWaypoint(workshop, from, 1400));
+  vehicle = null;
+  assert.equal(gps.update({ x: 152, z: 84 }, 1500), 'replanned');
+  assert.equal(gps.toWorkshop, false);
+  assert.match(resumenDeRuta(gps, pos), /a pie/);
+  assert.equal(gps.update(workshop, 1600), 'arrived');
+});
 
 function sample(points, check) {
   for (let i = 1; i < points.length; i++) {

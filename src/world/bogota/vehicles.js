@@ -417,14 +417,20 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   }
   function abollar(punto, fuerza) {
     if (disposed || !(fuerza > 0)) return;
+    // Un golpe nuevo parte del carro ya pagado, aunque siga alisándose.
+    if (golpes?.compresion?.alTerminar) concluirArreglo();
     return piezasPropias().recibir(punto, Math.min(1, fuerza));
   }
-  function reparar() {
-    if (disposed || !golpes?.huboImpacto) return false;
+  function concluirArreglo() {
     const { giro, kmh } = golpes;
     golpes.dispose();
     golpes = null;
     if (giro || kmh) girarVolante(giro, kmh / 3.6);
+  }
+  function reparar(activas) {
+    if (disposed || !golpes?.huboImpacto || golpes.compresion?.alTerminar) return false;
+    if (activas) golpes.restituir(activas, concluirArreglo);
+    else concluirArreglo();
     return true;
   }
   const dispose = () => {
@@ -469,6 +475,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
     get clearanceProfile() { return geo.clearanceProfile; },
     flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
     separarRuedas, girarVolante, abollar, reparar, animarAbolladuras: dt => golpes?.animar(dt),
+    get reparando() { return !!golpes?.compresion?.alTerminar; },
     asientosRuedas: () => wheelSeats(spec, body),
     frontWheelPivots, bodyVisual, trimMesh, glassMesh, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
     perfilRueda: geo.wheelRight.userData.perfilApoyo,

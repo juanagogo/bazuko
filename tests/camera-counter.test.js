@@ -18,3 +18,20 @@ test('la mirada y las manos quedan a la vista junto a la lista de compra sin cam
     }
   }
 });
+
+test('el cocinero, la olla y la mano que empuja la bandeja caben junto al menú en PC', () => {
+  const view = new CounterCamera(), origin = new Vector3(100, .06, 90);
+  for (const [width, height] of [[960, 720], [1024, 600], [1280, 800], [1440, 900], [1920, 1080], [2560, 1080]]) {
+    const right = Math.min(.43, 550 / width) + .03;
+    const camera = view.shot(origin, width / height, right, 'comedor');
+    const hands = [[-.455, 1.47, .05], [-.477, 1.62, .05], [-.06, 1.43, .09], [.21, 1.096, .247]];
+    const meal = [[-.72, 1.436, .34], [.437, 1.093, .6]];
+    for (const v of [...hands, ...meal, [-.15, 2.05, -.33], [.31, 1.02, .77]]) {
+      const p = origin.clone().add(new Vector3(...v)).project(camera);
+      assert.ok((p.x + 1) / 2 > right && p.x < 1 && Math.abs(p.y) < 1 && Math.abs(p.z) < 1, width + ' ' + v + ' ' + p.toArray());
+      assert.ok(p.unproject(camera).distanceTo(origin.clone().add(new Vector3(...v))) < 1e-6);
+    }
+    view.shot(origin, width / height, right);
+    assert.equal(camera.position.z, origin.z + 1.18, 'al cambiar de puesto recupera la cámara de la tienda');
+  }
+});

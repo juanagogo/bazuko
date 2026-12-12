@@ -1,8 +1,16 @@
-# Llegar en carro y seguir a pie
+# Llegar en carro al taller o seguir a pie
 
 Marca una tienda, una estación o cualquier punto del mapa. Si estás al volante, el GPS te lleva a una calle cercana y muestra cuánto falta caminar. Al bajarte calcula de nuevo desde la puerta por la que saliste. La llegada se confirma a pie, en el mismo lugar en que puedes usar el servicio.
 
 Si sales de la red vial o subes al tablero reservado al B12, el marcador sigue en el mapa. El GPS recupera la guía al volver a una calle o al bajarte del carro. El conductor puede apartarse de la ruta. La navegación no impone reglas de circulación.
+
+## Entrar al taller con el carro
+
+Con el carro averiado, abre **M**, elige **Gasolinera** en el mapa y vuelve al volante. El radar anticipa el giro. Reduce la velocidad y frena bajo el techo rojo. La llegada se confirma a bordo. El tablero de [reparación](choques-peleas-peatones.md) permite elegir el pago cuando el carro está quieto.
+
+Por el norte se entra entre las dos islas de surtidores, en X 154. Por el oriente se pasa entre la tienda y las columnas, en Z 109, y se gira a la derecha. Si un carro estacionado impide el paso, el GPS busca el otro acceso. Si se bloquean los dos, mantiene el destino y vuelve a calcular cuando se libera el paso.
+
+`WorkshopNavigation.js` reserva estas maniobras para la **Gasolinera** del mapa. Una marca libre en el lote conserva la bajada junto al andén. Quien ya va a pie sigue viendo el camino peatonal.
 
 ## Cómo se elige la bajada
 
@@ -25,7 +33,7 @@ this.gps.setVehicleSource?.(district, () => this.carjack?.car ?? null, () => thi
 La red se prepara al marcar un destino en carro o al tomar el volante con un destino activo. Se reutiliza entre trayectos con las mismas dimensiones y distancia entre ejes. Las cajas de estacionados solo guardan geometría. Una referencia débil permite reconocer el cambio de carro aun entre modelos idénticos.
 
 - `waypoint`, `serialize()` y la comprobación de llegada conservan el destino final. La bajada es provisional.
-- Con `driving` activo, `route`, `remainingRoute()`, `remainingDistance()` y `lookAhead()` se refieren al recorrido hasta `dropOff`. El enlace está en `walkingRoute` y `walkingDistance` lo mide en metros.
+- Con `driving` activo, `route`, `remainingRoute()`, `remainingDistance()` y `lookAhead()` se refieren al recorrido hasta `dropOff`. El enlace está en `walkingRoute` y `walkingDistance` lo mide en metros. Para el taller, `toWorkshop` indica que se conduce hasta el destino. En ese caso `dropOff` queda en `null` y el recorrido peatonal queda vacío.
 - Sin ruta en carro, `route` y `walkingRoute` están vacías. `dropOff`, `remainingDistance()` y `lookAhead()` devuelven `null`.
 - `findPath()` y `routeLengthTo()` siguen consultando rutas a pie. Sirven para comparar destinos sin reemplazar el trayecto activo.
 - Al seguir la ruta solo se actualiza el avance. Una vez por segundo, si hay guía en carro, se compara la ocupación con la del último plan. Un cambio lejos del trayecto no obliga a recalcular. La desviación de más de 6 m se recalcula como máximo una vez por segundo. Cambiar de modo o de vehículo aplica de inmediato el trazado correspondiente.

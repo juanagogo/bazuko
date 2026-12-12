@@ -51,6 +51,11 @@ for (const [width, height] of TAM) {
     await expect(page.locator('#retazo')).toBeVisible();
     await expect(page.locator('#retazo .retazo__grito')).toHaveText(/./);
     await expect(page.locator('#status')).toContainText('Salud crítica');
+    // Las filas adicionales cambian a 10 Hz. La advertencia de salud ya pudo
+    // quedar visible al probar 15, mientras Higiene y Ánimo aún no habían subido.
+    await expect(page.locator('#needs-subidas .stat-bar')).toHaveCount(2);
+    await expect(page.locator('#needs-subidas [data-stat="animo"]')).toHaveCount(1);
+    await expect(page.locator('#needs-subidas [data-stat="higiene"]')).toHaveCount(1);
     for (const texto of ['Aviso de prueba 0', LARGO]) await revisarUnAviso(page, texto, width, height, 'con necesidades críticas');
     await page.evaluate(() => Object.assign(window.__game.stats, { salud: 100, hambre: 100, sed: 100, energia: 100, vicio: 100, higiene: 100, animo: 100, calor: 200 }));
     await expect(page.locator('#retazo')).toBeHidden();

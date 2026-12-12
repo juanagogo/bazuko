@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { sinGastarAzar } from '../world/bogota/carUso.js';
 import { molduraSinPlegar } from '../world/bogota/antenaCarro.js';
+import { vincularRecorte } from '../world/bogota/abolladuras.js';
 
 const cache = new WeakMap();
 
@@ -15,8 +16,10 @@ function separar(geometria, body, burlete, { molde = geometria, admite, espejo =
   const xyz = molde.attributes.position.array;
   const puntos = campos.find(c => c.nombre === 'position').datos;
   const fijos = [], izquierda = [], derecha = [];
+  const cruces = geometria === molde ? null : [];
   const nuevaEsquina = (a, b, t) => {
     const indice = puntos.length / 3;
+    cruces?.push(a, b, t);
     for (const { n, datos } of campos) for (let j = 0; j < n; j++) {
       const va = datos[a * n + j];
       datos.push(va + (datos[b * n + j] - va) * t);
@@ -76,7 +79,36 @@ function separar(geometria, body, burlete, { molde = geometria, admite, espejo =
     return g;
   };
   const fija = sinGastarAzar(() => [geometria, vista([...fijos, ...derecha]), vista([...fijos, ...izquierda]), vista(fijos)]);
-  return { fija, hoja: { [-1]: vista(izquierda), [1]: vista(derecha) } };
+  return { fija, hoja: { [-1]: vista(izquierda), [1]: vista(derecha) }, cruces };
+}
+
+// Al bajar justo después del choque o del pago, el panel sigue moviéndose.
+// La hoja y el resto comparten atributos. El prefijo conserva sus índices y
+// cada cruce se reconstruye en el mismo orden del corte, sin volver a recortar.
+function seguirSuperficie(original, fija, cruces) {
+  const campos = [];
+  for (const nombre of ['position', 'normal', 'color', 'roce']) {
+    const origen = original.attributes[nombre];
+    if (origen) campos.push({ origen, destino: fija.attributes[nombre], version: origen.version });
+  }
+  let completa = original;
+  const soltar = vincularRecorte(original, base => {
+    if (base) { completa = base; return; }
+    for (const campo of campos) {
+      const { origen, destino } = campo;
+      if (campo.version === origen.version) continue;
+      campo.version = origen.version;
+      const datos = destino.array, n = origen.itemSize;
+      datos.set(origen.array);
+      let k = origen.array.length;
+      for (let i = 0; i < cruces.length; i += 3) {
+        const a = cruces[i] * n, b = cruces[i + 1] * n, t = cruces[i + 2];
+        for (let j = 0; j < n; j++) datos[k++] = datos[a + j] + (datos[b + j] - datos[a + j]) * t;
+      }
+      destino.needsUpdate = true;
+    }
+  });
+  return () => { soltar(); return completa; };
 }
 
 export function hojasDePatrulla(malla, body, burlete) {
@@ -103,11 +135,13 @@ export function hojasDeCarro(malla, geo, molde, lado, burlete) {
     if (!propia) civiles.set(original, hojas);
   }
   const fija = hojas.fija[lado < 0 ? 1 : 2];
+  const soltar = propia && seguirSuperficie(original, fija, hojas.cruces);
   malla.geometry = fija;
   return {
     geometria: hojas.hoja[lado],
     restaurar() {
-      if (molduraSinPlegar(malla.geometry) === fija) malla.geometry = original;
+      const completa = propia ? soltar() : original;
+      if (molduraSinPlegar(malla.geometry) === fija) malla.geometry = completa;
       if (propia) {
         for (const g of hojas.fija.slice(1)) g.dispose();
         for (const g of Object.values(hojas.hoja)) g.dispose();

@@ -68,6 +68,7 @@ export function quebrarVidrio(vidrio, frente, lado, intensidad) {
     lineas.renderOrder = 1;
     vidrio.add(lineas);
     return {
+      opacidad(valor) { lineas.material.opacity = valor; },
       ajustar() {
         const base = vidrio.geometry.attributes.position;
         for (let i = 0; i < anclas.length; i++) {

@@ -16,7 +16,7 @@ const CHOQUES = [
 ];
 const AVISOS = [
   { sub: 'SERVICIO · COMBUSTIBLES', bg: '#bc1726', ancho: 8, alto: .42, sitio: [154, 5.07, 92.48] },
-  { title: 'TIENDA', sub: 'CAFÉ · AGUA · VÍVERES', bg: '#bc1726', ancho: 8, alto: .6, sitio: [154, 3.12, 111.9] },
+  { title: 'TIENDA', sub: 'CAFÉ · AGUA · VÍVERES', bg: '#bc1726', ancho: 7.64, alto: .6, sitio: [156.42, 3.12, 111.9] },
   { sub: 'ABIERTO 24 H', bg: '#bc1726', ancho: 1.9, alto: .8, sitio: [146, 8.4, 90.83] },
   { title: 'CORRIENTE', sub: 'EXTRA · DIÉSEL', bg: '#252c32', ancho: 1.9, alto: .8, sitio: [146, 7.1, 90.83] }
 ];
@@ -158,6 +158,10 @@ test('las texturas se pintan con azar propio y lo escrito en ellas no lleva ning
   const { resultado, escrito } = conLienzoDeMentira(() => sinAzarDeLaCiudad(pintarTexturasDeGasolinera));
   for (const [nombre, textura] of Object.entries(resultado)) assert.ok(textura?.isTexture, nombre);
   assert.equal(Object.keys(resultado).length, 9);
+  for (const t of [resultado.vidrio, resultado.vidrioLuz]) {
+    assert.equal(t.image.width * t.image.height, 256 * 192);
+  }
+  for (const producto of ['AGUA', 'JUGOS', 'CAFÉ', 'PAPAS']) assert.ok(escrito.includes(producto));
   for (const [combustible, precio] of PRECIOS) {
     assert.ok(escrito.includes(combustible), combustible);
     assert.ok(escrito.includes(`$ ${precio}`), precio);
@@ -260,10 +264,15 @@ test('las luminarias van bajo la cubierta y se encienden de noche sin ninguna lu
   assert.equal(altas, LUMINARIAS.length * 24);
 });
 
-test('la tienda tiene tres vitrinas que de noche alumbran desde adentro y una puerta entre dos de ellas', () => {
+test('la tienda ilumina las dos vitrinas de la puerta y la vitrina interior que da al taller', () => {
   const { estacion } = levantar();
   const vitrinas = estacion.children.filter(o => o.isMesh && o.geometry.type === 'BoxGeometry' && o.geometry.parameters.depth === .06);
-  assert.deepEqual(vitrinas.map(o => o.position.toArray().map(redondo)), [[150, 1.72, 111.95], [154, 1.72, 111.95], [158, 1.72, 111.95]]);
+  assert.deepEqual(vitrinas.map(o => o.position.toArray().map(redondo)), [[152.215, 1.72, 114], [154, 1.72, 111.95], [158, 1.72, 111.95]]);
+  assert.deepEqual(vitrinas.map(o => o.rotation.y), [-Math.PI / 2, 0, 0]);
+  assert.deepEqual(vitrinas.map(({ geometry: { attributes: { uv } } }) => {
+    const us = Array.from({ length: uv.count }, (_, i) => uv.getX(i));
+    return [Math.min(...us), Math.max(...us)];
+  }), [[.25, .75], [0, .5], [.5, 1]]);
   const vidrio = vitrinas[0].material;
   assert.ok(vitrinas.every(o => o.material === vidrio));
   vidrio.onBeforeRender(null, { userData: { environmentDay: 0 } });

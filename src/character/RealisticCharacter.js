@@ -515,7 +515,8 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
 
   shareSkeletons(root);
   const mixer = new THREE.AnimationMixer(root);
-  const rest = civilian && !acabadoCivil ? streetRest(clips, bones, real, stanceLibrary) : null;
+  const neighbor = civilian && !acabadoCivil;
+  const rest = neighbor ? streetRest(clips, bones, real, stanceLibrary) : null;
   const actions = {};
   for (const [name, clip] of Object.entries(clips)) {
     actions[name] = mixer.clipAction(rest?.[name] ?? clip);
@@ -553,7 +554,9 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   const hipBlend = mixamoPreview || !hipBone ? null : new HipBlend(actions, hipBone);
   const groundContact = mixamoPreview ? new MixamoGroundContact(root)
     : hipBone && clips.walk?.userData.gait ? createGaitGroundContact(root, hipBone, soles) : null;
-  const bodyLanguage = stanceLibrary ? new BodyLanguage(bones, rest?.library ?? stanceLibrary, { lod, seed, lean: clips.walk?.userData.lean ?? 0 }) : null;
+  const bodyLanguage = stanceLibrary ? new BodyLanguage(bones, rest?.library ?? stanceLibrary, {
+    lod, seed, lean: clips.walk?.userData.lean ?? 0, neighbor
+  }) : null;
   // Cada uno empieza en otro punto del paso: dos que salen juntos no marchan al compás. El banco de revisión empieza siempre en su primer cuadro.
   return { root, bones, mixer, actions, real, face, ownedGeometries, hygieneDirt: streetOptions.frame.hygieneDirt, bodySource: bodyGltf.scene, holds: stanceLibrary?.holds ?? null, streetProps, cane, accessories, carrySack, secondaryMotion, actionPose, combatClips, conversationGaze, bicyclePose, groundContact, hipBlend, bodyLanguage, swaying: streetProps.filter((mesh) => mesh.userData.sway), playback: {}, phase: mixamoPreview ? 0 : seed % 1, runShare: 0 };
 }

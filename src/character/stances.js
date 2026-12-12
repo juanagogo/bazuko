@@ -1143,9 +1143,9 @@ function bakeStyle(rig) {
   const forward = (key, share) => ({ ...axisOf(key, 1, 0, 0), share });
   const side = (key, share) => ({ ...axisOf(key, 0, 0, 1), share });
   const down = key => ({ boneName: rig.joints[key].name, quaternion: rig.joints[key].quaternion.clone() });
-  const inShoulder = (arm, shoulder) => ({
+  const inShoulder = (arm, shoulder, x, z) => ({
     boneName: rig.joints[arm].name,
-    axis: V(1, 0, 0).applyQuaternion(rig.joints[shoulder].getWorldQuaternion(new Quaternion()).invert()).normalize()
+    axis: V(x, 0, z).applyQuaternion(rig.joints[shoulder].getWorldQuaternion(new Quaternion()).invert()).normalize()
   });
   return {
     stoop: [forward('spine', .24), forward('spine1', .36), forward('spine2', .4), forward('neck', -.2), forward('head', -.12)],
@@ -1153,6 +1153,7 @@ function bakeStyle(rig) {
     sway: [side('spine', .5), side('spine1', .5), side('neck', -.35), side('head', -.25)],
     arms: ['leftArm', 'leftForeArm', 'rightArm', 'rightForeArm'].map(down),
     knee: down('rightLeg'),
-    leanBack: [inShoulder('leftArm', 'leftShoulder'), inShoulder('rightArm', 'rightShoulder')]
+    leanBack: [inShoulder('leftArm', 'leftShoulder', 1, 0), inShoulder('rightArm', 'rightShoulder', 1, 0)],
+    openArms: [inShoulder('leftArm', 'leftShoulder', 0, 1), inShoulder('rightArm', 'rightShoulder', 0, -1)]
   };
 }

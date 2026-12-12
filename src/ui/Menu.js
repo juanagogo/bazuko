@@ -58,7 +58,7 @@ export class Menu {
     this.panel ??= this.root.querySelector('.sign--menu');
     this.panel?.classList.toggle('sign--wide', wide);
     this.counter = counter;
-    if (counter) this.root.setAttribute?.('data-mostrador', '');
+    if (counter) this.root.setAttribute?.('data-mostrador', counter.kind ?? '');
     else this.root.removeAttribute?.('data-mostrador');
     this._ancho = wide;
     this._dismissible = dismissible;

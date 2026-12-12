@@ -40,6 +40,22 @@ test('el juego pasa al haz la parada al conducir, el mostrador a pie y nada al l
   ]);
 });
 
+test('al conducir al taller el haz sigue la entrada confirmada y se oculta si se bloquea', t => {
+  const target = { x: 154, z: 102 };
+  const gps = { driving: true, toWorkshop: true, waypoint: { ...target, name: 'Gasolinera' },
+    route: [{ x: 154, z: 89 }, target], dropOff: null };
+  const gpsBeacon = new WaypointBeacon(new Scene());
+  t.after(() => gpsBeacon.dispose());
+  const game = Object.assign(Object.create(Game.prototype), { gps, gpsBeacon,
+    world: { active: { getGroundHeight: () => .12 } }, player: { position: new Vector3(140, 0, 82) } });
+  game._syncGpsBeacon();
+  assert.equal(gpsBeacon.group.visible, true);
+  assert.deepEqual(gpsBeacon.group.position.toArray(), [154, .12, 102]);
+  gps.route = [];
+  game._syncGpsBeacon();
+  assert.equal(gpsBeacon.group.visible, false);
+});
+
 test('todo el aro del mostrador se pisa en suelo libre y con la E disponible', async t => {
   const scene = new Scene(), city = new Bogota(), collisions = new CollisionSystem();
   city.build(scene, collisions);

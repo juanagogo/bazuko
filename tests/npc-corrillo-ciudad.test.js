@@ -42,11 +42,12 @@ async function cityOf(seed) {
   return { city, traffic, initialState, player, step, collisions };
 }
 
-// Medido en 81db7f2 antes del primer cuadro, con las dos ciudades montadas en el orden de esta prueba.
-// Los vehículos pueden frenar en otro punto por sus dimensiones. Sus posiciones y su velocidad asignada al nacer,
-// las posiciones de los vecinos y el siguiente estado del azar del barrio sí se conservan.
+// Medido antes del primer cuadro en el orden de esta prueba. Frente a
+// 02eb7a2 sólo cambió el sexto parqueado de la semilla 14, que quedaba
+// en el vado del taller. Se conservan los demás puestos, los peatones,
+// sus destinos, el tráfico, sus velocidades y el siguiente estado del azar.
 const START = {
-  14: [2816984225, '0f5c552d504483a5f551046bd36d0510cfc70f0726e6747be5af5a57ab9cc751'],
+  14: [2816984225, '5d08f52dbdfd17e99fb8b03a4c6cee0ce9d0f64d57966f92a107f11d3a958c67'],
   22: [1834897781, '40d97e32afc8effc21dbdb80ce6dc738b9934e200c6f080ea34dd3e701f23817'],
 };
 
@@ -59,6 +60,7 @@ function checkStart({ city, traffic, initialState }, seed) {
     trafico: traffic.vehicles.map(v => [v.route.key, xyz(v.car.position), mm(v.distance), mm(v.cruiseSpeed)]),
   };
   const hash = createHash('sha256').update(JSON.stringify(origen)).digest('hex');
+  if (seed === 14) assert.deepEqual(origen.parqueados[5], [167740, 0, 125000], 'el parqueado deja libre la salida a la Carrera 8');
   assert.deepEqual([initialState, hash], START[seed], `semilla ${seed}: azar y población inicial de Bogotá`);
 }
 

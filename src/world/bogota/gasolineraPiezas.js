@@ -131,34 +131,81 @@ function pintarAmarillo(azar) {
   return textura(canvas, true);
 }
 
+// Una hoja para toda la tienda. Cada mitad mide 192 x 128 y corresponde a
+// una vitrina de 2,9 x 1,9 m. El reflejo del cielo solo va en el mapa diurno.
 function pintarVidrio(azar) {
-  const { canvas, ctx } = lienzo(256, 192);
-  const fondo = ctx.createLinearGradient(0, 0, 0, 192);
-  fondo.addColorStop(0, '#2c3a3f'); fondo.addColorStop(1, '#1b2327');
-  ctx.fillStyle = fondo; ctx.fillRect(0, 0, 256, 192);
-  const tonos = ['#6c5a45', '#55606a', '#74684a', '#5d4a44', '#4f6253', '#77705f'];
-  for (const y of [58, 100, 142]) {
-    ctx.fillStyle = '#3c4447'; ctx.fillRect(10, y, 236, 4);
-    for (let x = 14; x < 238;) {
-      const w = entre(azar, 7, 16), h = entre(azar, 14, 30);
-      ctx.fillStyle = tonos[Math.floor(azar() * tonos.length)]; ctx.fillRect(x, y - h, w, h);
-      x += w + entre(azar, 1, 6);
+  const W = 384, H = 128, { canvas, ctx } = lienzo(W, H);
+  const fondo = ctx.createLinearGradient(0, 0, 0, H);
+  fondo.addColorStop(0, '#465252'); fondo.addColorStop(1, '#192327');
+  ctx.fillStyle = fondo; ctx.fillRect(0, 0, W, H);
+  const rect = (x, y, w, h, tono) => { ctx.fillStyle = tono; ctx.fillRect(x, y, w, h); };
+  const tonos = ['#b83821', '#db9636', '#348884', '#dee3cb', '#5e3926', '#9d4929'];
+  // Botellas de cuello corto, latas y paquetes sellados, agrupados por producto.
+  function envase(x, y, w, h, tono, clase, etiqueta) {
+    const arriba = y - h;
+    if (clase === 'botella') {
+      rect(x + w * .28, arriba - 5, w * .44, 6, tono);
+      rect(x + w * .17, arriba - 2, w * .66, 3, tono);
+      rect(x + w * .21, arriba - 6, w * .58, 2.4, etiqueta);
+    }
+    rect(x, arriba, w, h, tono);
+    if (clase === 'paquete') {
+      rect(x - 1, arriba, w + 2, 2, etiqueta);
+      rect(x - 1, y - 2, w + 2, 2, tono);
+      ctx.fillStyle = etiqueta;
+      ctx.beginPath(); ctx.ellipse(x + w / 2, y - h / 2, w * .38, h * .25, -.3, 0, Math.PI * 2); ctx.fill();
+      rect(x + 2, y - h * .52, w - 4, 1.8, tono);
+    } else {
+      rect(x, arriba + h * .23, w, h * .52, etiqueta);
+      rect(x + 1, arriba + h * .32, w - 2, 1.6, tono);
+      if (clase === 'lata') rect(x, arriba, w, 2, '#caccbe');
+    }
+    rect(x, arriba, 1, h, 'rgba(10,17,25,.37)');
+    rect(x + w - 2.5, arriba, 1.4, h, 'rgba(255,250,215,.27)');
+  }
+  const tipos = [
+    ['AGUA', '#195a76', 'botella', 'botella', 'botella'],
+    ['JUGOS', '#8a341d', 'lata', 'botella', 'lata'],
+    ['CAFÉ', '#753120', 'paquete', 'lata', 'paquete'],
+    ['PAPAS', '#294946', 'paquete', 'paquete', 'paquete']
+  ];
+  for (const [i, [titulo, fondo, ...filas]] of tipos.entries()) {
+    const x = 96 * i;
+    rect(x + 7, 5, 82, 17, fondo);
+    letras(ctx, titulo, x + 48, 14, 13, '#fff2c8', 'center', '900');
+    rect(x + 7, 22, 82, 1.5, '#eaca88');
+    for (const [j, clase] of filas.entries()) {
+      const y = 51 + j * 33, n = clase === 'paquete' ? 5 : 7;
+      const ancho = 80 / n;
+      rect(x + 5, y - 5, 86, 11, 'rgba(0,0,0,.41)');
+      for (let k = 0; k < n; k++) {
+        const w = ancho - (clase === 'paquete' ? 3 : 2);
+        const h = (clase === 'botella' ? 15 : 20) + entre(azar, -1, 2);
+        const tono = i ? tonos[(2 * i + j + Number(k > n / 2)) % tonos.length] : '#7fabae';
+        const etiqueta = i === 0 ? ['#1b5881', '#307f74', '#2f659b'][j]
+          : tono === '#dee3cb' || tono === '#db9636' ? '#983823' : j % 2 ? '#edb238' : '#ece3c2';
+        envase(x + 9 + k * ancho, y, w, h, tono, clase, etiqueta);
+      }
+      rect(x + 4, y, 88, 4, '#666864');
+      rect(x + 4, y, 88, 1, '#c0b296');
+      for (const dx of [16, 59]) rect(x + dx, y + .5, 11, 3, '#f7cd80');
     }
   }
-  const luz = lienzo(256, 192);
+  const luz = lienzo(W, H);
   luz.ctx.drawImage(canvas, 0, 0);
-  luz.ctx.fillStyle = 'rgba(255,214,150,.2)'; luz.ctx.fillRect(0, 0, 256, 192);
-  ctx.fillStyle = 'rgba(255,255,255,.07)';
-  for (const x of [30, 70, 168]) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 34, 0); ctx.lineTo(x - 40, 192); ctx.lineTo(x - 74, 192); ctx.fill(); }
-  const polvo = ctx.createLinearGradient(0, 120, 0, 192);
-  polvo.addColorStop(0, 'rgba(150,138,112,0)'); polvo.addColorStop(1, 'rgba(150,138,112,.42)');
-  ctx.fillStyle = polvo; ctx.fillRect(0, 120, 256, 72);
-  for (const c of [ctx, luz.ctx]) {
-    c.fillStyle = c === ctx ? '#7b7f7d' : '#0b0b0b';
-    c.fillRect(0, 0, 256, 9); c.fillRect(0, 183, 256, 9); c.fillRect(0, 0, 8, 192); c.fillRect(248, 0, 8, 192); c.fillRect(124, 0, 8, 192);
+  ctx.fillStyle = 'rgba(203,230,248,.12)';
+  for (const x of [44, 77, 176, 233, 313, 346]) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 22, 0);
+    ctx.lineTo(x - 28, H); ctx.lineTo(x - 50, H); ctx.fill();
   }
-  ctx.fillStyle = 'rgba(20,20,20,.35)'; ctx.fillRect(8, 9, 240, 1.5); ctx.fillRect(8, 181.5, 240, 1.5);
-  granos(ctx, azar, [0, 0, 256, 192], 300, .1);
+  for (const c of [ctx, luz.ctx]) {
+    c.fillStyle = c === ctx ? '#737977' : '#0b0b0b';
+    c.fillRect(0, 0, W, 5); c.fillRect(0, H - 5, W, 5);
+    for (let x = 0; x <= W; x += 96) c.fillRect(x - 4, 0, 8, H);
+    c.fillStyle = 'rgba(12,21,23,.42)';
+    for (let x = 4; x < W; x += 96) c.fillRect(x, 5, 3, H - 10);
+  }
+  granos(ctx, azar, [0, 0, W, H], 300, .1);
   return [textura(canvas), textura(luz.canvas)];
 }
 
@@ -242,9 +289,10 @@ function pintarAtlas(azar) {
     ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.beginPath();
     ctx.moveTo(x + 40, y + 10); ctx.lineTo(x + 66, y + 10); ctx.lineTo(x + 30, y + 148); ctx.lineTo(x + 10, y + 148); ctx.lineTo(x + 10, y + 120); ctx.fill();
     ctx.fillStyle = '#a3a6a2'; ctx.fillRect(x + 14, y + 112, w - 28, 6);
-    ctx.fillStyle = '#c9c4b4'; ctx.fillRect(x + 34, y + 40, 44, 22);
-    letras(ctx, 'ABIERTO', x + 56, y + 51.5, 10, '#5a2c28', 'center');
-    luz.fillStyle = '#8a7f66'; luz.fillRect(x + 34, y + 40, 44, 22);
+    for (const c of [ctx, luz]) {
+      c.fillStyle = c === ctx ? '#ddd9c8' : '#ad9875'; c.fillRect(x + 24, y + 40, 64, 24);
+      letras(c, 'ABIERTO', x + 56, y + 52, 12, '#481419', 'center');
+    }
     ctx.fillStyle = '#696d6c'; ctx.fillRect(x + 10, y + 158, w - 20, h - 168);
     for (let i = 0; i < 14; i++) {
       ctx.fillStyle = `rgba(28,26,24,${entre(azar, .15, .4)})`;

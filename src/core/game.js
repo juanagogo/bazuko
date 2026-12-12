@@ -32,6 +32,8 @@ import { SellPoint, RECYCLER_NAME } from '../entities/SellPoint.js';
 import { Cambuche } from '../entities/Cambuche.js';
 import { Shop, SHOP_NAME } from '../entities/Shop.js';
 import { ComedorComunitario, COMEDOR_NAME } from '../entities/ComedorComunitario.js';
+import { MecanicaTaller } from '../entities/MecanicaTaller.js';
+import { resultadoAlmuerzo, SEGUNDOS_POR_TURNO } from '../data/almuerzo.js';
 import { Bicycle } from '../entities/Bicycle.js';
 import { BikeFence } from '../entities/BikeFence.js';
 import { RandomHallucinationSystem } from '../systems/RandomHallucinationSystem.js';
@@ -41,6 +43,7 @@ import { Car } from '../entities/Car.js';
 import { AntenasJugador } from '../world/bogota/antenaCarro.js';
 import { GotasCabina } from '../world/bogota/GotasCabina.js';
 import { DetalleCabina } from '../world/bogota/DetalleCabina.js';
+import { TrafficDriverDetail } from '../world/bogota/TrafficDriverDetail.js';
 import { parkCar } from '../world/bogota/parkedCars.js';
 import { DrugDealer } from '../entities/DrugDealer.js';
 import { CraftingStation } from '../entities/CraftingStation.js';
@@ -193,6 +196,7 @@ export class Game {
     this.carjack = new CarjackSystem(this, { fisica: carroFisico });
     this.gotasCabina = new GotasCabina();
     this.detalleCabina = new DetalleCabina();
+    this.detalleConductores = new TrafficDriverDetail();
     this.retrovisor = new SideMirrors();
     this.roadRage.onPlayerHurt = () => { if (this.stats.salud <= 0) this._deathCause = 'golpiza'; };
     window.addEventListener('mirror-stolen', (e) => this.roadRage?.trigger(e.detail?.car));
@@ -428,7 +432,10 @@ export class Game {
       }
       loading.update?.(text, progress);
     }), 'La carga de los recursos de la ciudad tardó demasiado.');
-    if (this.traffic) this.traffic.signals = district?.signals;
+    if (this.traffic) {
+      this.traffic.signals = district?.signals;
+      await this.detalleConductores?.preload(district?.npcs ?? []);
+    }
     this.traffic?.setBus?.(district?.busServices ?? district?.busService);
     if (this.cambuche) this.cambuche.group.position.y = district?.getGroundHeightUnder?.(this.cambuche.group)
       ?? district?.getGroundHeight?.(this.cambuche.position.x, this.cambuche.position.z) ?? 0;
@@ -453,6 +460,7 @@ export class Game {
     this.localLights.update(0, this.player.position, (x, z) => district?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
     await loading.stage('Preparando texturas, luces y shaders…', 4);
     const extraModels = [...(district?.npcs ?? []), ...(this.roadRage?.preloadables ?? []), ...(this.limpieza?.preloadables ?? []), ...(this.policeFoot?.preloadables ?? [])].flatMap(npc => [npc.lodChar?.group, npc.fullChar?.group]).filter(Boolean);
+    if (this.detalleConductores) extraModels.push(...this.detalleConductores.models);
     const rain = this.weather?.rainParticles;
     if (rain) rain.visible = true;
     try {
@@ -523,23 +531,21 @@ export class Game {
     return ((this.clock?.day ?? 1) - 1) * 24 + (this.clock?.hour ?? 0);
   }
 
-  isComedorAvailable() {
-    if (this.lastComedorTimestamp) {
-      return (Date.now() - this.lastComedorTimestamp) >= 5 * 60 * 1000;
+  getComedorRemainingSeconds() {
+    if (this.lastComedorTimestamp != null) {
+      const elapsed = (Date.now() - this.lastComedorTimestamp) / 1000;
+      return Math.max(0, Math.ceil(SEGUNDOS_POR_TURNO - elapsed));
     }
-    if (this.lastComedorHour === undefined || this.lastComedorHour === null) return true;
-    return (this.totalGameHours - this.lastComedorHour) >= 2;
+    // Las partidas viejas medían dos horas de juego. En pausa se conserva
+    // ese reloj hasta que se sirva la primera comida con la regla actual.
+    if (this.lastComedorHour == null) return 0;
+    const diff = this.totalGameHours - this.lastComedorHour;
+    return Math.max(0, Math.ceil((1 - diff / 2) * SEGUNDOS_POR_TURNO));
   }
 
-  getComedorRemainingMinutes() {
-    if (this.isComedorAvailable()) return 0;
-    if (this.lastComedorTimestamp) {
-      const elapsed = (Date.now() - this.lastComedorTimestamp) / 1000;
-      return Math.max(0, Math.ceil((300 - elapsed) / 60));
-    }
-    const diff = this.totalGameHours - this.lastComedorHour;
-    return Math.max(0, Math.ceil((2 - diff) * 2.5));
-  }
+  isComedorAvailable() { return this.getComedorRemainingSeconds() === 0; }
+
+  getComedorRemainingMinutes() { return Math.ceil(this.getComedorRemainingSeconds() / 60); }
 
   getComedorRemainingHours() {
     if (this.isComedorAvailable()) return 0;
@@ -553,14 +559,12 @@ export class Game {
     this.lastComedorTimestamp = Date.now();
     this._poiCache = null;
     if (this.stats) {
-      this.stats.hambre = Math.min(100, (this.stats.hambre || 0) + 80);
-      this.stats.sed = Math.min(100, (this.stats.sed || 0) + 60);
-      this.stats.animo = Math.min(100, (this.stats.animo || 0) + 25);
-      this.stats.energia = Math.min(100, (this.stats.energia || 0) + 25);
-      this.stats.calor = Math.min(300, (this.stats.calor || 0) + 180);
+      Object.assign(this.stats, resultadoAlmuerzo(this.stats));
       this.stats.addXP?.(30, this.talents);
     }
-    this.audio?.play?.('treasure');
+    this.comedor?.serve?.();
+    if (this.menu?.isOpen) this.audio?.setPaused?.(true);
+    this.audio?.playLunch?.();
     window.dispatchEvent(new CustomEvent('comedor-served', {
       detail: { hour: this.clock?.hour, day: this.clock?.day }
     }));
@@ -634,9 +638,10 @@ export class Game {
   }
 
   _syncGpsBeacon() {
-    // Al volante la siguiente parada es la bajada. El mostrador se indica al llegar a pie.
+    // Al taller se entra al volante. En los demás casos se señala la bajada.
     const gps = this.gps;
-    const wp = this.showGpsBeacon === false ? null : gps?.driving ? gps.dropOff : gps?.waypoint;
+    const stop = gps?.toWorkshop ? gps.route.at(-1) : gps?.dropOff;
+    const wp = this.showGpsBeacon === false ? null : gps?.driving ? stop : gps?.waypoint;
     this.gpsBeacon?.set(wp, wp ? this.world.active?.getGroundHeight?.(wp.x, wp.z) ?? 0 : 0, this.player?.position);
   }
 
@@ -691,12 +696,15 @@ export class Game {
   }
 
   _spawnEntities() {
+    this.mecanica?.dispose();
+    this.mecanica = null;
     this.dog?.destroy();
     this.estelasLlantas?.reset();
     this.rastrosChoque?.reset();
     this.huellasFrenada?.reset();
     this.audio?.actualizarDerrape?.(0);
     this.audio.vehicles?.clear();
+    this.detalleConductores?.dispose();
     this.traffic?.dispose();
     this.traffic = null;
     this.pickups.forEach((p) => p.dispose());
@@ -972,12 +980,15 @@ export class Game {
       new THREE.Vector3(0, 1, -0.7)
     );
 
+    if (district.gasStation) this.mecanica = new MecanicaTaller(this.sceneMgr.scene, district.npcs);
+
     // ===== Comedor Comunitario =====
     if (district.reserved?.comedor) {
       const comPos = district.reserved.comedor;
       this.comedor = new ComedorComunitario(
         this.sceneMgr.scene,
-        new THREE.Vector3(comPos.x, 0, comPos.z)
+        new THREE.Vector3(comPos.x, 0, comPos.z),
+        district.npcs
       );
       this.comedor.group.position.y = district.getGroundHeightUnder?.(this.comedor.group)
         ?? district.getGroundHeight?.(comPos.x, comPos.z) ?? 0;
@@ -1721,7 +1732,8 @@ export class Game {
       // Detrás de una página entera no hay nada que ver.
       const tapado = this.menu?.opaco && !this._trasRender;
       if (!globalThis.document?.hidden && !tapado && (this.isSleeping || now >= (this._nextPausedRender ?? 0))) {
-        this._nextPausedRender = now + 1000 / 15;
+        const serving = this.comedor?.serving && this.menu?.counter === this.comedor;
+        this._nextPausedRender = now + 1000 / (serving ? 30 : 15);
         this._renderFrame(now, false);
       }
       this.input.endFrame();
@@ -2038,15 +2050,18 @@ export class Game {
     this.detalleCabina?.update(this);
     const mirrors = this.retrovisor?.update(active ? elapsed : 0, this.carjack, this.cameraRig);
     let camera = this.cameraRig.camera;
-    const counter = this.shop && this.menu?.counter === this.shop;
-    if (counter) {
+    const counter = this.menu?.counter;
+    if (counter && (counter === this.shop || counter === this.comedor)) {
       const panel = this.menu.panel?.getBoundingClientRect();
       const occupied = panel && panel.right / window.innerWidth;
       if (occupied > 0 && occupied <= .6) {
-        camera = (this._counterCamera ??= new CounterCamera()).shot(this.shop.position, camera.aspect, occupied);
+        camera = (this._counterCamera ??= new CounterCamera()).shot(counter.position, camera.aspect, occupied, counter.kind);
       }
     }
     this.shop?.update?.(elapsed, this.player.position, camera, active, this.menu);
+    this.comedor?.update?.(elapsed, this.player.position, camera, active, this.menu);
+    this.mecanica?.update(elapsed, this.player.position, this.carjack, camera, active);
+    if (this.traffic) this.detalleConductores?.update(camera, this.traffic.vehicles, quality, active ? elapsed : 0);
     this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, camera);
     if (this.contactShadows) {
       const frame = this._contactShadowFrame;
@@ -2203,6 +2218,7 @@ export class Game {
     this._running = false;
     this.transitRide?.end(false);
     this._antenasJugador?.liberar();
+    this.detalleConductores?.dispose();
     this.gotasCabina?.dispose();
     this.detalleCabina?.dispose();
     this.retrovisor?.dispose();
@@ -2225,6 +2241,9 @@ export class Game {
     this.gpsBeacon?.dispose();
     this.rebusqueVisual?.dispose();
     this.plazaFavor?.dispose();
+    this.shop?.dispose?.();
+    this.comedor?.dispose?.();
+    this.mecanica?.dispose();
     this.psychosis?.dispose?.();
     this.substanceEffects?.dispose?.();
     this.poopSystem?.dispose?.();

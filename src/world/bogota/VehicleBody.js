@@ -7,6 +7,7 @@ import { CarBody, ROW, lerp } from './carLoft.js';
 import { Batch, COLOR, emitBody, box, bar, tube, addGeo, addGrid, addWheelWells, makeWheelGeometry } from './carParts.js';
 import { CAR_MODELS, addKindParts, makeKit } from './carModels.js';
 import { withVisualRandom } from './VisualRandom.js';
+import { trafficDriverBatch } from './trafficDriver.js';
 
 const bodies = new Map(), bases = new Map(), kinds = new Map();
 const aoOf = (spec, body) => (x, y, r) => {
@@ -305,22 +306,40 @@ function flareGeometry(spec, body) {
   return g;
 }
 
-let driverCache = null;
+const driverCache = new Map();
+
+export function getTrafficDriverGeometry(shirt, skin) {
+  return sharedDriver(shirt, skin, '#17110d', null, true);
+}
+
 /**
  * Conductor sentado: tronco de una pieza que se angosta en los hombros, brazos hasta el volante, cabeza con mandíbula y pelo atrás.
  * Lo ven de cerca por el parabrisas, sin sombras en calidad baja: el color se oscurece hacia abajo, donde el techo y el tablero le quitan luz.
  */
 export function getDriverGeometry(shirt, skin, hair = '#17110d', vest = null) {
-  driverCache ??= new Map();
-  const key = `${shirt}:${skin}:${hair}:${vest?.color ?? ''}:${vest?.tape ?? ''}:${vest?.passenger ?? false}`;
-  if (driverCache.has(key)) return driverCache.get(key);
-  const b = driverBatch(shirt, skin, hair, vest, true);
-  const g = b.toGeometry(vest?.passenger ? 'Acompañante sentado' : 'Conductor');
-  driverCache.set(key, g);
-  return g;
+  return sharedDriver(shirt, skin, hair, vest, false);
 }
 
-/** El tráfico lleva brazos fijos. El jugador añade los suyos al mismo lote para poder moverlos. */
+function sharedDriver(shirt, skin, hair, vest, traffic) {
+  const key = `${shirt}:${skin}:${hair}:${vest?.color ?? ''}:${vest?.tape ?? ''}:${vest?.passenger ?? false}`;
+  const pose = traffic ? 'civil' : 'base';
+  const pair = driverCache.get(key);
+  if (pair?.[pose]) return pair[pose];
+  const build = () => {
+    const b = traffic ? trafficDriverBatch(shirt, skin) : driverBatch(shirt, skin, hair, vest, true);
+    const geometry = b.toGeometry(vest?.passenger ? 'Acompañante sentado' : 'Conductor');
+    if (traffic) geometry.userData.trafficLook = b.trafficLook;
+    return geometry;
+  };
+  // Una patrulla sin tripulación todavía puede compartir ropa con un civil.
+  // Solo la primera aparición de esa combinación gastaba azar en sus UUID.
+  if (pair) return pair[pose] = withVisualRandom(build);
+  const geometry = build();
+  driverCache.set(key, { [pose]: geometry });
+  return geometry;
+}
+
+/** La patrulla lleva brazos fijos. El jugador añade los suyos al mismo lote para poder moverlos. */
 export function driverBatch(shirt, skin, hair, vest = null, fixedArms = false, { customHead = false } = {}) {
   const b = new Batch();
   const cs = new THREE.Color(shirt), ck = new THREE.Color(skin), ch = new THREE.Color(hair);

@@ -1,8 +1,9 @@
-// El agarrón del agente a pie: aviso, zarpazo y traspié, contra un jugador de guion con la inercia del juego (su
-// velocidad va hacia la pedida con 1 - e^(-22 dt); soltando las teclas o agarrado, con 18).
+// El agarrón del agente a pie contra el avance real del jugador sobre suelo
+// seco. En el giro se integran el impulso y la distancia del mismo cuadro.
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import * as THREE from 'three';
+import { groundStride } from '../src/character/OnFootMotion.js';
 
 globalThis.window = new EventTarget();
 mock.module('../src/character/RealisticCharacter.js', { namedExports: {
@@ -49,16 +50,14 @@ function chase({ gap = 4, heading = .3, level = 1, collisions = null } = {}) {
   const system = new PoliceFootSystem(scene, { player, random: () => .5 });
   system.setup({ isWalkableAt: () => true, getGroundHeight: () => 0 }, traffic, [], { collisions });
   const unit = vehicle.crew, officer = unit.partner, p = player.position;
-  const velocity = new THREE.Vector3(), asked = new THREE.Vector3();
+  const velocity = new THREE.Vector3(), asked = new THREE.Vector3(), delta = new THREE.Vector3();
   const world = { unit, officer, p, velocity, heading, held: false };
   world.want = (speed, angle = world.heading) => asked.set(Math.cos(angle) * speed, 0, Math.sin(angle) * speed);
   world.step = () => {
     clock += DT;
     if (first('police-grab')) world.held = true; // el juego le suelta el teclado
-    const goal = world.held ? _zero : asked, k = 1 - Math.exp(-(world.held || goal.lengthSq() === 0 ? 18 : 22) * DT);
-    velocity.x += (goal.x - velocity.x) * k;
-    velocity.z += (goal.z - velocity.z) * k;
-    p.addScaledVector(velocity, DT);
+    const goal = world.held ? _zero : asked, moving = goal.lengthSq() > 0;
+    p.add(groundStride(velocity, delta, goal.x, goal.z, DT, moving));
     traffic.update(DT, { player: p });
     system.update(DT, {});
   };

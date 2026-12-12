@@ -1,5 +1,6 @@
 import { ITEMS } from '../data/items.js';
 import { cop } from '../utils/money.js';
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
 import { underGasCanopy } from '../world/bogota/GasStation.js';
 
 const TIEMPO = 1.4;
@@ -52,11 +53,13 @@ export class TallerCarro {
     this.avance += dt / TIEMPO;
     if (this.avance < 1 - 1e-8) return;
     this.reset();
-    if (!car.reparar?.()) return;
+    const paneles = prefiereMovimientoReducido() ? null : (sistema._panelesActivos ??= new Set());
+    if (!car.reparar?.(paneles)) return;
     if (canje) game.inventory.remove('chatarra', 1);
     else game.stats.dinero -= PRECIO;
     if (game.rastrosChoque?.vapor?.car === car) game.rastrosChoque.vapor = null;
     car.settle?.(.36);
+    game.mecanica?.confirmar();
     sistema._toast(canje ? 'Carro arreglado. Entregué una chatarra.' : `Carro arreglado. Pagué ${COSTO_TALLER}.`, 'info');
   }
 }

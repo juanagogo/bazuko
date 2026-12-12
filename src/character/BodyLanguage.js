@@ -52,11 +52,12 @@ export class BodyLanguage {
    * `library` es lo que hornea `bakeStances` para este cuerpo; `lod` no gasta en los dedos; `lean`
    * es cuántos radianes inclina el tronco el andar de esta persona.
    */
-  constructor(bones, library, { lod = false, seed = 0, lean = 0 } = {}) {
+  constructor(bones, library, { lod = false, seed = 0, lean = 0, neighbor = false } = {}) {
     this.bones = bones;
     this.library = library;
     this.lod = lod;
     this.lean = lean;
+    this.neighbor = neighbor;
     this.time = seed;
     this.hips = [...bones.values()].find(bone => /hips$/i.test(bone.name));
     this.slots = new Map();
@@ -74,7 +75,7 @@ export class BodyLanguage {
     this.posed = 0; this.posedHip = 0;
     this.koSlots = null;
     this.stoopSlots = null; this.headSlots = null; this.swaySlots = null;
-    this.backSlots = null; this.armSlots = null; this.kneeSlot = null;
+    this.backSlots = null; this.openSlots = null; this.armSlots = null; this.kneeSlot = null;
   }
 
   /** Espacio de una instancia para un hueso, con su valor antes de que la capa lo toque. */
@@ -192,6 +193,12 @@ export class BodyLanguage {
     this.styleWeight = ramp(this.styleWeight, hasStyle && ko <= 0 ? 1 : 0, blocked ? stepOf(RETIRE_TIME) : stepOf(STYLE_TIME));
     this.gaitWeight = ramp(this.gaitWeight, speed >= QUIET_SPEED ? 1 : 0, stepOf(.25));
     const styleWeight = smooth(this.styleWeight);
+    // Los brazos y la columna deben usar la misma inclinación incluso al cambiar de modelo.
+    if (styleWeight > 0) {
+      const damp = snap ? 1 : 1 - Math.exp(-dt * 4);
+      this.stoopNow += ((style?.stoop ?? 0) * styleWeight - this.stoopNow) * damp;
+      this.headNow += ((style?.headDown ?? 0) * styleWeight - this.headNow) * damp;
+    } else if (this.stoopNow || this.headNow) { this.stoopNow = 0; this.headNow = 0; }
 
     if (styleWeight > 0 || this.carryWeight > 0) this._applyArmStyle(style, styleWeight, handsBusy, blocked, stepOf);
     // Con lo que recogió ya en la mano, de subida el brazo va tomando su postura: no llega abajo con el paraguas de lado.
@@ -203,8 +210,7 @@ export class BodyLanguage {
       if (playerSeat) this.posedHip = 1 - benchRise;
     }
     if (ko > 0) this._applyKnockout(ko, koRising, koPlan);
-    if (styleWeight > 0) this._applyBodyStyle(style, styleWeight, phase, dt, snap, playerSeat?.freeTorso);
-    else if (this.stoopNow || this.headNow) { this.stoopNow = 0; this.headNow = 0; }
+    if (styleWeight > 0) this._applyBodyStyle(style, styleWeight, phase, playerSeat?.freeTorso);
   }
 
   _applyStance(stance, stanceWeight, speed, retired, rising, ko, koFrom, dt, stepOf) {
@@ -253,17 +259,34 @@ export class BodyLanguage {
       const goal = swing > 0 && entry.alt ? _alt.copy(entry.quaternion).slerp(entry.alt, swing) : entry.quaternion;
       entry.slot.bone.quaternion.slerp(goal, weight * entry.peso);
     }
-    if (stance.anchored && this.gaitWeight > 0) this._leanBack(weight);
+    if (stance.anchored) this._anchorArms(stance, weight);
     if (stance.hip) this._moveHip(stance.hip, weight);
   }
 
-  /** Manos en la cadera: el tronco que se inclina al andar no se las lleva hacia delante. */
-  _leanBack(weight) {
-    const angle = this.lean * HIP_ANCHOR * smooth(this.gaitWeight) * weight;
-    if (angle < .001) return;
-    this.backSlots ??= this._axes(this.library.style.leanBack);
-    for (let i = 0; i < this.backSlots.length; i++) {
-      const item = this.backSlots[i];
+  /** Los brazos compensan el giro de la columna cuando las manos están en la cadera. */
+  _anchorArms(stance, weight) {
+    const walking = smooth(this.gaitWeight);
+    let angle = Math.max(0, this.lean) * HIP_ANCHOR * walking * weight;
+    if (this.neighbor && walking < 1 && !this.carryWeight) {
+      // Al escuchar, la postura encorvada llevaría los dedos hasta detrás
+      // del pantalón. Entrar en los bolsillos desde delante de la cintura.
+      const rest = (1 - walking) * weight;
+      if (stance.name === 'bolsillos') angle -= this.stoopNow * rest * (.28 + .9 * (1 - weight));
+      // Primero rodear los costados, después juntar las manos por detrás
+      // del saco. La apertura desaparece en ambos extremos del gesto.
+      if (stance.name === 'manos-atras') {
+        const arc = weight * (1 - weight);
+        angle += rest * (.05 + weight * arc);
+        if (arc > 0) this._turnArms(this.openSlots ??= this._axes(this.library.style.openArms),
+          (1 - walking) * arc * (3 - 3.6 * arc));
+      }
+    }
+    if (Math.abs(angle) >= .001) this._turnArms(this.backSlots ??= this._axes(this.library.style.leanBack), angle);
+  }
+
+  _turnArms(slots, angle) {
+    for (let i = 0; i < slots.length; i++) {
+      const item = slots[i];
       this._touch(item.slot);
       item.slot.bone.quaternion.premultiply(_delta.setFromAxisAngle(item.axis, angle));
     }
@@ -334,11 +357,8 @@ export class BodyLanguage {
   }
 
   /** Encorvar, bajar la cabeza, mecerse y cojear: productos pequeños sobre columna y cuello. */
-  _applyBodyStyle(style, weight, phase, dt, snap, freeTorso = 1) {
+  _applyBodyStyle(style, weight, phase, freeTorso = 1) {
     const list = this.library.style;
-    const damp = snap ? 1 : 1 - Math.exp(-dt * 4);
-    this.stoopNow += ((style?.stoop ?? 0) * weight - this.stoopNow) * damp;
-    this.headNow += ((style?.headDown ?? 0) * weight - this.headNow) * damp;
     if (Math.abs(this.stoopNow) > .002) this._bend(this.stoopSlots ??= this._axes(list.stoop), this.stoopNow * .5 * freeTorso);
     if (Math.abs(this.headNow) > .002) this._bend(this.headSlots ??= this._axes(list.head), this.headNow * .6);
     const gait = smooth(this.gaitWeight) * weight;

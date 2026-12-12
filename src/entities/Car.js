@@ -7,7 +7,8 @@ import { makeVehicle } from '../world/bogota/vehicles.js';
 import { CAR_MODELS } from '../world/bogota/carModels.js';
 import { steeringWheel } from '../world/bogota/cabinaCarro.js';
 import { layCarLight } from '../world/bogota/carBeam.js';
-import { getDriverGeometry } from '../world/bogota/VehicleBody.js';
+import { getDriverGeometry, getTrafficDriverGeometry } from '../world/bogota/VehicleBody.js';
+import { seatTrafficDriver, reactTrafficDriver } from '../world/bogota/trafficDriver.js';
 import { ponerPasajeros } from '../world/bogota/pasajerosBuseta.js';
 import { markerGeometry, markerMaterial } from '../world/bogota/carMarker.js';
 import { withVisualRandom } from '../world/bogota/VisualRandom.js';
@@ -23,14 +24,15 @@ const SIMPLE_NEAR = 52, SIMPLE_FAR = 60;
 const TAIL_DAY = .14, TAIL_NIGHT = 1, TAIL_BRAKE = 2.4;
 
 /** Conductor sentado: una sola malla compartida por combinación de ropa y piel; visible por las ventanas. */
-function createSeatedDriver(height, material, look = null) {
+function createSeatedDriver(height, material, look = null, cabin = null) {
   const group = new THREE.Group();
   group.name = 'Conductor';
   // El azar va después de crear el grupo, como siempre: así los conductores del tráfico salen con la misma ropa.
   const shirt = look?.shirt ?? SHIRTS[Math.floor(Math.random() * SHIRTS.length)], skin = look?.skin ?? SKINS[Math.floor(Math.random() * SKINS.length)];
-  const body = new THREE.Mesh(getDriverGeometry(shirt, skin), material);
+  const body = new THREE.Mesh(cabin ? getTrafficDriverGeometry(shirt, skin) : getDriverGeometry(shirt, skin), material);
   body.name = 'Cuerpo del conductor';
-  body.position.y = height;
+  if (cabin) seatTrafficDriver(body, cabin);
+  else body.position.y = height;
   group.add(body);
   // Frente hacia +X local; en Colombia se conduce desde el lado izquierdo (−Z).
   group.position.set(.05, 0, -.36);
@@ -120,7 +122,9 @@ export class Car {
     this.group.add(this.marker);
 
     // Solo los carros en circulación llevan conductor; los estacionados activan la alarma.
-    this.driver = traffic ? createSeatedDriver(v.driverHeight ?? (this.modelKind === 'car2' ? 1.45 : 1.62), v.trimMaterial) : null;
+    const cabin = traffic && this.kind !== 'police' ? this.driverCabin : null;
+    this.driver = traffic ? createSeatedDriver(v.driverHeight ?? (this.modelKind === 'car2' ? 1.45 : 1.62), v.trimMaterial, null, cabin) : null;
+    this._civilDriver = cabin ? this.driver.children[0] : null;
     if (this.driver) {
       if (v.driverAnchor) this.driver.position.copy(v.driverAnchor);
       (v.bodyVisual ?? this.group).add(this.driver);
@@ -167,6 +171,7 @@ export class Car {
       // La figura sentada sigue dentro aunque no se dibuje de lejos: `visible` dice quién va al volante.
       this.driver.visible = this.driverInside && !this.driverHidden && !this._playerDriver?.visible;
       this.driver.children[0].visible = near;
+      if (this._balanceo && this._civilDriver && (!near || !this.driver.visible)) reactTrafficDriver(this._civilDriver, null);
     }
     for (const wiper of this.vehicle.wipers ?? []) wiper.visible = near;
   }
@@ -197,7 +202,7 @@ export class Car {
   driverDoorHandle(target = new THREE.Vector3(), side = this.vehicle.driverDoor?.side ?? -1) {
     const { driverHandle, bodyVisual, trimMesh, handleVertex } = this.vehicle;
     if (!driverHandle) return null;
-    if (this.danos && handleVertex) {
+    if ((this.danos || this.vehicle.reparando) && handleVertex) {
       const malla = handleVertex.paint ? bodyVisual : trimMesh;
       const i = side === this.vehicle.driverDoor.side ? handleVertex.index : handleVertex.opposite;
       target.fromBufferAttribute(malla.geometry.attributes.position, i);
@@ -399,13 +404,14 @@ export class Car {
     this._balanceo = { t: 0, cabeceo: punto.a * fuerza * .088, ladeo: -punto.b * fuerza * .12 };
   }
 
-  reparar() {
+  reparar(panelesActivos) {
     if (this._disposed || !this.danos?.ultimo) return false;
     this.cerrarPuerta();
-    if (!this.vehicle.reparar?.()) return false;
+    if (!this.vehicle.reparar?.(panelesActivos)) return false;
     this.danos = null;
     this._quitarBalanceo();
     this._balanceo = null;
+    if (this._civilDriver) reactTrafficDriver(this._civilDriver, null);
     this._emergencia = 0;
     const luces = this.vehicle.signalMaterials;
     if (luces) luces.left.emissiveIntensity = luces.right.emissiveIntensity = .12;
@@ -426,6 +432,7 @@ export class Car {
     const body = this.vehicle.bodyVisual, golpe = this._balanceo;
     if (!golpe || !body) return;
     golpe.t += dt;
+    if (this._civilDriver?.visible && this.driver.visible) reactTrafficDriver(this._civilDriver, golpe);
     if (golpe.t > .85) { this._balanceo = null; return; }
     const k = Math.sin(16 * golpe.t) * Math.exp(-6 * golpe.t);
     golpe.x = golpe.ladeo * k;
@@ -581,6 +588,7 @@ export class Car {
 
   usarSuspensionFisica(activa) {
     this._balanceo = this._giroAplicado = null;
+    if (this._civilDriver) reactTrafficDriver(this._civilDriver, null);
     this._suspensionFisica = activa;
     this._roadBob = this._settleY = this._settleV = 0;
     const cuerpo = this.vehicle.bodyVisual;

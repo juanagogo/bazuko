@@ -16,6 +16,7 @@ import { Car } from '../src/entities/Car.js';
 import { CarjackSystem } from '../src/systems/CarjackSystem.js';
 import { CAR_MODELS, CAR_MODEL_IDS } from '../src/world/bogota/carModels.js';
 import { CarBody } from '../src/world/bogota/carLoft.js';
+import { TrafficDriverDetail } from '../src/world/bogota/TrafficDriverDetail.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { StatsSystem } from '../src/systems/StatsSystem.js';
 import { SangreGolpes } from '../src/systems/SangreGolpes.js';
@@ -1427,5 +1428,254 @@ test('la mirada del conductor real no arrastra manos ni cadera y al bajar recupe
     car.setPlayerDriver(false);
     assert.equal(opening(), neutral, sexo + ' sale del carro sin retener la expresión de choque');
     assert.deepEqual(bonePose(root), initial);
+  }
+});
+
+async function trafficPortraits(t) {
+  const detail = new TrafficDriverDetail(), npcs = [];
+  for (const [sexo, edad, ropa, pelo] of [
+    ['hombre', 'joven', 'buzo', 'corto'], ['hombre', 'mayor', 'saco', 'rapado'],
+    ['hombre', 'adulto', 'rota', 'crespo'], ['mujer', 'adulto', 'saco', 'melena']
+  ]) {
+    const real = { sexo, edad, ropa, pelo, barba: 'ninguna', calzado: 'tenis', cabeza: 'sin-sombrero' };
+    const lodChar = await createRealisticCharacter({ real }, { lod: true });
+    npcs.push({ lodChar, initial: bonePose(lodChar.group) });
+  }
+  t.after(() => { detail.dispose(); for (const { lodChar } of npcs) lodChar.dispose(); });
+  const original = Math.random;
+  let rolls = 0;
+  Math.random = () => { rolls++; return original(); };
+  try { await detail.preload(npcs); } finally { Math.random = original; }
+  assert.equal(rolls, 0, 'reutiliza piezas cargadas sin gastar azar del barrio');
+  assert.equal(detail.models.length, 4);
+  return { detail, npcs };
+}
+
+test('los conductores cercanos se reparten según la cámara aun en pausa y conservan el color de su figura lejana', async t => {
+  const { detail, npcs } = await trafficPortraits(t);
+  const clothes = new Map();
+  for (const model of detail.models) model.traverse(m => {
+    if (m.material?.userData.streetSurface !== 'fabric') return;
+    const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+    m.material.onBeforeCompile(shader);
+    clothes.set(m.material, shader.uniforms);
+  });
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1.8, .01, 300);
+  const list = ['carro', 'carro', 'carro', 'taxi', 'carro', 'police'].map((kind, i) => ({
+    car: new Car(scene, new THREE.Vector3(0, 0, (i - 2.5) * 1.5), 0, { kind, model: 'sedanPopular', traffic: true, variant: 4 }),
+    speed: 5
+  }));
+  t.after(() => list.forEach(v => v.car.dispose()));
+  camera.position.set(4, 1.5, 0);
+  camera.lookAt(0, 1.2, 0);
+  const taxi = list[3].car, base = taxi.driver.children[0];
+  const selected = () => list.filter(v => v.car.driver.children.length > 1);
+  for (const [quality, count] of [['baja', 2], ['media', 3], ['alta', 4]]) {
+    detail.update(camera, list, quality, 0);
+    assert.equal(selected().length, count, quality);
+    assert.ok(!base.visible && taxi.driver.children.length === 2);
+    for (const { car } of selected()) {
+      assert.notEqual(car.kind, 'police');
+      const [proxy, close] = car.driver.children;
+      assert.ok(!proxy.visible && close.visible);
+      let triangles = 0, shirt = 0, meshes = 0;
+      close.traverseVisible(m => {
+        if (!m.isMesh) return;
+        triangles += m.geometry.index.count / 3;
+        meshes++;
+        assert.ok(!m.castShadow);
+        if (m.material.userData.streetSurface !== 'fabric') return;
+        const u = clothes.get(m.material);
+        assert.equal(u.uStreetTint.value, 1);
+        assert.equal('#' + u.uStreetTop.value.getHexString(), proxy.geometry.userData.trafficLook.shirt);
+        assert.notEqual(u.uStreetTop.value.getHex(), u.uStreetBottom.value.getHex());
+        shirt++;
+      });
+      assert.ok(shirt && triangles <= 6800 && meshes <= 5);
+    }
+  }
+  const portrait = taxi.driver.children[1], pose = bonePose(portrait);
+  detail.update(camera, list, 'alta', 0);
+  assert.deepEqual(bonePose(portrait), pose);
+  camera.lookAt(9, 1, 0);
+  detail.update(camera, list, 'alta', 0);
+  assert.ok(!selected().length && base.visible);
+  camera.lookAt(0, 1, 0);
+  detail.update(camera, [list[3]], 'alta', 0);
+  assert.ok(taxi.driver.children[1] === portrait);
+  taxi.setDriverInside(false);
+  detail.update(camera, list, 'alta', 0);
+  assert.ok(!taxi.driver.visible && taxi.driver.children.length === 1);
+  detail.dispose();
+  assert.ok(!selected().length);
+  for (const { lodChar, initial } of npcs) assert.deepEqual(bonePose(lodChar.group), initial);
+});
+
+test('los conductores cercanos mantienen ambas sisas cubiertas al alzar los brazos al volante', async t => {
+  const { detail, npcs } = await trafficPortraits(t);
+  const { character } = detail.slots.find(slot => slot.character.look.real.ropa === 'rota');
+  const { lodChar } = npcs.find(n => n.lodChar.look.real.ropa === 'rota');
+  const body = c => c.group.getObjectByName('personajebody_lod').geometry.attributes.position;
+  assert.notEqual(body(character).array.buffer, body(lodChar).array.buffer);
+  const car = new Car(new THREE.Scene(), new THREE.Vector3(), 0, { kind: 'carro', model: 'sedanPopular', traffic: true });
+  t.after(() => { character.leaveDriver(car.driver); car.dispose(); });
+  character.drivePose(car.driver, car, 0, 0, null);
+  car.group.updateMatrixWorld(true);
+  const shirt = car.driver.children[1], camera = new THREE.PerspectiveCamera(32, 1.6, .035, 300);
+  const local = (x, y, z) => car.driver.localToWorld(new THREE.Vector3(x, car.vehicle.driverHeight + y, z));
+  camera.position.copy(local(1.12, .041, -.081));
+  camera.lookAt(local(.015, -.327, -.022));
+  camera.updateMatrixWorld();
+  const ray = new THREE.Raycaster();
+  // Rayos desde el panorámico a los bordes interiores de ambas mangas.
+  for (const [x, y] of [[488, 566], [485, 577], [491, 553], [878, 572]]) {
+    ray.setFromCamera(new THREE.Vector2(x / 720 - 1, 1 - y / 450), camera);
+    const hit = ray.intersectObject(shirt, true)[0];
+    assert.equal(hit?.object.material.userData.streetSurface, 'fabric');
+  }
+});
+
+test('los conductores cercanos de melena dejan ambos ojos a la vista sin peinar a la peatona original', async t => {
+  const { detail, npcs } = await trafficPortraits(t);
+  const { character } = detail.slots.find(slot => slot.character.look.real.pelo === 'melena');
+  const source = npcs.find(n => n.lodChar.look.real.pelo === 'melena').lodChar;
+  const original = source.group.getObjectByName('personajebob02').geometry;
+  const hair = character.group.getObjectByName('personajebob02').geometry;
+  assert.notEqual(hair, original);
+  assert.equal(hair.index.count, original.index.count);
+  let freed = 0;
+  hair.addEventListener('dispose', () => freed++);
+  const car = new Car(new THREE.Scene(), new THREE.Vector3(), 0, { kind: 'carro', model: 'sedanPopular', traffic: true });
+  t.after(() => car.dispose());
+  character.drivePose(car.driver, car, 0, 0, null);
+  car.group.updateMatrixWorld(true);
+  const person = car.driver.children[1], eyes = person.getObjectByName('personajelow-poly');
+  const front = car.driver.localToWorld(new THREE.Vector3(1.12, car.vehicle.driverHeight + .041, -.081));
+  const p = new THREE.Vector3(), ray = new THREE.Raycaster();
+  for (const sign of [-1, 1]) {
+    const center = new THREE.Vector3();
+    let count = 0;
+    for (const i of new Set(eyes.geometry.index.array)) {
+      if (eyes.geometry.attributes.position.getX(i) * sign < 0) continue;
+      center.add(eyes.getVertexPosition(i, p).applyMatrix4(eyes.matrixWorld));
+      count++;
+    }
+    ray.set(front, center.divideScalar(count).sub(front).normalize());
+    assert.equal(ray.intersectObject(person, true)[0]?.object.material.userData.streetSurface, 'eyes');
+  }
+  character.leaveDriver(car.driver);
+  detail.dispose();
+  assert.equal(freed, 1);
+});
+
+test('los conductores cercanos que reaparecen conservan el rostro y ceden el volante al jugador', async t => {
+  const { detail } = await trafficPortraits(t);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1.8, .01, 300);
+  camera.position.set(3, 1.5, 0);
+  camera.lookAt(0, 1.2, 0);
+  const list = [-.1, 2.5, -2.5].map(z => ({
+    car: new Car(scene, new THREE.Vector3(0, 0, z), 0, { kind: 'carro', model: 'citadino', traffic: true }),
+    speed: 5
+  }));
+  t.after(() => list.forEach(v => v.car.dispose()));
+  const [center, side, other] = list;
+  side.car._civilDriver.geometry = center.car._civilDriver.geometry;
+  const show = vehicles => detail.update(camera, vehicles, 'baja', 0);
+  show([center]);
+  const face = center.car.driver.children[1];
+  assert.ok(face);
+  show([side]);
+  assert.ok(side.car.driver.children[1] === face);
+  show([side, center, other]);
+  assert.ok(center.car.driver.children[1] === face);
+  assert.ok(side.car._civilDriver.visible && !other.car._civilDriver.visible);
+  center.car.setPlayerDriver(true);
+  show([center]);
+  assert.ok(center.car._playerDriver.visible && !center.car.driver.visible);
+  assert.equal(center.car.driver.children.length, 1);
+  center.car.setPlayerDriver(false);
+  show([center]);
+  assert.ok(center.car.driver.children[1] === face);
+  center.car.dispose();
+  show([center, side]);
+  assert.ok(side.car.driver.children[1] === face);
+});
+
+test('los conductores cercanos conservan la cadencia a 75 y 144 Hz y distinguen un roce de un choque', async t => {
+  const { detail } = await trafficPortraits(t);
+  const car = new Car(new THREE.Scene(), new THREE.Vector3(), 0, { kind: 'taxi', model: 'citadino', traffic: true });
+  t.after(() => car.dispose());
+  const camera = new THREE.PerspectiveCamera(60, 1.8, .01, 300), list = [{ car, speed: 4 }];
+  camera.position.set(3, 1.5, 0);
+  camera.lookAt(0, 1.2, 0);
+  detail.update(camera, list, 'alta', 0);
+  const { character } = detail.slots.find(slot => slot.car === car);
+  const pose = t.mock.method(character, 'drivePose');
+  for (const hz of [75, 144]) for (const [quality, expected] of [['alta', 60], ['media', 30], ['baja', 20]]) {
+    pose.mock.resetCalls();
+    for (let f = 0; f < hz; f++) detail.update(camera, list, quality, 1 / hz);
+    assert.equal(pose.mock.callCount(), expected, quality + ' a ' + hz + ' Hz');
+  }
+  const strength = force => {
+    car.recibirChoque({ u: car.length / 2, v: 0, a: -1, b: 0, ancho: car.width }, force);
+    car.update(1 / 144);
+    const count = pose.mock.callCount();
+    detail.update(camera, list, 'baja', 1 / 144);
+    assert.equal(pose.mock.callCount(), count + 1, 'el impacto se procesa en el primer cuadro');
+    return pose.mock.calls.at(-1).arguments[4].fuerza;
+  };
+  assert.ok(strength(.12) < strength(1) * .05);
+});
+
+test('los conductores cercanos giran el volante con ambas manos en las diez cabinas y reaccionan al choque', async t => {
+  const { detail } = await trafficPortraits(t);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1.8, .01, 300);
+  const inverse = new THREE.Matrix4(), p = new THREE.Vector3(), grip = new THREE.Vector3();
+  const drivers = detail.slots.map(({ character }) => {
+    const root = character.group.children[0], rest = bonePose(root);
+    const hands = ['Left', 'Right'].map(side => handSurfaces(character, side)
+      .map(({ mesh, triangles }) => ({ mesh, ids: new Set(triangles.flat()) })));
+    return { root, rest, hands };
+  });
+  for (const model of CAR_MODEL_IDS) {
+    const kind = model === 'buseta' ? 'buseta' : 'carro';
+    const car = new Car(scene, new THREE.Vector3(), 0, { kind, model, traffic: true, variant: 5 });
+    const list = [{ car, speed: 7 }], cabin = car.vehicle.bodyVisual;
+    const { wheel: w } = car.driverCabin;
+    camera.position.set(w.x + 2.2, w.y + .3, w.z);
+    camera.lookAt(w.x - .4, w.y + .2, w.z);
+    const base = car.vehicle.trimMesh.geometry;
+    const step = () => detail.update(camera, list, 'alta', 1 / 60);
+    step();
+    const i = detail.slots.findIndex(s => s.car === car);
+    assert.ok(i >= 0, model);
+    const { root, hands, rest } = drivers[i], head = joint(root, 'Head');
+    const forward = head.quaternion.clone();
+    car._steering = -.32;
+    for (let f = 0; f < 16; f++) step();
+    assert.ok(head.quaternion.angleTo(forward) > .06, model);
+    assert.ok(car.vehicle.trimMesh.geometry !== base);
+    car.group.updateMatrixWorld(true);
+    inverse.copy(cabin.matrixWorld).invert();
+    for (const sign of [1, -1]) {
+      const turn = detail.slots[i].pose.steeringWheelTurn;
+      const angle = sign * .28 - turn, rise = sign * w.radius * Math.sin(angle);
+      grip.set(w.x - rise * Math.sin(w.tilt), w.y + rise * Math.cos(w.tilt), w.z - sign * w.radius * Math.cos(angle));
+      let gap = Infinity;
+      for (const { mesh, ids } of hands[sign === 1 ? 0 : 1]) for (const id of ids) {
+        mesh.getVertexPosition(id, p).applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse);
+        gap = Math.min(gap, grip.distanceTo(p));
+      }
+      assert.ok(gap < .016, model + ' separación del aro ' + gap);
+    }
+    const before = head.getWorldPosition(p).x;
+    car.recibirChoque({ u: car.length / 2, v: 0, a: -1, b: 0, ancho: car.width }, 1);
+    car.update(.056);
+    step();
+    assert.ok(head.getWorldPosition(p).x > before + .045, model + ' inercia');
+    detail.update(camera, [], 'alta', 0);
+    assert.ok(car.driver.children.length === 1 && car.driver.children[0].visible);
+    assert.deepEqual(bonePose(root), rest);
+    car.dispose();
   }
 });

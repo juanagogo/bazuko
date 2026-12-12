@@ -6,7 +6,7 @@ import * as THREE from 'three';
 function dom() {
   const nodo = (tag) => ({
     tag, className: '', textContent: '', children: [], attributes: {}, style: {}, dataset: {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener(k, fn) { this['on' + k] = fn; }, removeEventListener(k) { delete this['on' + k]; },
     setAttribute(k, v) { this.attributes[k] = v; },
     append(...n) { this.children.push(...n); },
     appendChild(n) { this.children.push(n); return n; },
@@ -152,6 +152,88 @@ test('textoDelPrompt para comedor cambia según disponibilidad', () => {
   assert.match(promptWait, /Próximo servicio en 14 h/);
 
   window.__game = prevGame;
+});
+
+test('la carta limita las cifras al espacio real, sirve una vez y vuelve a ofrecer al acabar la espera', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  let rendered, events = [], draws = 0;
+  const game = Object.assign(Object.create(Game.prototype), {
+    menu: {
+      open(config) { this.config = config; this.isOpen = true; this.refresh(); },
+      refresh() { draws++; rendered = this.config.render(); },
+      close() { this.config.onLeave(); this.isOpen = false; }
+    },
+    clock: { day: 1, hour: 13 },
+    stats: { hambre: 84, sed: 21, energia: 90, animo: 46, calor: 168 },
+    comedor: { serve() { events.push('plato'); } },
+    audio: { setPaused(pause) { if (pause) events.push('pausa'); }, playLunch() { events.push('sonido'); } },
+    _save() { events.push('guardar'); }
+  });
+  openComedor(game);
+  assert.equal(game.menu.config.counter, game.comedor);
+  const [,, portion] = rendered.body.children[0].children;
+  const values = portion.children.map(row => {
+    const numbers = row.children[2].children;
+    return [numbers[0].textContent, numbers.at(-1).textContent];
+  });
+  assert.deepEqual(values, [['84', '100'], ['21', '81'], ['90', '100'], ['46', '71']]);
+  const button = rendered.foot[1];
+  assert.equal(button.children[0], 'Recibir almuerzo');
+  button.onclick();
+  button.onclick();
+  assert.deepEqual(events, ['plato', 'pausa', 'sonido', 'guardar']);
+  assert.deepEqual(game.stats, { hambre: 100, sed: 81, energia: 100, animo: 71, calor: 300 });
+  assert.equal(rendered.foot[0].textContent, 'Siguiente turno en 5:00');
+  t.mock.timers.tick(299_000);
+  assert.equal(rendered.foot[0].textContent, 'Siguiente turno en 0:01');
+  assert.equal(draws, 2, 'el reloj no reconstruye el panel cada segundo');
+  t.mock.timers.tick(1000);
+  assert.equal(rendered.foot[1].children[0], 'Recibir almuerzo');
+  assert.equal(draws, 3);
+  rendered.foot[1].onclick();
+  rendered.foot[1].onclick();
+  assert.equal(game.menu.isOpen, false);
+  t.mock.timers.tick(301_000);
+  assert.equal(draws, 4, 'después de cerrar no queda un temporizador de la ración anterior');
+});
+
+test('el servicio carga al acercarse, congela el gesto con la pausa y libera el esqueleto al alejarse', async () => {
+  const point = new THREE.Vector3(102, .06, 98);
+  const comedor = new ComedorComunitario(new THREE.Scene(), point);
+  const player = point.clone().add(new THREE.Vector3(0, 0, 1.62));
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.copy(player).z += 30;
+  const menu = { counter: null };
+  const step = (s = .1, active = true) => comedor.update(s, player, camera, active, menu);
+  step();
+  assert.equal(comedor.cocinero, undefined);
+  camera.position.copy(player).y += 1.65;
+  step();
+  const actor = comedor.cocinero;
+  await actor.ready;
+  step();
+  assert.ok(actor.root.visible);
+  assert.ok(comedor.serve());
+  step(.1, false);
+  assert.equal(comedor.servicio.t, 0);
+  menu.counter = comedor;
+  for (let i = 0; i < 16; i++) step(.1, false);
+  assert.ok(comedor.serving);
+  assert.ok(comedor.group.getObjectByName('Chorro de caldo').visible);
+  menu.counter = null;
+  camera.position.z += 40;
+  for (let i = 0; i < 49; i++) step();
+  assert.equal(comedor.serving, false);
+  assert.equal(comedor.servicio.t, -1);
+  assert.equal(actor.root.parent, null);
+  camera.position.copy(player);
+  step();
+  assert.equal(actor.root.parent, comedor.group);
+  assert.equal(comedor.cocinero, actor);
+  comedor.dispose();
+  assert.ok(actor.disposed);
+  assert.equal(comedor.group.children.length, 0);
+  assert.equal(comedor.serve(), false);
 });
 
 test('Comedor Comunitario figura en _getPOIs y en los servicios del mapa como lugar fijo gratuito', async () => {

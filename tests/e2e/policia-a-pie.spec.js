@@ -21,7 +21,17 @@ test.afterEach(async ({ page }, testInfo) => {
   const log = await page.evaluate(() => window.__policia && {
     states: window.__policia.states, arrests: window.__policia.arrests, escapes: window.__policia.escapes
   }).catch(() => null);
-  if (log) await testInfo.attach('policia.json', { body: JSON.stringify(log, null, 1), contentType: 'application/json' });
+  if (log) {
+    const detalle = await page.evaluate(() => {
+      const g = window.__game, jugador = g.player.position;
+      const vecinos = g.traffic.vehicles.filter(v => v.police).map(v => ({
+        estado: v.state, distancia: +v.car.position.distanceTo(jugador).toFixed(2),
+        gente: v.crew?.officers.map(o => [o.state, +o.position.distanceTo(jugador).toFixed(2)])
+      }));
+      return { jugador: jugador.toArray(), vecinos, giro: window.__policia.grab };
+    }).catch(() => null);
+    await testInfo.attach('policia.json', { body: JSON.stringify({ detalle, ...log }, null, 1), contentType: 'application/json' });
+  }
 });
 
 async function start(page) {
@@ -208,9 +218,9 @@ async function stealInSight(page, { alone = true } = {}) {
 }
 
 
-// El pasto del parque del suroccidente: 40 m derechos sin calzada, muros ni mobiliario, y 12 m libres a cada lado. Ahí
-// se prueba el agarrón: hay por dónde correr derecho y por dónde quebrar.
-const FIELD = { x: 10, z: 240, heading: 0 };
+// Claro al norte del lago. A lo largo del sendero hay más de 40 m sin
+// troncos y el giro de la prueba termina en suelo seco.
+const FIELD = { x: 53, z: 227, heading: Math.PI };
 
 /** Solo para las fotos: todo el juego (jugador, tráfico y agentes) corre a `scale` de su velocidad. */
 async function slowMotion(page, scale) {
@@ -478,12 +488,24 @@ test('sin verlo: busca donde lo vio, desiste, vuelve caminando, se sube y la pat
     const car = patrol.car.position, officer = unit.partner.position, navigation = district.pedestrianNavigation;
     const fits = (x, z) => {
       const fromCar = Math.hypot(x - car.x, z - car.z), fromOfficer = Math.hypot(x - officer.x, z - officer.z);
-      return fromCar > 37 && fromOfficer > 32 && fromOfficer < 46 && (navigation?.isSidewalkAt?.({ x, z }) ?? true);
+      if (fromCar <= 40 || fromOfficer < 38 || fromOfficer >= 49 || !navigation?.isSidewalkAt?.({ x, z })) return false;
+      // El lugar que quedó atrás es también parte del recorrido. Cuando la
+      // calle dobla, un andén lejos del carro puede quedar sobre ese tramo.
+      const start = game.player.position;
+      if (Math.hypot(x - start.x, z - start.z) < 42) return false;
+      const clear = .48;
+      if (game.collisions.queryFallRoom(x - clear, z - clear, x + clear, z + clear, []).some(({ box }) =>
+        box.max.y > .28 && box.min.y < 1.93 && box.min.x < x + clear && box.max.x > x - clear &&
+        box.min.z < z + clear && box.max.z > z - clear)) return false;
+      // Al recolocar al jugador no lo deje encima de otro actor ni en el
+      // carril. La vuelta a pie que verificamos es la de una sola tripulación.
+      return game.traffic.vehicles.every(other => other === patrol ||
+        Math.hypot(x - other.car.position.x, z - other.car.position.z) > (other.police ? 46 : 4));
     };
     const point = car.clone(), direction = car.clone();
     let spot = null;
     // Al lado de la ruta, del carril al andén.
-    for (let back = 38; back <= 46 && !spot; back += 2) {
+    for (let back = 44; back <= 50 && !spot; back += 2) {
       patrol.route.sample(patrol.distance - back, point, direction);
       const length = Math.hypot(direction.x, direction.z) || 1, sideX = -direction.z / length, sideZ = direction.x / length;
       for (const side of [4, -4, 5, -5, 6, -6, 7, -7, 8, -8]) {
@@ -491,17 +513,17 @@ test('sin verlo: busca donde lo vio, desiste, vuelve caminando, se sube y la pat
         if (fits(x, z)) { spot = car.clone().set(x, car.y, z); break; }
       }
     }
-    // Si la ruta no da, alrededor del carro a 38–40 m, en el andén y a menos de 46 m del agente: más lejos (55 m)
-    // desistirían de una, sin buscarlo.
-    for (let turn = 0; turn < 96 && !spot; turn++) {
-      const angle = turn / 96 * Math.PI * 2, radius = 38 + (turn % 3);
+    // Si la calle gira cerca del lago, busque otro andén libre alrededor.
+    for (let turn = 0; turn < 360 && !spot; turn++) {
+      const angle = turn / 360 * Math.PI * 2, radius = 41 + (turn % 6);
       const x = car.x + Math.cos(angle) * radius, z = car.z + Math.sin(angle) * radius;
       if (fits(x, z)) spot = car.clone().set(x, car.y, z);
     }
-    if (!spot) throw new Error('No hubo escondite a 37–46 m');
+    if (!spot) throw new Error('No hubo un segundo andén libre para la prueba');
     const ground = district.getMovementGroundHeight?.(spot.x, spot.z, car.y) ?? district.getGroundHeight(spot.x, spot.z);
     game.player.position.set(spot.x, ground, spot.z);
     game.player.root.position.copy(game.player.position);
+    game.player.velocity.set(0, 0, 0);
     game.player.resetGrounding?.();
     return { car: Math.hypot(spot.x - car.x, spot.z - car.z), officer: Math.hypot(spot.x - officer.x, spot.z - officer.z) };
   });

@@ -17,7 +17,13 @@ Si la puerta del conductor está bloqueada y hay paso libre al otro lado, el per
 1. **Frenar en una curva.** Con algo de velocidad, gira y pulsa `Espacio`. Si pierdes agarre, las ruedas dejan dos trazos de caucho que siguen el giro y se van borrando. El sonido de las llantas baja cuando recuperas el control.
 2. **Acercarte a un cruce.** Pita con `G` desde cierta distancia. Los peatones tienen más tiempo para mirar y apartarse. Calculan por dónde va el carro incluso si derrapa o va de reversa. Si hay espacio, buscan una salida y esperan a que pase la parte trasera. Si te quedas en mitad del paso, pueden cambiar de ruta.
 3. **Comparar un roce con un golpe de frente.** En el extremo norte de la terminal hay una barrera. Un roce oblicuo conserva parte del avance. En un golpe de frente, el capó se pliega más y puede agrietarse el parabrisas. El tablero indica qué zona recibió el último golpe y la distancia a la gasolinera.
-4. **Volver al taller.** Abre el mapa con `M` y busca la gasolinera de la marquesina roja, en Los Barrios. Si la marcas, el radar conserva la distancia por el camino a pie y el tablero muestra «Taller marcado». Detente debajo sin bajarte. Mantén **una** tecla durante 1,4 segundos. Con `E` entregas una chatarra del costal y con `Q` pagas $900 del juego. Si sueltas la tecla, arrancas, te bajas o pausas antes del final, conservas el dinero y la chatarra.
+4. **Volver al taller.** Abre el mapa con `M` y elige **Gasolinera** en la lista de lugares. El tablero muestra «Taller marcado» y el [radar](gps-en-carro.md) indica el giro y los metros en carro hasta la marquesina roja de Los Barrios. Detente debajo sin bajarte. Mantén **una** tecla durante 1,4 segundos. Con `E` entregas una chatarra del costal y con `Q` pagas $900 del juego. Si sueltas la tecla, arrancas, te bajas o pausas antes del final, conservas el dinero y la chatarra.
+
+Luz te hace señas para entrar y levanta la palma cuando llega el momento de frenar. Una vez confirmas la orden, la luz de los faros vuelve al instante y se alisan los paneles dañados. Con movimiento reducido la chapa vuelve a su forma en el mismo instante del pago.
+
+| Entrada de noche por la calle del norte | Luz en el mostrador del taller |
+| --- | --- |
+| ![Las flechas amarillas conducen entre los surtidores hacia la cortina del taller](images/reacciones/entrada-taller.webp) | ![Luz frente al tablero de herramientas de latonería y pintura](images/reacciones/luz.webp) |
 
 | Antes del cambio | Con el mismo choque frontal |
 | --- | --- |
@@ -44,6 +50,16 @@ Cuando golpeas por detrás un carro que va en tu mismo sentido, el otro conducto
 En una prueba a 60 Hz frente al Portal, nuestro sedán iba a 12 m/s y el de adelante a 1 m/s. A los 0,5 s del inicio de la prueba, el segundo había recorrido 1,31 m. En la misma escena, antes de transferir el impulso, recorría 43 cm. El motor habitual y la opción `?carro=fisica` coinciden en esos 1,31 m al redondear a centímetros.
 
 ![El capó del sedán rojo y el baúl del blanco a una décima de segundo del inicio del ensayo](images/reacciones/alcance.webp)
+
+## El comedor del parque
+
+Busca el letrero rojo de **Comedor comunitario** en el parque Tercer Milenio y acércate por el lado de la olla. Pulsa `E` cuando aparezca «Almorzar». La carta calcula cuánto recuperas con tus barras actuales. Elige **Recibir almuerzo** para que don Álvaro te sirva sancocho, arroz con tajada y aguapanela con limón. Puedes cerrar la carta con `Esc` en cuanto recibes la ración.
+
+![Don Álvaro sirve el caldo frente al jugador con la carta a un lado](images/reacciones/sancocho.webp)
+
+Una ración repone hasta 80 puntos de hambre, 60 de sed, 25 de energía y 25 de ánimo. También te da hasta tres minutos de calor. Puedes volver por otro plato gratis a los cinco minutos reales. El reloj de la carta sigue contando incluso con la partida en pausa y la espera se conserva al guardar.
+
+![El sancocho y el seco listos en la bandeja del comedor](images/reacciones/bandeja.webp)
 
 ## Descansar en el parque
 

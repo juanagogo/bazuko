@@ -117,15 +117,9 @@ export class StealSystem {
     if (traffic) traffic.wantedLevel = this.buscado;
   }
 
-  // Encuentra el NPC más cercano y procesa las teclas de interacción E y Q.
-  _checkProximity(npcs) {
-    const playerPos = this.game?.player?.position;
-    if (!playerPos || this.game.paused || this.game.player?.isStunned || this.game.interaction?.currentTargetType === 'bench') {
-      this.targetNpc = null;
-      return;
-    }
+  _closest(npcs, minD) {
+    const playerPos = this.game.player.position;
     let nearest = null;
-    let minD = CONFIG.stealDistance;
     for (const n of npcs) {
       // Ni al desmayado ni a quien atiende un puesto: su aviso es la tienda.
       if (!n?.position || (n._robadoTimer ?? 0) > 0 || n.koState || n.isVendor) continue;
@@ -135,6 +129,28 @@ export class StealSystem {
         nearest = n;
       }
     }
+    return nearest;
+  }
+
+  // Al decidir el aviso aún no está calculado targetNpc para este cuadro.
+  // El vecino que ocupa el otro asiento sigue dejando libre la E de la banca.
+  facingPersonWithin(distance) {
+    if (this.cooldown > 0 || this.minigameActive) return false;
+    const { world, player } = this.game;
+    const n = this._closest(world.active.npcs ?? [], Math.min(distance, CONFIG.stealDistance));
+    if (!n || n.stance === 'banca' || n.fijo?.stance === 'banca') return false;
+    const dx = n.position.x - player.position.x, dz = n.position.z - player.position.z;
+    const yaw = player.root.rotation.y;
+    return dx * Math.sin(yaw) + dz * Math.cos(yaw) > .72 * Math.hypot(dx, dz);
+  }
+
+  // Encuentra el NPC más cercano y procesa las teclas de interacción E y Q.
+  _checkProximity(npcs) {
+    if (!this.game?.player?.position || this.game.paused || this.game.player?.isStunned || this.game.interaction?.currentTargetType === 'bench') {
+      this.targetNpc = null;
+      return;
+    }
+    const nearest = this._closest(npcs, CONFIG.stealDistance);
     this.targetNpc = nearest;
     // Con alguien a tiro se pide lo que gritaría con su voz si le roban: una vez por persona, no cada cuadro.
     if (nearest !== this._vozPedida) {

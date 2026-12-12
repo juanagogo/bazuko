@@ -201,7 +201,8 @@ export class DailyMissionSystem {
       if (reward.animo) stats.animo = Math.min(100, (stats.animo ?? 0) + reward.animo);
     }
 
-    this.game?.audio?.play?.('treasure');
+    if (mission.type === 'comedor') this.game?.audio?.play?.('treasure', 'comedor');
+    else this.game?.audio?.play?.('treasure');
 
     if (typeof window !== 'undefined') {
       const rewardText = reward.dinero ? ` +${cop(reward.dinero)}` : '';
