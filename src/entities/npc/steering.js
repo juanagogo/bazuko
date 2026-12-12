@@ -24,6 +24,7 @@
 // Solo aritmética sobre los vecinos de la rejilla (crowd.js): nada de memoria nueva por cuadro.
 
 import { hypot } from './hypot.js';
+import { PLAYER_RADIUS, PLAYER_SPEED_WALK } from '../../utils/constants.js';
 
 export const AVOID = {
   query: 6,          // m: vecinos que cuentan. Dos de frente a paso normal se ven unos 2,3 s antes de cruzarse
@@ -49,6 +50,7 @@ export const AVOID = {
   headOn: .25,       // m: con el otro tan centrado da igual por dónde: a la derecha
   centered: .05,     // m: lo mismo, con el otro ya encima (a menos de `faceOff`)
   runner: 2.6,       // m/s: desde aquí es alguien que viene corriendo
+  playerWalk: PLAYER_SPEED_WALK + .2, // admite la marcha normal del jugador y un poco de variación entre cuadros
   runnerRoom: 1.5,   // m que le abre a quien corre
   yieldTime: 1.2,    // s: un cruce así de cerca en el tiempo hace frenar a quien cede
   deadEnd: 4,        // s parado frente a alguien quieto, sin ningún lado libre: busca otro camino
@@ -126,7 +128,7 @@ const _seek = new Int32Array(32);
  * más con el jugador si le tiene recelo, y más con quien corre.
  */
 function roomWith(mind, npc, agent, fast) {
-  let want = AVOID.personal * 2 + (npc.stance === 'paraguas' ? AVOID.umbrella : 0) + (agent.stance === 'paraguas' ? AVOID.umbrella : 0);
+  let want = AVOID.personal * 2 + (npc.umbrellaOpen ? AVOID.umbrella : 0) + (agent.umbrellaOpen ? AVOID.umbrella : 0);
   if (agent.isPlayer && mind.playerRoom > want) want = mind.playerRoom;
   if (fast && AVOID.runnerRoom > want) want = AVOID.runnerRoom;
   return want;
@@ -367,7 +369,11 @@ function formNeck(mind, npc, grid, fx, fz, speed, still, along, sl, want, other)
   // quien ya espera ahí no cuente como metido).
   const mineIn = along < AVOID.neckHold - .1, theirsIn = oAlong < AVOID.neckHold - .1;
   let first, queued = false;
-  if (mineIn !== theirsIn) first = mineIn;
+  // Si el jugador acaba de cortarles el paso y solo a uno le queda sitio para
+  // recuperar la separación con un paso atrás, el otro ya tiene que pasar.
+  const committed = AVOID.enough - AVOID.backMax;
+  if (still.isPlayer && (along < committed) !== (oAlong < committed)) first = along < committed;
+  else if (mineIn !== theirsIn) first = mineIn;
   else if (inQueue(om, npc, still)) { first = true; queued = true; }
   else if (inQueue(mind, other, still)) { first = false; queued = true; }
   else first = mineAt < theirsAt - AVOID.neckTie ? true : theirsAt < mineAt - AVOID.neckTie ? false : mind.id > om.id;
@@ -412,12 +418,27 @@ function yieldNeck(mind, npc, grid, fx, fz, speed, closeAhead) {
   // Una vez que empezó a meterse detrás del quieto termina de hacerlo, aunque el paso lo haya arrimado un poco: a medio
   // camino quedaría atravesado en el lado por donde pasa el otro.
   if (along >= AVOID.neckHold) mind.neckLine = true;
-  const inLine = mind.neckLine && along >= AVOID.neckHold - .3;
+  // Si el jugador cambió de sitio mientras le pasaban, el acuerdo puede
+  // empezar ya dentro del paso. Basta con tener sitio por delante para
+  // apartarse. Si faltan unos centímetros y el otro frenó, los recupera.
+  const inLine = s.isPlayer ? along >= AVOID.enough : mind.neckLine && along >= AVOID.neckHold - .3;
   mind.wantSide = inLine ? fit(mind, clamp(sl, sideLimit(mind, s))) : mind.side;
+  const left = (s.position.x - other.position.x) * om._segX + (s.position.z - other.position.z) * om._segZ;
+  if (s.isPlayer && om.blockedFor > AVOID.standoff) {
+    if (!inLine && along > AVOID.enough - AVOID.backMax) mind.backOff = true;
+    // Un puesto junto a la salida puede obligar al otro a volver al centro
+    // en cuanto rebase al jugador. Termina de hacerle sitio donde quepa.
+    if (inLine && left < 0) {
+      const opposite = (other.position.x - npc.position.x) * -fz + (other.position.z - npc.position.z) * fx + mind.side;
+      if (Math.abs(opposite - mind.wantSide) < AVOID.enough) {
+        const away = opposite + (opposite > mind.side ? -1 : 1) * AVOID.enough;
+        if (Math.abs(away) <= sideLimit(mind, s) && mind.roomFor(away) && mind.sidewalkFor(away, 1)) mind.wantSide = away;
+      }
+    }
+  }
   // Mientras se corre sigue dando pasos cortos: cuenta con eso para no pasarse del punto donde espera.
   const toHold = along - AVOID.neckHold - .3 * Math.abs(mind.wantSide - mind.side);
-  const theirsAt = ((s.position.x - other.position.x) * om._segX + (s.position.z - other.position.z) * om._segZ + AVOID.neckHold) /
-    Math.max(.3, other.walkSpeed ?? speed);
+  const theirsAt = (left + AVOID.neckHold) / Math.max(.3, other.walkSpeed ?? speed);
   let pace = 0;
   if (toHold > 0) {
     const late = theirsAt > 0 ? toHold / (speed * theirsAt) : 1;
@@ -461,13 +482,22 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
     if (!fast && d2 > AVOID.query * AVOID.query && !(agent.isPlayer && mind.playerRoom > 0)) continue;
     if (Math.abs(agent.position.y - npc.position.y) > 1.5) continue; // otro piso: el tablero, una escalera
     const d = Math.sqrt(d2);
+    const touch = AVOID.body + (agent.isPlayer ? PLAYER_RADIUS : AVOID.body);
     const touching = d < AVOID.body * 2;
     const along = rx * fx + rz * fz, lat = rx * -fz + rz * fx; // lat: + = le queda a la derecha
     const front = along / d;
     if (front < AVOID.ahead && !touching) continue;
     // Alguien encima y en su camino: se detiene, pase lo que pase con la cuenta.
-    const facing = d < AVOID.stop && front > .4 && Math.abs(lat) < AVOID.body * 2;
-    if (facing) { closeAhead = true; if (grid.speed[i] <= .3) closeStill = true; }
+    // Dentro del paso habitual puede rematar el avance de lado. Ya por
+    // fuera de él, debe frenar antes de quedar entre el jugador y el borde.
+    const stopWidth = agent.isPlayer && Math.abs(mind.side) > AVOID.maxSide ? touch : AVOID.body * 2;
+    const facing = d < AVOID.stop && front > .4 && Math.abs(lat) < stopWidth;
+    if (facing) {
+      closeAhead = true;
+      if (grid.speed[i] <= .3) closeStill = true;
+      // El último tramo de la frenada tampoco puede caer dentro del vecino.
+      if (agent.mind && d < AVOID.body * 2 + speed * dt * mind.pace) mind.pace = 0;
+    }
     const ovx = grid.vx[i], ovz = grid.vz[i], oSpeed = grid.speed[i];
     const want = roomWith(mind, npc, agent, fast);
     const isStill = !fast && stillAt(grid, i);
@@ -514,17 +544,28 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
         // queda con qué (no lo roza al cruzar) y por su lado no pasa ni justo.
         const limit = sideLimit(mind, agent);
         stay = along < AVOID.stop && Math.abs(lat) >= AVOID.centered ? (lat < 0 ? 1 : -1) : 0;
-        if (stay && along >= AVOID.body * 2 + .06 && Number.isNaN(squeezeSide(mind, lat + mind.side, want, limit, stay, true, agent))) stay = 0;
+        if (stay && along >= touch + .06 && Number.isNaN(squeezeSide(mind, lat + mind.side, want, limit, stay, true, agent))) stay = 0;
         prefer = agent === mind.neckStill && mind.neckFirst ? mind.neckDir : mind.sideLockAgent === agent ? mind.roundSign : 0;
         pass = passSide(mind, lat + mind.side, want, limit, stay || prefer, agent);
         if (stay && !((pass - lat - mind.side) * stay > 0)) {
           let most = fit(mind, clamp(lat + mind.side + stay * want, limit));
           // Si ni así le pasa sin rozarlo (se le metió al lado), se corre un poco más de la cuenta, si el andén da.
-          if ((most - lat - mind.side) * stay < AVOID.squeeze) {
-            const more = clamp(lat + mind.side + stay * AVOID.squeeze, limit + AVOID.extraSide);
+          // Entre peatones bastan 62 cm. Al jugador le hacen falta 67 cm
+          // incluso de perfil. Si invadió el paso cuando el peatón ya iba
+          // pasando, deja acabar por fuera solo si el andén sigue despejado.
+          const minimum = agent.isPlayer ? AVOID.enough : AVOID.squeeze;
+          if ((most - lat - mind.side) * stay < minimum) {
+            const outside = agent.isPlayer ? Math.max(limit + AVOID.extraSide, AVOID.maxSide + minimum) : limit + AVOID.extraSide;
+            const more = clamp(lat + mind.side + stay * minimum, outside);
             if (mind.roomFor(more) && mind.sidewalkFor(more, 1)) most = more;
           }
-          pass = stay > 0 ? Math.max(mind.side, most) : Math.min(mind.side, most);
+          // Un puesto puede cerrar incluso ese paso exterior. Una vez parado,
+          // puede usar el otro lado que passSide ya comprobó, si sigue en andén.
+          const edge = stay > 0 ? Math.max(mind.side, most) : Math.min(mind.side, most);
+          if (agent.isPlayer && along > 0 && mind.blockedFor > AVOID.standoff && !Number.isNaN(pass) &&
+              ((edge - lat - mind.side) * stay < minimum || !mind.sidewalkFor(edge, along + minimum)) &&
+              mind.sidewalkFor(pass, 1)) stay = 0;
+          else pass = edge;
         }
         // Y si ya no lo tiene por delante (va a su lado): sigue andando por ahí.
         beside = stay !== 0 && !facing;
@@ -598,7 +639,10 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
   mind.dodging = runner;
   mind.yielding = false;
   mind.passing = false;
-  mind.backOff = false;
+  // Si ya empiezan hombro con hombro, uno recupera unos centímetros de
+  // separación antes de apartarse. Cede el mismo que en el desempate.
+  mind.backOff = closeAhead && !runner && !sameWay && !!blocker?.mind && mind.id < blocker.mind.id &&
+    near < AVOID.closeRoom && (mind.backed > 0 || near <= 2 * AVOID.body + 1e-7);
   mind.cramped = false;
   mind.rounding = false;
   mind.brisk = false;
@@ -677,6 +721,14 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
       }
     }
   }
+  // Al rebasar al jugador puede quedar por fuera de su línea habitual. Si
+  // vuelve ya, le corta el paso a quien le hizo sitio. Conserva su lado
+  // hasta pasarlo. Un obstáculo delante sigue teniendo prioridad en aim().
+  if (blocker === mind.neckWith && mind.neckFirst && mind.neckStill?.isPlayer) {
+    const lat = (blocker.position.x - px) * -fz + (blocker.position.z - pz) * fx;
+    const gap = (lat < 0 ? 1 : -1) * (target - mind.side - lat);
+    if (Math.abs(mind.side) > limit || gap < Math.min(Math.abs(lat), AVOID.squeeze)) target = mind.side;
+  }
   // Frente a frente y trabados: el desempate (ver arriba). Solo entre dos que se tienen el uno al otro por delante, y
   // no entre dos que ya tienen un acuerdo de cuello.
   const other = blocker.mind;
@@ -699,7 +751,10 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
       // Cede: se queda donde está y no avanza hasta que el otro pase (si al otro no le cabe correrse, se aparta él
       // también, para el lado contrario); con el otro encima, se echa un poco atrás.
       mind.yielding = true;
-      if (!other.cramped) target = mind.side;
+      // Puede haber sitio en el andén y aun así no poder dar el paso porque el
+      // jugador quedó entre ambos. Si siguen parados, ayudan los dos.
+      const wedged = mind.blockedFor > AVOID.wedged && other.blockedFor > AVOID.wedged && Math.abs(lat) < AVOID.enough;
+      if (!other.cramped && !wedged) target = mind.side;
       mind.backOff = near < AVOID.closeRoom;
       mind.wantSide = target;
       mind.wantPace = 0;
@@ -773,11 +828,19 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
     mind.yielding = true;
     pace = Math.min(1, Math.max(0, ((group >= 2 ? gNear : near) - AVOID.groupWait) / .8));
   }
-  if (closeAhead && !runner) pace = 0;
+  // Al cambiar de lado, gana espacio para cruzar frente al jugador. Evita
+  // que el avance normal deshaga ese paso atrás en el mismo cuadro.
+  if (blocker.isPlayer && blockerIsStill && group < 2 && mind.blockedFor > AVOID.standoff &&
+      passAlong > 0 && passAlong < PLAYER_RADIUS + AVOID.body + .06 &&
+      (target - passLat) * (mind.side - passLat) < 0) mind.backOff = true;
+  if ((closeAhead && !runner) || mind.backOff) pace = 0;
   // Trabado: frenado del todo. Ceder a quien se mueve o esperar el turno en un hueco no cuenta. El reloj sirve para el
   // desempate (`standoff`) y, si el que estorba está quieto, para buscar otro camino (`deadEnd`).
   mind.blockerStill = blockerSpeed <= .3;
-  stuckClock(mind, pace < .25 && !turn && !(mind.yielding && !mind.blockerStill), dt, px, pz);
+  // Si el puesto cortó el paso corregido, también cuenta el tiempo que
+  // lleva parado aunque creyera que todavía podía avanzar.
+  const slideBlocked = blocker.isPlayer && mind.slideBlockedFrame === mind.system.frame - 1;
+  stuckClock(mind, (pace < .25 || slideBlocked) && !turn && !(mind.yielding && !mind.blockerStill), dt, px, pz);
   // Con el otro ya encima, o si con el paso suave ya no alcanza a correrse antes de cruzarse, se corre con decisión.
   mind.brisk = !runner && (near < AVOID.faceOff || urgent < Math.abs(target - mind.side) / AVOID.sideRate + .3);
   mind.wantSide = target;
@@ -843,17 +906,24 @@ const _near = new Int32Array(32);
  * puede.
  */
 export function sideStepRoom(grid, npc, dx, dz) {
-  const px = npc.position.x, pz = npc.position.z, touch = AVOID.body * 2, reach = touch + AVOID.touchRoom;
+  const px = npc.position.x, pz = npc.position.z, reach = PLAYER_RADIUS + AVOID.body + AVOID.touchRoom;
   const n = grid.query(px, pz, reach, _near);
   let part = 1;
   for (let k = 0; k < n; k++) {
     const i = _near[k], agent = grid.agents[i];
-    if (agent === npc || !agent || grid.speed[i] > AVOID.runner) continue;
+    if (agent === npc || !agent || !agent.isPlayer && grid.speed[i] > AVOID.runner) continue;
     if (Math.abs(agent.position.y - npc.position.y) > 1.5) continue;
     const rx = agent.position.x - px, rz = agent.position.z - pz, d2 = rx * rx + rz * rz;
-    if (d2 >= reach * reach || d2 < 1e-8) continue;
+    const touch = AVOID.body + (agent.isPlayer ? PLAYER_RADIUS : AVOID.body);
+    if (d2 >= (touch + AVOID.touchRoom) ** 2 || d2 < 1e-8) continue;
     // Lo acerca si el paso va hacia él (a menos de unos 70°): con alguien justo delante, un paso de lado no lo acerca.
     const d = Math.sqrt(d2), toward = rx * dx + rz * dz;
+    if (agent.isPlayer && toward > 0) {
+      part = Math.min(part, Math.max(0, d * (d - touch) / toward));
+      // Al dar un paso atrás ya frena el avance. Con la cápsula despejada,
+      // frenar además el pie de lado lo dejaba casi inmóvil junto al jugador.
+      if (npc.mind?.backOff) continue;
+    }
     if (toward <= .35 * d * Math.sqrt(dx * dx + dz * dz)) continue;
     const room = (d - touch) / AVOID.touchRoom;
     if (room < part) part = room > 0 ? room : 0;
@@ -891,17 +961,19 @@ export function approach(current, target, rate, dt) {
  * ¿Lo va a llevar por delante alguien que corre? Para quien está parado: devuelve el sentido (+1/−1, sobre la
  * perpendicular a la carrera) en que se aparta, o 0 si no hace falta. `out` recibe la dirección de escape.
  */
-export function runnerThreat(px, pz, ax, az, vx, vz, out) {
+export function runnerThreat(px, pz, ax, az, vx, vz, out, walking = false) {
   const speed = hypot(vx, vz);
-  if (speed < AVOID.runner) return 0;
+  if (speed < (walking ? .8 : AVOID.runner)) return 0;
   const rx = px - ax, rz = pz - az; // uno respecto al que corre
   const ux = vx / speed, uz = vz / speed;
   const along = rx * ux + rz * uz;
   if (along < 0 || along > speed * AVOID.yieldTime + .5) return 0; // ya pasó, o le falta mucho
   const lateral = rx * -uz + rz * ux; // + = uno queda a la derecha del que corre
-  if (Math.abs(lateral) > AVOID.runnerRoom) return 0;
+  // A quien anda solo se le abre paso si de verdad viene a tropezarse.
+  if (Math.abs(lateral) > (walking ? .57 : AVOID.runnerRoom)) return 0;
   const sign = lateral >= 0 ? 1 : -1;
   out.x = -uz * sign; out.z = ux * sign;
-  out.need = AVOID.runnerRoom - Math.abs(lateral);
+  out.offset = Math.abs(lateral);
+  out.need = (walking ? .96 : AVOID.runnerRoom) - out.offset;
   return sign;
 }

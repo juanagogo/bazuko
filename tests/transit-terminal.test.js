@@ -6,6 +6,7 @@ import { BUS_DOOR_Z, BUS_DOOR_WIDTH } from '../src/world/bogota/BusBody.js';
 import { Bogota } from '../src/world/districts/Bogota.js';
 import { BusService, doorOpening } from '../src/world/bogota/BusService.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+import { CameraRig } from '../src/core/Camera.js';
 import { southBusPathX } from '../src/world/bogota/Colpatria.js';
 import { viaductSurface } from '../src/world/bogota/ColpatriaViaduct.js';
 import { STREET_X, STREET_Z } from '../src/world/bogota/StreetLayout.js';
@@ -24,6 +25,55 @@ test('la estación propia permite recorrer la plataforma desde la rampa sin pare
   assert.equal(terminalGroundHeight(75,-30),.92);
   assert.equal(terminalGroundHeight(78.5,-30),.02);
   assert.ok(Math.abs(terminalGroundHeight(75,-58)-.02)<1e-8);
+});
+
+test('la cámara habitual conserva el paso visual bajo el techo y recupera el ángulo al salir', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener() {} };
+  try {
+    const station = buildTransitTerminal({ asphalt: new THREE.MeshStandardMaterial() });
+    const ceiling = station.userData.cameraCeiling;
+    const collisions = new CollisionSystem();
+    collisions.colliders.push(...station.userData.colliders);
+    const release = collisions.addCameraCeiling(ceiling);
+    const rig = new CameraRig(new THREE.Scene(), { addEventListener() {} });
+    const player = new THREE.Vector3();
+    const follow = z => {
+      const x = TERMINAL.x;
+      player.set(x, terminalGroundHeight(x, z), z);
+      rig.follow(player, 0, collisions);
+      return rig.camera.position.y;
+    };
+    rig.yaw = 0;
+    let previousY = follow(-6);
+    for (let step = 1; step <= 150; step++) {
+      const y = follow(-6 - step * .1);
+      assert.ok(Math.abs(y - previousY) < .06, `salto de cámara de ${y - previousY} m`);
+      previousY = y;
+    }
+    assert.ok(previousY < ceiling.max.y - .1);
+    assert.equal(rig.pitch, .22);
+    assert.equal(rig._armDistance, 5.5);
+
+    for (const yaw of [Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      rig.yaw = yaw;
+      rig._snap = true;
+      assert.ok(follow(-22) < ceiling.max.y - .1);
+      assert.ok(rig._armDistance >= 1, 'la cámara de espaldas y costado conserva distancia al cuerpo');
+    }
+    rig.yaw = Math.PI;
+    rig._snap = true;
+    follow(-6);
+    assert.ok(Math.abs(rig.camera.position.y - (player.y + rig.lookOffset.y + 5.5 * Math.sin(.22))) < 1e-6);
+    rig.mode = 'isometric';
+    rig._snap = true;
+    assert.equal(follow(-22), 16 + TERMINAL.platformY);
+    release();
+    assert.equal(collisions.cameraCeilings.size, 0);
+    station.userData.dispose();
+  } finally {
+    globalThis.window = previousWindow;
+  }
 });
 
 test('dos buses recorren sentidos contrarios, paran cuatro segundos y respetan sus carriles', () => {
@@ -48,7 +98,7 @@ test('ambas carrocerías caben en el puente y los dos colliders conservan orient
   const collisions=new CollisionSystem();
   for(let z=28;z<300;z+=.5) {
     for(const bus of buses) {
-      bus.position.z=z;bus._alignToGround();const h=bus.heading;
+      bus.position.z=z;bus.update(0);const h=bus.heading;
       for(const along of [-bus.length/2,0,bus.length/2])for(const side of [-bus.width/2,bus.width/2]) {
         const x=bus.position.x+h.x*along-h.z*side,wz=z+h.z*along+h.x*side;
         assert.notEqual(viaductSurface(x,wz),null,`${bus.direction}: ${x}, ${wz}`);
@@ -66,7 +116,7 @@ test('los buses contrarios pueden cruzarse en las curvas sin superponer sus caja
   const collisions=new CollisionSystem();
   for(let z=100;z<230;z+=2)for(let offset=-20;offset<=20;offset+=2) {
     buses[0].position.z=z;buses[1].position.z=z+offset;
-    buses.forEach(b=>b._alignToGround());collisions.setVehicles([],buses);
+    buses.forEach(b=>b.update(0));collisions.setVehicles([],buses);
     const [a,b]=collisions.dynamicColliders.map(e=>e.obb),gap=b.center.clone().sub(a.center);
     let separated=false;
     for(const axis of [a.axes[0],a.axes[2],b.axes[0],b.axes[2]]) {
@@ -90,12 +140,14 @@ test('la estación no agrega luces, cabe en su presupuesto y se enciende de noch
   assert.ok(own.length <= 40, `llamadas de dibujo: ${own.length}`);
   assert.ok(triangles < 40000, `triángulos: ${triangles}`);
   const named = name => own.find(mesh => mesh.name === `Estación: ${name}`);
-  assert.equal(named('pools').visible, false);
-  model.userData.setNight(true);
+  // Los charcos de luz se apagan por material: la malla sigue en la estación de día y de noche.
   assert.equal(named('pools').visible, true);
+  assert.equal(named('pools').material.visible, false);
+  model.userData.setNight(true);
+  assert.equal(named('pools').material.visible, true);
   assert.ok(named('signs').material.emissiveIntensity > .5);
   model.userData.setNight(false);
-  assert.equal(named('pools').visible, false);
+  assert.equal(named('pools').material.visible, false);
   model.userData.setWetness(1);
   assert.ok(named('slab').material.roughness < .6);
   let disposed = 0;
@@ -246,27 +298,28 @@ test('el bus detenido en su carril no toca el muro ni deja al jugador sin salida
   const { collisions } = stationOnMap();
   const route = new Bogota().getBusRoute();
   const buses = [new BusService(route), new BusService({ ...route, x: TERMINAL.southLane, pathX: southBusPathX, startZ: route.endZ, endZ: route.startZ })];
-  for (const bus of buses) { bus.position.z = TERMINAL.z; bus._alignToGround(); }
+  for (const bus of buses) { bus.position.z = TERMINAL.z; bus.update(0); }
   collisions.setVehicles([], buses);
   for (const bus of buses) {
     const side = bus.position.x + (bus.position.x > TERMINAL.x ? -1 : 1) * bus.width / 2;
     assert.ok(side > 77.02 || side < 72.98, `la caja del bus pisa el muro: ${side}`);
   }
-  // Atrapado entre el bus y el muro: el empujón lo saca y puede seguir caminando por donde venga.
-  const walk = (position, dx, dz, steps) => {
-    for (let i = 0; i < steps; i++) {
-      position = collisions.resolveMove(position, new THREE.Vector3(dx, 0, dz));
-      position.y = terminalGroundHeight(position.x, position.z);
-    }
-    return position;
+  const walk = (position, dx, dz) => {
+    collisions.resolveMove(position, new THREE.Vector3(dx, 0, dz), .4, position);
+    position.y = terminalGroundHeight(position.x, position.z);
   };
-  // La peor franja está contra las bancas, donde banca y muro se prohibían la salida la una a la otra.
+  // Entre el bus y el vidrio cabe menos que el diámetro de la persona. Puede salir
+  // por la punta del bus y entrar a la isla por su rampa, siempre del lado correcto del vidrio.
   for (const startX of [77.45, 72.55]) for (const z of [-33, -30.1, -29.5, -21]) {
-    const toAisle = Math.sign(TERMINAL.x - startX) * .1;
-    const out = [.1, -.1].some(dz => {
-      const pushed = walk(new THREE.Vector3(startX, .02, z), 0, dz, 40);
-      return Math.abs(walk(pushed, toAisle, 0, 14).x - TERMINAL.x) < 1;
-    });
-    assert.ok(out, `sin salida desde ${startX},${z}`);
+    const p = new THREE.Vector3(startX, .02, z), side = Math.sign(startX - TERMINAL.x);
+    const dz = z < TERMINAL.z ? -.1 : .1, clear = dz < 0 ? -60 : 0;
+    walk(p, 0, 0);
+    for (let i = 0; i < 360 && (clear - p.z) * dz > 0; i++) {
+      assert.ok((p.x - TERMINAL.x) * side >= 2.4, 'el bus no introduce al peatón en el vidrio');
+      walk(p, 0, dz);
+    }
+    assert.ok((clear - p.z) * dz <= 0, `no alcanzó la rampa desde ${startX},${z}`);
+    for (let i = 0; i < 24; i++) walk(p, -.1 * side, 0);
+    assert.ok(Math.abs(p.x - TERMINAL.x) < .2, 'entra por el paso abierto');
   }
 });

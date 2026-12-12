@@ -164,6 +164,14 @@ body:has(#menu[data-momento]:not([hidden])) > .loot-toast { display: none; }
   animation: zona-baja .3s cubic-bezier(.2, .9, .3, 1.04);
 }
 @keyframes zona-baja { from { transform: translateY(-20vh); opacity: 0; } to { transform: none; opacity: 1; } }
+/* Con la misión arriba, el cartel ya nace debajo y no cruza las dos líneas de texto. */
+@media (min-width: 900px) {
+  body:has(#mision:not([hidden])) #zona-cartel {
+    top: max(12vh, calc(78px + var(--safe-t, 0px)));
+    animation-name: zona-aparece;
+  }
+}
+@keyframes zona-aparece { from { transform: translateY(6px) scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
 /* En escritorio, centrado entre la columna de avisos de la izquierda (hasta min(440px, 30vw)) y la plata (292px): no pasa
    de ninguna de las dos, con 2px de aire, y si no cabe parte en dos o tres líneas. Los nombres largos van con letra más chica.
    Por debajo de 1127px de ancho el cartel llega sobre el radar (que termina en 360px), y en dos o tres líneas lo alcanza

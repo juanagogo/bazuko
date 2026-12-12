@@ -5,6 +5,34 @@ import { Bogota } from '../src/world/districts/Bogota.js';
 import { BusService } from '../src/world/bogota/BusService.js';
 import { viaductSurface } from '../src/world/bogota/ColpatriaViaduct.js';
 import { CARACAS } from '../src/world/bogota/StreetLayout.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+
+test('la troncal queda libre mientras se espera el relevo invisible y vuelve a tener un bus sólido al aparecer', () => {
+  const route = new Bogota().getBusRoute();
+  const bus = new BusService(route);
+  const collisions = new CollisionSystem();
+  const player = bus.position.clone();
+  player.z += 5 * bus.direction;
+  for (let i = 0; i < 4; i++) bus.update(.25, { player });
+  assert.equal(bus.group.visible, false);
+  assert.equal(bus.position.z, route.startZ);
+  collisions.setVehicles([], bus);
+  assert.equal(collisions.dynamicColliders.length, 0);
+
+  bus.update(.25);
+  assert.equal(bus.group.visible, true);
+  collisions.setVehicles([], bus);
+  assert.equal(collisions.dynamicColliders[0].vehicle, bus);
+  assert.ok(collisions.dynamicColliders[0].box.containsPoint(bus.position.clone().add(new THREE.Vector3(0, 1, 0))));
+
+  // También retira la caja ya registrada cuando el servicio completa la vuelta y regresa al relevo.
+  bus.position.z = route.endZ;
+  bus.servedStation = true;
+  bus.update(.05);
+  assert.equal(bus.group.visible, false);
+  collisions.setVehicles([], bus);
+  assert.equal(collisions.dynamicColliders.length, 0);
+});
 
 test('el bus completo recorre la troncal sin invadir estación, separadores, andenes ni muros', () => {
   const city = new Bogota(), map = city._layout(), route = city.getBusRoute();

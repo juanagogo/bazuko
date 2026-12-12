@@ -4,6 +4,7 @@ import * as THREE from 'three';
 
 globalThis.window ??= new EventTarget();
 const { Car } = await import('../src/entities/Car.js');
+const { Shop } = await import('../src/entities/Shop.js');
 const { InteractionSystem } = await import('../src/systems/InteractionSystem.js');
 const { StealSystem, CONFIG } = await import('../src/features/steal.js');
 const { CAR_COOLDOWN, INTERACT_RANGE } = await import('../src/utils/constants.js');
@@ -33,6 +34,46 @@ function parkedCar(options = {}) {
 
 // Parado a 1,3 m del centro, frente a la puerta del carro.
 const beside = () => new THREE.Vector3(0, 0, 1.3);
+
+test('el propio carro deja libres E y Q incluso junto al retrovisor', () => {
+  const car = parkedCar(), player = beside();
+  const { interaction, frame } = scene({ player, targets: [car] });
+  interaction.isOwnCar = target => target === car;
+  let guarded = 0;
+  interaction.street = { guardCar() { guarded++; } };
+  frame('KeyE');
+  frame('KeyQ');
+  same(interaction.currentTarget, null);
+  assert.equal(car.used, false);
+  assert.equal(guarded, 0);
+  interaction.isOwnCar = () => false;
+  frame();
+  same(interaction.currentTarget, car);
+  car.dispose();
+});
+
+test('el cliente que llega a La Esquinita puede comprar aunque haya otro carro al borde del andén', () => {
+  const car = parkedCar(), player = new THREE.Vector3(0, .12, -1.25);
+  const shop = new Shop(new THREE.Scene(), new THREE.Vector3(0, 0, player.z - 1.45));
+  const { interaction, frame } = scene({ player, targets: [car, shop] });
+  assert.ok(car.interactDistance(player) < shop.position.distanceTo(player));
+  assert.equal(shop.acceptsGpsArrival(player, car), false);
+  frame();
+  same(interaction.currentTarget, shop);
+  assert.equal(shop.acceptsGpsArrival(player, interaction.currentTarget), true);
+  let opened;
+  const open = e => { opened = e.detail?.target; };
+  window.addEventListener('open-shop', open);
+  try { frame('KeyE'); } finally { window.removeEventListener('open-shop', open); }
+  same(opened, shop);
+  assert.equal(car.used, false);
+  player.z = shop.position.z + INTERACT_RANGE + .01;
+  assert.ok(shop.interactDistance(player) > INTERACT_RANGE, 'sin ampliar el alcance de compra');
+  player.z = shop.position.z - 1.45;
+  assert.equal(shop.acceptsGpsArrival(player, shop), false);
+  car.dispose();
+  shop.dispose();
+});
 
 test('con una persona más cerca que el carro, el aviso y la E son del cosquilleo', () => {
   const car = parkedCar(), player = beside(), npc = { position: player.clone().add(new THREE.Vector3(.6, 0, 0)) };

@@ -39,6 +39,13 @@ test('un solo retazo: gana lo más urgente y no salta entre dos parecidos', () =
   assert.equal(masUrgente({ salud: 100, sed: 90, hambre: 90, energia: 5 }).orden, 'Busco dónde dormir');
 });
 
+test('al descansar en la banca ya no pide buscar cama, pero conserva las otras urgencias', () => {
+  const stats = { salud: 100, sed: 90, hambre: 90, energia: 5 };
+  assert.equal(masUrgente(stats, 'energia', true), null);
+  assert.equal(masUrgente({ ...stats, hambre: 18 }, 'energia', true).id, 'hambre');
+  assert.equal(masUrgente(stats, null, false).id, 'energia');
+});
+
 test('cada necesidad que puede ser crítica tiene su orden', () => {
   for (const id of ['salud', 'hambre', 'sed', 'energia', 'higiene', 'animo', 'vicio', 'calor']) assert.ok(NEED_ORDEN[id], id);
 });
