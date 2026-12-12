@@ -12,6 +12,7 @@ import { wearWeapon } from './WeaponWear.js';
 import { resolveTrip, travelMinutes, PASAJE } from './Transit.js';
 import { HOGAR, checkIn, checkOut, hasRoom, isOpen, nightEffects } from './Shelter.js';
 import { isFreeSpot } from '../world/bogota/streetLifePlaces.js';
+import { alResguardo } from './ExposicionLluvia.js';
 
 export const PILA = {
   higiene: 35,
@@ -71,17 +72,19 @@ export class StreetLife {
     return vendors.some((v) => Math.hypot(v.position.x - pos.x, v.position.z - pos.z) < radius);
   }
 
-  _onFight({ hits = [], weapon = null } = {}) {
+  _onFight({ attacker, hits = [], results, weapon = null } = {}) {
     const player = this.game.player;
+    if (attacker && attacker !== player) return;
     if (weapon && weapon !== 'punos') this._wear(weapon);
+    const civiles = results ? results.filter(resultado => !resultado.wasAggressor).map(resultado => resultado.target) : hits;
     let habitante = false, vendedor = false;
-    for (const npc of hits) {
+    for (const npc of civiles) {
       if (npc?.isVendor) vendedor = true;
       else if (npc?.person?.arquetipo === 'habitante') habitante = true;
     }
     if (habitante) this._fama('pegarHabitante');
     if (vendedor) this._fama('pegarVendedor');
-    else if (hits.length && player && this.nearVendor(player.position)) this._fama('pegarCercaChaza');
+    else if (civiles.length && player && this.nearVendor(player.position)) this._fama('pegarCercaChaza');
   }
 
   _onRobbed({ npc } = {}) {
@@ -196,9 +199,10 @@ export class StreetLife {
   useBottle() {
     const g = this.game;
     const pila = this.pilaCerca();
-    const lluvia = (g.weather?.isRaining && (g.weather.rainIntensity ?? 1) >= LLUVIA_MIN) ? g.weather.rainIntensity : 0;
-    if (!pila && !lluvia) {
-      toast('La botella está vacía. Se llena con lluvia fuerte o en una pila pública del parque.', 'info');
+    const lluvia = g.weather?.isRaining && (g.weather.rainIntensity ?? 1) >= LLUVIA_MIN;
+    if (!pila && (!lluvia || alResguardo(g.player, g.world?.active))) {
+      toast(lluvia ? 'Aquí estoy bajo techo. Para llenar la botella tengo que salir a la lluvia.'
+        : 'La botella está vacía. Se llena con lluvia fuerte o en una pila pública del parque.', 'info');
       return false;
     }
     return this.fillBottle(pila ? 'pila' : 'lluvia');
@@ -258,6 +262,7 @@ export class StreetLife {
   /** Hace el viaje elegido en la ventana de la estación. Devuelve el resultado de `resolveTrip`. */
   travel(from, to, { modo, pedir = false }) {
     const g = this.game;
+    if (g.transitRide?.active || g._traveling) return { ok: false, motivo: 'viajando' };
     const result = resolveTrip({
       modo, pedir, dinero: g.stats.dinero, buscado: g.steal?.buscado ?? 0,
       malOlor: g.stats.tieneMalOlor?.() ?? g.stats.higiene < 30,
@@ -277,11 +282,13 @@ export class StreetLife {
     g.stats.dinero += result.ganado;
     const minutos = travelMinutes(from, to);
     this.guard.cancel();
-    g.relocatePlayer?.(this.arrivalSpot(to), { minutes: minutos, fade: true });
     const partes = [`Llegué a ${to.name} en ${minutos} min.`];
     if (pedir) partes.push(result.ganado > 0 ? `Pidiendo en el vagón me dieron ${cop(result.ganado)}.` : 'Pedí en el vagón, pero nadie me dio nada.');
-    toast(partes.join(' '), result.ganado > 0 ? 'sell' : 'info');
-    window.dispatchEvent(new CustomEvent('transit-trip', { detail: { from: from.id, to: to.id, modo, ganado: result.ganado } }));
+    const onArrival = () => {
+      toast(partes.join(' '), result.ganado > 0 ? 'sell' : 'info');
+      window.dispatchEvent(new CustomEvent('transit-trip', { detail: { from: from.id, to: to.id, modo, ganado: result.ganado } }));
+    };
+    g.relocatePlayer?.(this.arrivalSpot(to), { minutes: minutos, fade: true, trip: { from, to, onArrival } });
     return result;
   }
 
@@ -299,6 +306,8 @@ export class StreetLife {
 
   /** Por qué no puedo entrar ahora, o null si puedo. */
   hogarBlocked() {
+    // Game.sleep lo negaría después de entregar en la portería: con la tomba encima ni se entra.
+    if (this.game.traffic?.inPursuit) return 'persecucion';
     const c = this.game.clock;
     if (!isOpen(c.hour)) return 'cerrado';
     if (!hasRoom(c.day)) return 'lleno';

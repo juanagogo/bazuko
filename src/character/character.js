@@ -2,9 +2,16 @@ import * as THREE from 'three';
 import { PALETTES, DEFAULT_LOOK, normalizeLook } from './look.js';
 import { animationDamping } from './SecondaryMotion.js';
 import { ActionPose } from './ActionPose.js';
+import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
+import { BicyclePose } from './bicyclePose.js';
+import { BancaProcedural } from './bancaProcedural.js';
+import { fitBoarding } from './BoardingPose.js';
+import { fitDogPet } from './dogPetPose.js';
 import { airborneStride, hardLanding } from './jumpMotion.js';
 import { criticalSpring, spring } from './springs.js';
 import { createWeapon } from './props.js';
+import { createCarrySack } from './carrySack.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 import { createCigarette, puffReach, emberGlow } from './smoking.js';
 import { createPipe, createLighter, basucoReach, isLit, BASUCO } from './pipe.js';
 
@@ -75,7 +82,7 @@ function stripes() {
  * Personaje cabezón original de Rebusque, con piezas intercambiables
  * (pelo, barba, ropa, calzado, cabeza) sobre un esqueleto fijo. Mira hacia +Z.
  */
-export function createCharacter(initial = DEFAULT_LOOK) {
+export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null) {
   const M = {
     skin: lam('#d39a6d'),
     hair: lam('#1b1410'),
@@ -86,7 +93,6 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     shoe: lam('#1c1c1c'),
     sole: lam('#eeeeee'),
     hat: lam('#c0392b'),
-    sack: lam('#9b8a62'),
     white: new THREE.MeshBasicMaterial({ color: '#ffffff' }),
     iris: new THREE.MeshBasicMaterial({ color: '#3b2416' }),
     pupil: new THREE.MeshBasicMaterial({ color: '#0b0b0b' }),
@@ -127,8 +133,14 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     eyes.push(g);
   }
 
-  const sack = mesh(new THREE.SphereGeometry(0.22, 14, 10), M.sack, 0, 0.28, -0.27);
-  torso.add(sack);
+  const sack = createCarrySack('procedural', clothingMoisture);
+  // Una misma tela en todo el pantalón, con un tinte temporal en cada bota.
+  const bajos = clothingMoisture && withVisualRandom(() => [0, 1].map(() => ({
+    pantorrilla: M.bottom.clone(), zapato: M.shoe.clone()
+  })));
+  sack.mesh.position.y = .59;
+  torso.add(sack.mesh);
+  let carryLoad = 0;
 
   // esqueleto de brazos y piernas
   function armRig(side) {
@@ -198,6 +210,9 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     bulk = L.contextura === 'delgado' ? 0.86 : L.contextura === 'robusto' ? 1.2 : 1;
     const typeB = L.cuerpo === 'b';
     root.scale.setScalar(L.estatura);
+    sack.mesh.scale.set(bulk, 1, Math.sqrt(bulk));
+    sack.dress({ mochila: L.accesorios.includes('mochila'), wear: L.desgaste });
+    sack.update(0, carryLoad);
 
     // ---- torso ----
     clear(slots.torso);
@@ -205,6 +220,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     chest.scale.set((typeB ? 1.02 : 1.15) * bulk, 1, 0.85 * Math.sqrt(bulk));
     slots.torso.add(chest);
     const hipBand = mesh(new THREE.CylinderGeometry(0.19 * bulk * (typeB ? 1.12 : 1), 0.2 * bulk * (typeB ? 1.14 : 1), 0.12, 14), M.bottom, 0, 0.02, 0);
+    slots.hipBand = hipBand;
     slots.torso.add(hipBand);
     if (typeB) {
       for (const x of [-0.085, 0.085]) {
@@ -257,21 +273,26 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       const r = 0.085 * Math.sqrt(bulk) * (typeB ? 1.04 : 1);
       const shorts = L.abajo === 'pantaloneta';
       s.upper.add(capsule(r, 0.1, M.bottom));
-      s.lower.add(capsule(r * 0.94, 0.06, shorts ? M.skin : M.bottom));
+      const zapato = bajos?.[i].zapato ?? M.shoe;
+      if (bajos) {
+        bajos[i].pantorrilla.color.copy(M.bottom.color);
+        zapato.color.copy(M.shoe.color);
+      }
+      s.lower.add(capsule(r * 0.94, 0.06, shorts ? M.skin : bajos?.[i].pantorrilla ?? M.bottom));
       if (L.abajo === 'sudadera') {
         s.upper.add(mesh(new THREE.BoxGeometry(0.02, 0.2, 0.04), M.stripe, legs[i].side * r, -0.12, 0));
         s.lower.add(mesh(new THREE.BoxGeometry(0.02, 0.16, 0.04), M.stripe, legs[i].side * r * 0.94, -0.1, 0));
       }
       if (L.zapatos === 'tenis') {
-        const shoe = mesh(new THREE.BoxGeometry(0.15, 0.08, 0.25), M.shoe, 0, -0.23, 0.04);
+        const shoe = mesh(new THREE.BoxGeometry(0.15, 0.08, 0.25), zapato, 0, -0.23, 0.04);
         shoe.add(mesh(new THREE.BoxGeometry(0.155, 0.03, 0.255), M.sole, 0, -0.045, 0));
         s.shoe.add(shoe);
       } else if (L.zapatos === 'chanclas') {
         s.shoe.add(mesh(new THREE.BoxGeometry(0.13, 0.06, 0.22), M.skin, 0, -0.23, 0.04));
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.15, 0.025, 0.25), M.shoe, 0, -0.27, 0.04));
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.14, 0.02, 0.04), M.shoe, 0, -0.2, 0.08));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.15, 0.025, 0.25), zapato, 0, -0.27, 0.04));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.14, 0.02, 0.04), zapato, 0, -0.2, 0.08));
       } else {
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.16, 0.16, 0.25), M.shoe, 0, -0.2, 0.035));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.16, 0.16, 0.25), zapato, 0, -0.2, 0.035));
         s.shoe.add(mesh(new THREE.BoxGeometry(0.165, 0.035, 0.26), lam('#2a1d14'), 0, -0.275, 0.035));
       }
       // El zapato gira desde el tobillo, independiente de la espinilla.
@@ -382,6 +403,17 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     rightUpLeg: legs[1].hip, rightLeg: legs[1].knee,
     leftFoot: legs[0].foot, rightFoot: legs[1].foot };
   const actionPose = new ActionPose(ragdollRig, { procedural: true });
+  const hands = {};
+  for (const [i, side] of ['left', 'right'].entries()) {
+    const hand = new THREE.Object3D();
+    hand.name = `${side}Hand`;
+    hand.position.y = -.2; // centro de la mano dibujada en el antebrazo
+    arms[i].elbow.add(hand);
+    hands[side] = hand;
+  }
+  const bicyclePose = new BicyclePose(actionPose, { hands });
+  const benchPose = new BancaProcedural(bicyclePose, slots);
+  bicyclePose.wideBrim = look.cabeza === 'sombrero';
   let weapon = null, weaponId = null, disposed = false;
   function setWeapon(id) {
     if (weaponId === id) return;
@@ -389,11 +421,15 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     weaponId = id || null;
     weapon = createWeapon(weaponId);
     if (!weapon) return;
-    // La tabla del arma casera atravesaría el piso si colgara en línea con el antebrazo: va inclinada hacia adelante.
-    const long = weaponId === 'arma';
     weapon.object.position.set(0, -.2, 0);
-    weapon.object.rotation.set(long ? -.96 : 0, 0, Math.PI);
-    weapon.object.scale.setScalar(long ? 1 : 1.25);
+    if (weaponId === 'arma' || weaponId === 'cuchillo') {
+      // Esta mano esférica carece de muñeca. El objeto sale hacia delante y por fuera del pantalón.
+      weapon.object.rotation.set(-1.30, -.46, Math.PI, 'YXZ');
+      weapon.object.rotateY(1.44); // presenta la cara ancha al mirar desde el hombro o de costado
+    } else {
+      weapon.object.rotation.z = Math.PI;
+    }
+    weapon.object.scale.setScalar(weaponId === 'arma' ? 1 : 1.25);
     arms[1].elbow.add(weapon.object);
   }
 
@@ -429,9 +465,8 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     basucoProps = { pipe, lighter };
   }
 
-  function update(dt, { speed = 0, running = false, action = null, t = 0, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, smoke = null, basuco: pipeT = null, point = 0 } = {}) {
+  function update(dt, { speed = 0, running = false, action = null, t, stance = null, bench = null, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, combatGuard = false, troncoDirigido = false, smoke = null, basuco: pipeT = null, point = 0 } = {}) {
     if (disposed) return;
-    actionPose.restore();
     dt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     speed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
     if (action !== previousAction || (Number.isFinite(actionProgress) && actionProgress < previousProgress - .01)) actionTime = 0;
@@ -442,6 +477,11 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     idleTime += dt;
     const detached = movement.swimming || movement.grounded === false;
     const handsBlocked = detached || movement.landing > 0 || action === 'recibirGolpe' || action === 'dormir';
+    const seated = stance === 'banca' && bench?.player && (bench.rise ?? 0) < 1 &&
+      speed < .15 && !action && !handsBlocked && !attack && !combatGuard;
+    bicyclePose.restore();
+    benchPose.restore(seated);
+    actionPose.restore();
     const pipeAllowed = !handsBlocked && !attack && action !== 'golpear' && speed < .15 && pipeT != null;
     if (handsBlocked || attack || action === 'golpear' || pipeAllowed || point) smoke = null;
     if (!pipeAllowed) pipeT = null;
@@ -471,7 +511,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
         stepFoot = left <= right ? 1 : -1;
         step = Math.min(step * 1.8, airborneStride(Math.min(left, right), toGround, dt, movement.verticalVelocity, movement.launchSpeed > 0) * dt);
       }
-      phase = (phase + step) % (Math.PI * 2);
+      phase = movement.cartBacking || movement.guardBacking ? THREE.MathUtils.euclideanModulo(phase - step, Math.PI * 2) : (phase + step) % (Math.PI * 2);
       const s = Math.sin(phase);
       // La rodilla se recoge durante el paso de recuperación y cede al apoyar.
       const leftSwing = Math.max(0, -Math.cos(phase));
@@ -596,8 +636,17 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       case 'dormir':
         target.lie = 1;
         target.lean = target.twist = target.sway = 0;
-        target.legL = -.18; target.legR = -.28;
-        target.kneeL = .25; target.kneeR = .48;
+        if (movement.restSurface === 'colchonCorto') {
+          target.legL = -.47; target.legR = -.55;
+          target.kneeL = 1.82; target.kneeR = 1.72;
+        } else if (movement.restSurface) {
+          const cobija = movement.restSurface === 'colchon' ? .05 : 0;
+          target.legL = .30 - cobija; target.legR = .27 - cobija;
+          target.kneeL = .05; target.kneeR = .07;
+        } else {
+          target.legL = -.18; target.legR = -.28;
+          target.kneeL = .25; target.kneeR = .48;
+        }
         target.armLx = -.18; target.armRx = -.25;
         target.armLz = -.08; target.armRz = .08;
         target.elbL = -1.05; target.elbR = -.9;
@@ -626,6 +675,14 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       const lit = isLit(pipeT);
       basucoProps.lighter.setFlame(lit, pipeT ?? 0);
       basucoProps.pipe.setGlow(lit ? 0.6 + 0.4 * Math.sin((pipeT ?? 0) * 9) ** 2 : Math.max(0, 1 - ((pipeT ?? 0) - BASUCO.bend - BASUCO.light)));
+    }
+    const reply = movement.reply;
+    if (reply && !action && !attack && !handsBlocked && !combatGuard) {
+      target.headX = reply.pitch + reply.nod;
+      target.headY = reply.yaw;
+      target.armRx = lerp(target.armRx, -1.13, reply.hand);
+      target.armRz = lerp(target.armRz, -.45 + reply.wrist * .11, reply.hand);
+      target.elbR = lerp(target.elbR, -1.62, reply.hand);
     }
     const k = animationDamping(dt, 12);
     for (const key of Object.keys(pose)) pose[key] = lerp(pose[key], target[key], k);
@@ -658,7 +715,11 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     body.rotation.x = -pose.lie * Math.PI / 2;
     body.position.y = pose.lie * 0.3;
     body.position.z = -pose.lie * 0.55;
-    actionPose.apply(dt, { speed, running, action, actionProgress, movement, attack, point, step: stepFoot });
+    const stepSupport = actionPose.apply(dt, { speed, running, action, actionProgress, movement, attack, point, combatGuard, troncoDirigido, step: stepFoot });
+    const contact = attack?.weapon === 'punos' && attack.contact && apoyarPuno(actionPose, attack, speed, hands);
+    if (stepSupport) actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
+    if (contact) ajustarNudillos(actionPose, attack, contact, hands);
+    if (seated) benchPose.apply(bench, look, bulk, Number.isFinite(t) ? t : idleTime, lookAt, dt);
 
     // parpadeo
     blink -= dt;
@@ -666,14 +727,50 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     if (blink < 0) blink = 2 + Math.random() * 3;
     for (const e of eyes) e.scale.y = closed ? 0.12 : 1;
 
-    const s = 0.7 + Math.min(1, load) * 0.7;
-    sack.scale.set(s, s * 1.15, s * 0.85);
-    sack.visible = load > 0.02;
-    M.top.color.set(PALETTES.ropa[look.arribaColor]).multiplyScalar(1 - dirt * 0.35 - wet * 0.15);
+    carryLoad = load;
+    sack.update(dt, carryLoad);
+    const humedad = clothingMoisture?.wetness ?? wet;
+    M.top.color.set(PALETTES.ropa[look.arribaColor]).multiplyScalar(1 - dirt * .35 - humedad * .15);
+    if (bajos) {
+      const salpique = clothingMoisture.splashUniform.value;
+      M.bottom.color.set(PALETTES.ropa[look.abajoColor]).multiplyScalar(1 - humedad * .27);
+      for (let i = 0; i < 2; i++) {
+        const gota = i === 0 ? salpique.x : salpique.y;
+        bajos[i].pantorrilla.color.copy(M.bottom.color).multiplyScalar(1 - .38 * gota);
+        bajos[i].zapato.color.copy(M.shoe.color).multiplyScalar(1 - .2 * humedad - .32 * gota);
+      }
+    }
   }
 
   return {
     group: root,
+    pecho(destino) { return torso.getWorldPosition(destino); },
+    eyePosition(destino) { return head.getWorldPosition(destino); },
+    anclaGolpe(lado, arma) {
+      if (arma === weaponId && weapon?.object.visible) return weapon.object;
+      return hands[lado === 'L' ? 'left' : 'right'];
+    },
+    sampleSoleContacts(contacts) { actionPose.sampleSoleContacts(contacts, look.zapatos); },
+    fitBicycle(bike) {
+      bicyclePose.fit(bike, look.zapatos);
+      if (weapon) weapon.object.visible = false;
+      if (cigarette) cigarette.object.visible = false;
+      if (basucoProps) basucoProps.pipe.object.visible = basucoProps.lighter.object.visible = false;
+    },
+    fitCart(cart) {
+      bicyclePose.fitCart(cart);
+      if (weapon) weapon.object.visible = false;
+    },
+    carryGripCenter(target) { return bicyclePose.carryGripCenter(target); },
+    fitBoarding(transition, progress) { fitBoarding(bicyclePose, transition, progress); },
+    fitDogPet(contact) { fitDogPet(bicyclePose, contact); },
+    clearHandContact() { if (bicyclePose.handContact) bicyclePose.restore(); },
+    fitHandContact(contact) {
+      bicyclePose.fitHandContact(contact);
+      if (weapon) weapon.object.visible = false;
+      if (cigarette) cigarette.object.visible = false;
+      if (basucoProps) basucoProps.pipe.object.visible = basucoProps.lighter.object.visible = false;
+    },
     ragdollRig,
     get look() { return look; },
     /** Cuánto sigue acostado, de 0 (de pie) a 1 */
@@ -681,7 +778,13 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     /** Cuánto baja la cadera visible respecto a la raíz por el salto (m) */
     get jumpHipDrop() { return actionPose.jumpHipDrop; },
     setLook(l) {
+      // El calzado nuevo se construye alrededor del tobillo de pie.
+      if (benchPose.active) {
+        bicyclePose.restore();
+        benchPose.restore();
+      }
       look = normalizeLook(l);
+      bicyclePose.wideBrim = look.cabeza === 'sombrero';
       build();
     },
     setSmoking,
@@ -690,12 +793,15 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      bicyclePose.restore();
+      benchPose.restore();
       actionPose.restore();
       weapon?.dispose(); cigarette?.dispose();
       basucoProps?.pipe.dispose(); basucoProps?.lighter.dispose();
       const geometries = new Set(), materials = new Set();
+      if (bajos) for (const par of bajos) materials.add(par.pantorrilla).add(par.zapato);
       root.traverse(object => {
-        if (object.geometry) geometries.add(object.geometry);
+        if (object.geometry && object !== sack.mesh) geometries.add(object.geometry);
         for (const material of [object.material].flat()) if (material) materials.add(material);
       });
       for (const geometry of geometries) geometry.dispose();

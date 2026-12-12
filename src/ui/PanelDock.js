@@ -45,17 +45,51 @@ export function createPanelDock(game) {
   // del mando o del teclado) va en --panel-dock-w y el de la cámara en --camera-w (hud.css).
   let mirar = null;
   const camara = document.getElementById('camera-controls');
+  const ayuda = document.getElementById('controls-help-toggle');
+  const contexto = document.getElementById('interaction-prompt');
+  const barra = document.getElementById('quickbar');
+  const controles = [nav, camara, ayuda].filter(Boolean);
+  const medir = () => {
+    const raiz = document.documentElement.style;
+    if (nav.offsetWidth) raiz.setProperty('--panel-dock-w', `${Math.ceil(nav.getBoundingClientRect().width)}px`);
+    if (camara?.offsetWidth) raiz.setProperty('--camera-w', `${Math.ceil(camara.getBoundingClientRect().width)}px`);
+    raiz.setProperty('--ancho-barra-rapida', `${barra?.offsetWidth ?? 0}px`);
+    // Dejar libres las teclas incluso si un mando cambia las leyendas o si
+    // la cámara y Ayuda descansan en una segunda fila.
+    const ancho = document.documentElement.clientWidth;
+    const aviso = contexto?.getBoundingClientRect();
+    let columna = 0, cruza = false;
+    for (const control of controles) {
+      const caja = control.getBoundingClientRect();
+      if (!caja.width) continue;
+      columna = Math.max(columna, ancho - caja.left);
+      // Solo se apartan si el texto llega hasta su columna.
+      if (aviso?.height && aviso.right + 6 > caja.left && aviso.left - 6 < caja.right) cruza = true;
+    }
+    raiz.setProperty('--columna-accesos', `${Math.ceil(columna)}px`);
+    raiz.setProperty('--alto-contexto-cruzado', `${cruza ? Math.ceil(aviso.height) : 0}px`);
+  };
+  // Las medidas cambian el ancho del propio aviso observado. Aplicarlas al
+  // comienzo del siguiente cuadro evita un segundo ciclo de observación.
+  let cuadro = null;
+  const programar = () => {
+    if (cuadro !== null) return;
+    if (!globalThis.requestAnimationFrame) return medir();
+    cuadro = requestAnimationFrame(() => { cuadro = null; medir(); });
+  };
   if (typeof ResizeObserver !== 'undefined') {
-    const raiz = document.documentElement;
-    mirar = new ResizeObserver(() => {
-      if (nav.offsetWidth) raiz.style.setProperty('--panel-dock-w', `${Math.ceil(nav.getBoundingClientRect().width)}px`);
-      if (camara?.offsetWidth) raiz.style.setProperty('--camera-w', `${Math.ceil(camara.getBoundingClientRect().width)}px`);
-    });
-    mirar.observe(nav);
-    if (camara) mirar.observe(camara);
+    mirar = new ResizeObserver(programar);
+    for (const el of [...controles, contexto, barra]) if (el) mirar.observe(el);
+    globalThis.addEventListener?.('resize', programar);
   }
   return {
     el: nav,
-    dispose() { mirar?.disconnect(); nav.removeEventListener('click', onClick); nav.remove(); }
+    dispose() {
+      mirar?.disconnect();
+      if (cuadro !== null) cancelAnimationFrame(cuadro);
+      globalThis.removeEventListener?.('resize', programar);
+      nav.removeEventListener('click', onClick);
+      nav.remove();
+    }
   };
 }

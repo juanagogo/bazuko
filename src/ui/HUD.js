@@ -30,6 +30,7 @@ const CALOR_BAJO = 60;   // de aquí para abajo la fila de calor se sube
 const ENCIMA_M = 18;     // la patrulla está encima
 const ENCIMA_SUELTA_M = 21; // y deja de estarlo un poco más lejos, para que la placa no vaya y venga
 const MISION_S = 4;
+const GRITO_MS = 900;    // lo que dura el grito de un agente en la placa de la persecución
 /** Los segundos de calor como se leen en el cartón: 2:59. */
 export const calorALaVista = cuentaAtras;
 const PLATA_LARGA = 1_000_000;
@@ -65,6 +66,7 @@ export function textoDelPrompt(interaction, inventory) {
   }
   if (!interaction?.currentTarget && !interaction?.stealPrompt) return '';
   const type = interaction.currentTargetType;
+  if (type === 'bench') return interaction.currentTarget.prompt;
   if (type === 'pickup') return '[E] Recoger basura · [Mantener Q] Seleccionar';
   if (type === 'bicycle') {
     const bike = interaction.currentTarget;
@@ -112,7 +114,10 @@ export function textoDelPrompt(interaction, inventory) {
   if (type === 'transit') return `[E] ${interaction.currentTarget?.stop?.name ?? 'Estación'}: viajar`;
   if (type === 'sell') return '[E] Vender material en la recicladora';
   if (type === 'shop') return `[E] Comprar en ${interaction.currentTarget.title ?? 'Tienda La Esquinita'}`;
+  if (type === 'plazaStall') return interaction.plazaFavor?.stallPrompt ?? '';
   if (type === 'comedor') {
+    const basket = interaction.plazaFavor?.counterPrompt;
+    if (basket) return basket;
     const game = typeof window !== 'undefined' ? window.__game : (typeof globalThis !== 'undefined' ? globalThis.__game : null);
     const isAvail = game?.isComedorAvailable ? game.isComedorAvailable() : true;
     if (isAvail) return '[E] Almorzar en el Comedor Comunitario (Gratis)';
@@ -181,11 +186,26 @@ export function piezasParaElDedo(piezas, rebusque = []) {
   return [...piezas.filter((p) => p.tecla).slice(0, 2), ...rebusque].map(corto);
 }
 
-function piezaHTML({ tecla, verbo, sostener }, principal) {
+// Si coinciden varios mandos al pie del carro, el objeto ya está a la vista.
+// Conservar la explicación completa en la lectura de pantalla.
+const EN_GRUPO = new Map([
+  ['Robar retrovisor del carro', 'Robar retrovisor'],
+  ['Robar retrovisor del carro en circulación', 'Robar retrovisor'],
+  ['Cuidarlo (propina del dueño)', 'Cuidar (propina)'],
+  ['Forzar la puerta y robarme el carro', 'Robar carro'],
+  ['Forzar la puerta del pasajero', 'Robar por el lado del pasajero'],
+  ['Hacer malabares frente a los carros', 'Hacer malabares']
+]);
+
+function piezaHTML({ tecla, verbo, sostener }, principal, grupo) {
   if (!tecla) return `<span class="cx cx--nota">${escapar(verbo)}</span>`;
   const barra = sostener ? '<span class="cx__sostener" role="progressbar" aria-label="Manteniendo la tecla" aria-valuemin="0" aria-valuemax="100"><i class="masa"></i></span>' : '';
   const codigo = `Key${tecla[0]}`, dedo = modoEntrada() === 'tactil' ? ' role="button"' : '';
-  return `<span class="cx cinta${principal ? ' cinta--verbo' : ''}" data-tecla="${escapar(codigo)}"${dedo}><kbd>${escapar(teclaVisible(tecla))}</kbd><span class="cx__verbo">${escapar(verbo)}${barra}</span></span>`;
+  const breve = grupo && EN_GRUPO.get(verbo);
+  const rotulo = breve
+    ? `<span aria-hidden="true">${escapar(breve)}</span><span class="solo-lector">${escapar(verbo)}</span>`
+    : escapar(verbo);
+  return `<span class="cx cinta${principal ? ' cinta--verbo' : ''}" data-tecla="${escapar(codigo)}"${dedo}><kbd>${escapar(teclaVisible(tecla))}</kbd><span class="cx__verbo">${rotulo}${barra}</span></span>`;
 }
 
 /** Lo que falta del cambuche, en una línea: sale de sus piezas, de lo armado y de lo que lleva en el costal. */
@@ -342,10 +362,9 @@ export class HUD {
         if (this._talentOpen || this._craftOpen || this._dealerOpen) e._panelHandled = true;
         this.talentPanel?.classList.remove('open');
         this.craftPanel?.classList.remove('open');
-        this.dealerPanel?.classList.remove('open');
         this._talentOpen = false;
         this._craftOpen = false;
-        this._dealerOpen = false;
+        if (this._dealerOpen) this.toggleDealerPanel();
       }
     });
 
@@ -477,21 +496,32 @@ export class HUD {
       : 'Busco la orilla para salir');
   }
 
-  setCameraMode(mode) {
+  setCameraMode(mode, cabinAvailable = false) {
     const thirdPerson = mode === 'third-person';
+    const driver = mode === 'driver';
+    document.body.classList.toggle('en-cabina', driver);
+    const current = driver ? 'cabina' : thirdPerson ? 'tercera persona' : 'isométrica';
+    const next = mode === 'isometric' ? 'third-person' : thirdPerson && cabinAvailable ? 'driver' : 'isometric';
+    const label = next === 'driver' ? 'desde la cabina' : next === 'third-person' ? 'en tercera persona' : 'isométrica';
     if (this.cameraButton) {
-      this.cameraButton.dataset.targetView = thirdPerson ? 'isometric' : 'third-person';
-      this.cameraButton.title = `Vista actual: ${thirdPerson ? 'tercera persona' : 'isométrica'}. Clic o V para cambiar.`;
+      this.cameraButton.dataset.targetView = next;
+      this.cameraButton.title = `Vista actual (${current}). Clic o V para cambiar a vista ${label}.`;
       this.cameraButton.setAttribute('aria-pressed', String(thirdPerson));
-      this.cameraButton.setAttribute('aria-label', `Cambiar a vista ${thirdPerson ? 'isométrica' : 'en tercera persona'} (V)`);
+      this.cameraButton.setAttribute('aria-label', `Cambiar a vista ${label} (V)`);
     }
-    if (this.cameraHint) this.cameraHint.textContent = thirdPerson
+    if (this.cameraHint) this.cameraHint.textContent = driver
+      ? 'Mouse o flechas para mirar. Shift para ver atrás. Rueda para acercar.'
+      : thirdPerson
       ? 'Clic: fijar el mouse. Arrastrar o flechas: girar. Rueda: distancia. Esc: soltar.'
       : 'V: cambiar a tercera persona';
   }
 
   _bindEvents() {
-    window.addEventListener('toast', (e) => this._toast(e.detail.text, e.detail.type ?? e.detail.kind));
+    window.addEventListener('toast', (e) => {
+      // Lo que no puede esperar su turno (el aviso del agarrón dura medio segundo) va en la placa de la persecución.
+      if (e.detail.placa && this._gritarEnPlaca(e.detail.placa, e.detail.text, GRITO_MS, e.detail)) return;
+      this._toast(e.detail.text, e.detail.type ?? e.detail.kind);
+    });
     window.addEventListener('resize', () => this.avisos?.acomodar());
     window.addEventListener('pickup', (e) => this._onPickup(e.detail));
     window.addEventListener('sell', (e) => this._onSell(e.detail));
@@ -551,7 +581,8 @@ export class HUD {
     window.addEventListener('sleep-end', (e) => this._toast(`Dormí ${e.detail?.hours ?? ''} h. Partida guardada`, 'info'));
     window.addEventListener('sleep-fail', (e) => this._toast(
       e.detail.reason === 'nobase' ? 'Primero toca armar el cambuche (8 cartones)'
-        : e.detail.reason === 'descansado' ? textoSinSiesta(e.detail) : 'Aquí no puedo dormir',
+        : e.detail.reason === 'descansado' ? textoSinSiesta(e.detail)
+        : e.detail.reason === 'persecucion' ? 'Con la tomba encima no puedo dormir' : 'Aquí no puedo dormir',
       'warn'
     ));
   }
@@ -579,13 +610,18 @@ export class HUD {
   }
 
   toggleDealerPanel(dealer = null) {
-    window.__game?.cameraRig?.releaseControls?.();
+    const game = window.__game;
+    game?.cameraRig?.releaseControls?.();
     this._dealerOpen = !this._dealerOpen;
     this.dealerPanel?.classList.toggle('open', this._dealerOpen);
-    if (this._dealerOpen) {
-      this.renderDealer(dealer);
-      this.dealerPanel?.querySelector?.('.dealer-buy-btn:not([disabled]), .dealer-close')?.focus({ preventScroll: true });
+    if (!this._dealerOpen) {
+      game?.audio?.cerrarJibaro?.();
+      this._dealerDialogue = '';
+      return;
     }
+    this._dealerDialogue = game?.audio?.saludarJibaro?.(dealer ?? game?.dealer, game?.clock?.isNight, game?.player?.position) ?? '';
+    this.renderDealer(dealer);
+    this.dealerPanel?.querySelector?.('.dealer-buy-btn:not([disabled]), .dealer-close')?.focus({ preventScroll: true });
   }
 
   update(stats, clock, interaction, inventory, diseaseSystem, talentSystem, craftingSystem, dt = 0.1) {
@@ -607,12 +643,14 @@ export class HUD {
       this._pintarFila(this.bars.olor, this.barValues?.olor, olor, 100, `${olor}%`, level);
       const filaOlor = this._rows?.olor;
       if (filaOlor) {
-        filaOlor.title = `Medidor de olor: ${olor}% (${olor >= 70 ? '¡Mal olor! Peatones huyen' : 'Aceptable'})`;
+        const title = `Medidor de olor: ${olor}% (${olor >= 70 ? '¡Mal olor! Peatones huyen' : 'Aceptable'})`;
+        if (filaOlor.title !== title) filaOlor.title = title;
       }
     }
     if (stats && this._rows?.higiene && (stats.olor !== undefined || stats.higiene !== undefined)) {
       const olor = Math.max(0, Math.min(100, Math.round(stats.olor ?? (100 - (stats.higiene ?? 100)))));
-      this._rows.higiene.title = `Higiene: ${Math.round(stats.higiene ?? 0)}/100 - Olor: ${olor}% (${olor >= 70 ? '¡Mal olor!' : 'Limpio'})`;
+      const title = `Higiene: ${Math.round(stats.higiene ?? 0)}/100 - Olor: ${olor}% (${olor >= 70 ? '¡Mal olor!' : 'Limpio'})`;
+      if (this._rows.higiene.title !== title) this._rows.higiene.title = title;
     }
     const filaVicio = this.bars?.vicio?.parentElement?.parentElement;
     if (filaVicio && stats?.abstinencia !== undefined) {
@@ -671,7 +709,7 @@ export class HUD {
     this._panelElapsed %= 0.1;
 
     this._pintarResumen(stats);
-    this._pintarUrgente(stats);
+    this._pintarUrgente(stats, interaction?.bench?.resting && !stats.isFreezing);
     this._pintarBusqueda();
     this._pintarMision(inventory);
     this._pintarElegida(inventory);
@@ -736,20 +774,20 @@ export class HUD {
   }
 
   /** Un solo retazo, el más urgente. Las frases exactas siguen en #status, para el lector de pantalla. */
-  _pintarUrgente(stats) {
+  _pintarUrgente(stats, descansando = false) {
     if (this.statusEl) {
       const warnings = [];
       if (stats.calor > 0) warnings.push(`🔥 Calientito (${Math.ceil(stats.calor)}s)`);
       else if (stats.isFreezing) warnings.push('🥶 Me estoy congelando: el frío y la lluvia me debilitan.');
       if (stats.sed <= 20) warnings.push(stats.sed <= 0 ? 'Sin agua: estoy perdiendo salud.' : 'Sed crítica: tengo que beber agua.');
       if (stats.hambre <= 20) warnings.push(stats.hambre <= 0 ? 'Sin alimento: estoy perdiendo salud.' : 'Hambre crítica: tengo que comer algo.');
-      if (stats.energia <= 20) warnings.push('Energía baja: tengo que descansar.');
+      if (stats.energia <= 20) warnings.push(descansando ? 'Estoy recuperando energía en la banca.' : 'Energía baja: tengo que descansar.');
       if (stats.salud <= 30) warnings.push('Salud crítica: tengo que recuperarme.');
       this._setText(this.statusEl, warnings.join(' '));
       if (this.statusEl.hidden !== (warnings.length === 0)) this.statusEl.hidden = warnings.length === 0;
     }
     if (!this.retazoEl) return;
-    const urgente = masUrgente(stats, this._retazoId);
+    const urgente = masUrgente(stats, this._retazoId, descansando);
     const id = urgente?.id ?? null;
     if (id === this._retazoId) return;
     this._retazoId = id;
@@ -775,9 +813,22 @@ export class HUD {
       this.wantedEl.className = estado === 'fichado' ? 'carton corte-d' : estado === 'encima' ? 'placa corte-c' : 'placa corte-b';
       this.wantedEl.dataset.estado = estado;
       document.getElementById('topbar')?.setAttribute('data-estado', estado);
-      this._setText(this.wantedGrito, estado === 'fichado' ? 'Te tienen fichado' : estado === 'encima' ? '¡CÓRRALE!' : '¡PILAS!');
+      this._wantedBase = estado === 'fichado' ? 'Te tienen fichado' : estado === 'encima' ? '¡CÓRRALE!' : '¡PILAS!';
+      this._gritoPuesto = null;
+      // Sin placa de persecución no hay grito que valga: se va con ella, y su destello también (si quedara puesto,
+      // volvería a destellar cuando la placa o el cartón salieran otra vez).
+      if (estado !== 'encima' && estado !== 'detras') { this._grito = null; delete this.wantedEl.dataset.grito; }
+      this._setText(this.wantedGrito, this._wantedBase);
       this._setText(this.wantedVoz, { nada: '', fichado: 'Te tienen fichado', detras: '¡Pilas! Una patrulla viene detrás', encima: '¡Córrale! La patrulla está encima' }[estado]);
       this.avisos?.acomodar();
+    }
+    // El grito de un agente ocupa el sitio de «¡CÓRRALE!» mientras dura, y la placa destella.
+    const grito = this._grito && performance.now() < this._grito.hasta && (estado === 'encima' || estado === 'detras') ? this._grito.texto : null;
+    if (grito !== (this._gritoPuesto ?? null)) {
+      this._gritoPuesto = grito;
+      this._setText(this.wantedGrito, grito ?? this._wantedBase ?? '');
+      if (grito) this.wantedEl.dataset.grito = '1';
+      else { delete this.wantedEl.dataset.grito; this._grito = null; }
     }
     if (estado === 'fichado' && this.wantedRayas && this._wantedNivel !== nivel) {
       this._wantedNivel = nivel;
@@ -785,9 +836,30 @@ export class HUD {
     }
     if (info) {
       const d = info.distance < 30 ? Math.round(info.distance) : Math.round(info.distance / 5) * 5;
-      this._setText(this.wantedDato, `Patrulla a ${d} m`);
+      this._setText(this.wantedDato, `${info.onFoot ? 'Agente' : 'Patrulla'} a ${d} m`);
       if (this.wantedBarra) this._setWidth(this.wantedBarra, Math.round(info.closeness * 100));
     }
+  }
+
+  /**
+   * Pone `texto` en la placa de la persecución en este mismo cuadro, en vez de «¡CÓRRALE!», durante `ms`. Devuelve false
+   * si la placa no está a la vista: entonces sale como un aviso cualquiera. El grito que pide reaccionar (`manda`) no se
+   * deja tapar, mientras dura, por el que solo informa de otro agente (`de`): con dos agentes, el «¡SE ZAFÓ!» de uno
+   * no borra el «¡QUIETO!» del otro.
+   */
+  _gritarEnPlaca(texto, voz = texto, ms = GRITO_MS, { de = null, manda = false } = {}) {
+    if (!this.wantedEl || (this._wantedEstado !== 'encima' && this._wantedEstado !== 'detras')) return false;
+    const ahora = performance.now();
+    if (!manda && this._grito?.manda && this._grito.de !== de && ahora < this._grito.hasta) return true;
+    this._grito = { texto, hasta: ahora + ms, de, manda };
+    this._gritoPuesto = texto;
+    this._setText(this.wantedGrito, texto);
+    this._setText(this.wantedVoz, voz);
+    // El destello arranca de nuevo con cada grito.
+    delete this.wantedEl.dataset.grito;
+    void this.wantedEl.offsetWidth;
+    this.wantedEl.dataset.grito = '1';
+    return true;
   }
 
   /** Lo que toca hacer con el cambuche, unos segundos cada vez que cambia. Nunca durante una persecución. */
@@ -853,10 +925,12 @@ export class HUD {
     this.moneyEl?.classList?.toggle('plata--larguisima', dinero >= PLATA_LARGUISIMA);
   }
 
-  /** La tecla de contexto y, después, el aviso del rebusque del semáforo. Con la pausa abierta, nada. */
+  /** La tecla de contexto, al lado la del robo de carros y, después, el aviso del rebusque del semáforo. Con la pausa abierta, nada. */
   _pintarContexto(interaction, inventory) {
     if (window.__game?.paused) { this._pintarPrompt('', interaction); return; }
-    this._pintarPrompt(textoDelPrompt(interaction, inventory), interaction, interaction?.rebusquePrompt ?? '');
+    // El robo de carros pone su tecla al lado de la de contexto.
+    const texto = [textoDelPrompt(interaction, inventory), interaction?.carjackPrompt].filter(Boolean).join(' · ');
+    this._pintarPrompt(texto, interaction, interaction?.rebusquePrompt ?? '');
   }
 
   /** La tecla de contexto se reescribe solo si cambia el texto; mantener Q muestra su progreso de verdad. */
@@ -871,8 +945,9 @@ export class HUD {
         const piezas = modoEntrada() === 'tactil'
           ? piezasParaElDedo(texto ? piezasDelPrompt(texto) : [], rebusque ? piezasDelPrompt(rebusque) : [])
           : piezasDelPrompt(todo);
+        const grupo = modoEntrada() !== 'tactil' && piezas.filter(p => p.tecla).length > 1;
         const html = piezas.map((p) => {
-          const pieza = piezaHTML(p, principal && !!p.tecla);
+          const pieza = piezaHTML(p, principal && !!p.tecla, grupo);
           if (p.tecla) principal = false;
           return pieza;
         }).join('');
@@ -1275,12 +1350,13 @@ export class HUD {
           `;
         }).join('');
 
-    if (!this._setHTML(this.dealerPanel, `
+    const actualizado = this._setHTML(this.dealerPanel, `
       <header class="dealer-header cabecera">
         <h2>El jíbaro</h2>
         <span class="dealer-money">Plata: ${cop(stats?.dinero)}</span>
         ${cierreHTML('Esc', 'Cerrar', 'dealer-close')}
       </header>
+      <p class="dealer-dialogue" aria-live="polite"></p>
       <div class="dealer-section">Comprar</div>
       <div class="dealer-products">${itemsHtml}</div>
       <div class="dealer-section">Vender</div>
@@ -1289,8 +1365,12 @@ export class HUD {
         De noche paga ${dealerSellMult(priceMult)}× el valor de lo que se le traiga, pero en cada venta
         hay un ${porcentaje(SUBSTANCE_RISK_CHANCE * 100)} de que caiga la policía y se lleve la mercancía.
       </div>
-    `)) return;
+    `);
 
+    const dialogue = this.dealerPanel.querySelector?.('.dealer-dialogue');
+    const texto = this._dealerDialogue ? `«${this._dealerDialogue}»` : '';
+    if (dialogue && dialogue.textContent !== texto) dialogue.textContent = texto;
+    if (!actualizado) return;
     this.dealerPanel.querySelector?.('.dealer-close')?.addEventListener('click', () => this.toggleDealerPanel());
 
     // El mando pulsa con click() (detail 0) y reescribir el panel le borra el foco: sigue en la misma fila o en la última

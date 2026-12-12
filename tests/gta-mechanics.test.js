@@ -168,13 +168,13 @@ test('Gráficos: SceneManager con seguimiento solar y niebla según lluvia', () 
   const mgr = new SceneManager();
   const pos = new THREE.Vector3(20, 0, 20);
 
-  // Mañana (7 AM): sol viene del oriente (-x)
+  // Mañana, desde La Candelaria y la cresta de los cerros.
   mgr.followTarget(pos, 7.0);
-  assert.ok(mgr.sun.position.x < pos.x, 'El sol de la mañana viene de los cerros orientales');
+  assert.ok(mgr.sun.position.x > pos.x, 'El sol de la mañana viene de los cerros orientales');
 
-  // Tarde (17 PM): sol va hacia el occidente (+x)
+  // Tarde, hacia el occidente.
   mgr.followTarget(pos, 17.0);
-  assert.ok(mgr.sun.position.x > pos.x, 'El sol de la tarde se proyecta hacia la sabana occidental');
+  assert.ok(mgr.sun.position.x < pos.x, 'El sol de la tarde se proyecta hacia la sabana occidental');
 
   // Lluvia: la niebla se hace más densa (menor alcance)
   mgr.setTimeOfDay(14.0, false, 0);

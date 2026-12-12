@@ -153,6 +153,7 @@ test('al que va dentro del carro robado la patrulla lo ve por los vidrios; al qu
   collisions.setVehicles([stolen]);
   const patrol = new THREE.Vector3(0, 0, 0);
   assert.equal(hasClearCombatLine({ from: patrol, to: stolen.position.clone(), collisions }), true, 'el que maneja');
+  assert.equal(hasClearCombatLine({ from: patrol, to: stolen.position.clone(), collisions, physicalContact: true }), false, 'la carrocería impide el contacto con el conductor');
   assert.equal(hasClearCombatLine({ from: patrol, to: new THREE.Vector3(14, 0, 0), collisions }), false, 'el que se esconde detrás');
   stolen.driven = false;
   assert.equal(hasClearCombatLine({ from: patrol, to: stolen.position.clone(), collisions }), false, 'un carro parqueado sigue tapando');

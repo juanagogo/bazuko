@@ -48,10 +48,10 @@ test('las temporadas de lluvias traen más aguaceros que la seca', () => {
   assert.ok(rainy(SEASONS[3]) > rainy(SEASONS[2]));
 });
 
-test('el sol sale por los cerros (−X), pasa alto al mediodía y se oculta de noche', () => {
+test('el sol sale por los cerros (+X), pasa alto al mediodía y se oculta de noche', () => {
   const dawn = sunDirection(7), noon = sunDirection(12), dusk = sunDirection(17), midnight = sunDirection(0);
-  assert.ok(dawn.x < 0 && dawn.y > 0);
-  assert.ok(dusk.x > 0 && dusk.y > 0);
+  assert.ok(dawn.x > 0 && dawn.y > 0);
+  assert.ok(dusk.x < 0 && dusk.y > 0);
   assert.ok(noon.y > .9);
   assert.ok(midnight.y < -.8);
   assert.ok(Math.abs(Math.hypot(noon.x, noon.y, noon.z) - 1) < 1e-9);

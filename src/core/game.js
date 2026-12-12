@@ -3,6 +3,10 @@ import * as THREE from 'three';
 import { Renderer } from './Renderer.js';
 import { SceneManager } from './Scene.js';
 import { CameraRig } from './Camera.js';
+import { hasCabin } from './DriverCamera.js';
+import { CounterCamera } from './CounterCamera.js';
+import { SideMirrors } from './SideMirrors.js';
+import { TransitRide } from './TransitRide.js';
 import { TouchControls } from './TouchControls.js';
 import { Clock, DAY_CYCLE_SECONDS } from './Clock.js';
 import { Input } from './Input.js';
@@ -11,26 +15,35 @@ import { World } from '../world/World.js';
 import { Dog, DOG_DEFAULT_LOOK, DOG_GUARD_RANGE, legacyPetLook } from '../entities/Dog.js';
 import { CompanionNavigation } from '../systems/CompanionNavigation.js';
 import { Minimap, nombreALaVista } from '../ui/Minimap.js';
-import { ZonaAviso } from '../ui/ZonaAviso.js';
+import { ZonaAviso, zonaDe } from '../ui/ZonaAviso.js';
 import { mojarCarton } from '../ui/mojado.js';
 import { servicePlaces, needContext, SHOP_PRICES, SHOP_OFFERS } from '../ui/mapServices.js';
 import { originEffect } from '../data/origins.js';
 import { WaypointBeacon } from '../entities/WaypointBeacon.js';
-import { cityMapPlan, cityLandmarks, streetLabels } from '../world/bogota/CityMapRaster.js';
+import { cityMapPlan, cityLandmarks, restoreTransitWaypoint, streetLabels } from '../world/bogota/CityMapRaster.js';
+import { MARKET } from '../world/bogota/EastZones.js';
+import { TERMINAL } from '../world/bogota/TransitTerminal.js';
 import { WeatherSystem } from '../world/WeatherSystem.js';
 import { openPauseMenu } from '../ui/PauseMenu.js';
 import { Player } from '../entities/Player.js';
 import { Pickup } from '../entities/Pickup.js';
 import { TrashContainer } from '../entities/TrashContainer.js';
-import { SellPoint } from '../entities/SellPoint.js';
+import { SellPoint, RECYCLER_NAME } from '../entities/SellPoint.js';
 import { Cambuche } from '../entities/Cambuche.js';
-import { Shop } from '../entities/Shop.js';
-import { ComedorComunitario } from '../entities/ComedorComunitario.js';
+import { Shop, SHOP_NAME } from '../entities/Shop.js';
+import { ComedorComunitario, COMEDOR_NAME } from '../entities/ComedorComunitario.js';
+import { MecanicaTaller } from '../entities/MecanicaTaller.js';
+import { resultadoAlmuerzo, SEGUNDOS_POR_TURNO } from '../data/almuerzo.js';
 import { Bicycle } from '../entities/Bicycle.js';
 import { BikeFence } from '../entities/BikeFence.js';
 import { RandomHallucinationSystem } from '../systems/RandomHallucinationSystem.js';
 import { DailyMissionSystem } from '../systems/DailyMissionSystem.js';
+import { PlazaFavor, PLAZA_DELIVERY_NAME } from '../systems/PlazaFavor.js';
 import { Car } from '../entities/Car.js';
+import { AntenasJugador } from '../world/bogota/antenaCarro.js';
+import { GotasCabina } from '../world/bogota/GotasCabina.js';
+import { DetalleCabina } from '../world/bogota/DetalleCabina.js';
+import { TrafficDriverDetail } from '../world/bogota/TrafficDriverDetail.js';
 import { parkCar } from '../world/bogota/parkedCars.js';
 import { DrugDealer } from '../entities/DrugDealer.js';
 import { CraftingStation } from '../entities/CraftingStation.js';
@@ -63,8 +76,10 @@ import { RadioSystem } from '../systems/RadioSystem.js';
 import { PoopSystem } from '../systems/PoopSystem.js';
 import { PsychosisSystem } from '../systems/PsychosisSystem.js';
 import { RoadRageSystem } from '../systems/RoadRageSystem.js';
-import { CarjackSystem } from '../systems/CarjackSystem.js';
+import { CARJACK, CarjackSystem } from '../systems/CarjackSystem.js';
+import { BenchRest } from '../systems/BenchRest.js';
 import { LimpiezaSocialSystem } from '../systems/LimpiezaSocialSystem.js';
+import { PoliceFootSystem } from '../systems/PoliceFootSystem.js';
 import { SubstanceEffects } from '../systems/SubstanceEffects.js';
 import { SUBSTANCE_EFFECTS } from '../data/substanceEffects.js';
 import { StealSystem } from '../features/steal.js';
@@ -74,7 +89,7 @@ import { StreetLife } from '../systems/StreetLife.js';
 import { RebusqueSystem } from '../systems/RebusqueSystem.js';
 import { RebusqueVisual } from '../systems/rebusque/RebusqueVisual.js';
 import { PilaPublica, HogarDePaso, TransitStop } from '../entities/StreetLifeProps.js';
-import { streetLifePlaces } from '../world/bogota/streetLifePlaces.js';
+import { streetLifePlaces, restorePilaWaypoint } from '../world/bogota/streetLifePlaces.js';
 import { openRadioModal } from '../ui/RadioModal.js';
 
 
@@ -84,6 +99,13 @@ import { createPanelDock } from '../ui/PanelDock.js';
 import { PerformanceHUD } from '../ui/PerformanceHUD.js';
 import { PhotoMode } from '../ui/PhotoMode.js';
 import { WaterEffects } from '../systems/WaterEffects.js';
+import { EstelasLlantas } from '../systems/EstelasLlantas.js';
+import { AguaLlantas } from '../systems/AguaLlantas.js';
+import { alResguardo, mojarRopa } from '../systems/ExposicionLluvia.js';
+import { RastrosChoque } from '../systems/RastrosChoque.js';
+import { HuellasFrenada } from '../systems/HuellasFrenada.js';
+import { PolvoGolpes } from '../systems/PolvoGolpes.js';
+import { SangreGolpes } from '../systems/SangreGolpes.js';
 import { LocalLights } from './LocalLights.js';
 import { ContactShadows } from './ContactShadows.js';
 import { GRAPHICS_PROFILES } from './GraphicsQuality.js';
@@ -100,10 +122,12 @@ import { openTransit, openHogar } from '../ui/streetMenus.js';
 import { openMissionsModal } from '../ui/MissionsModal.js';
 import { DEFAULT_LOOK, normalizeLook } from '../character/look.js';
 import { streetWetness } from '../character/streetMaterials.js';
+import { createClothingMoisture } from '../character/clothingMoisture.js';
 import { ITEMS, COSTAL_BONUS, isForSale } from '../data/items.js';
 import { SLEEP } from '../data/cambuche.js';
 import { cop } from '../utils/money.js';
 import { makeParkedMotos, MOTO_SIZE } from '../world/bogota/motos.js';
+import { prepararDetalleMotos } from '../world/bogota/detalleMotos.js';
 
 import {
   MENTAL_RESTORE_SLEEP, MENTAL_LOW_THRESHOLD,
@@ -111,14 +135,16 @@ import {
 } from '../utils/constants.js';
 
 // Destinos de partidas guardadas antes de que el mapa usara el nombre de cada letrero.
-const RENAMED_PLACES = { Recicladora: 'Recicladora El Progreso', Tienda: 'Tienda La Esquinita' };
+const RENAMED_PLACES = { Recicladora: RECYCLER_NAME, Tienda: SHOP_NAME };
 
 export class Game {
-  constructor(canvas, { animaciones = 'default', modeloRealista = false } = {}) {
+  constructor(canvas, { animaciones = 'default', modeloRealista = false, carroFisico = false, calidad = null } = {}) {
     this.modeloRealista = modeloRealista;
     this.canvas = canvas;
-    this.renderer = new Renderer(canvas);
+    this.renderer = new Renderer(canvas, calidad);
     this.sceneMgr = new SceneManager();
+    // Se ejecuta también en modo foto y capturas directas, antes de proyectar la escena y las sombras.
+    this.sceneMgr.scene.onBeforeRender = (_renderer, _scene, camara) => this._detalleMotos?.(camara);
     this.sceneMgr.scene.environment = this.renderer.createEnvironment();
     this.cameraRig = new CameraRig(this.sceneMgr.scene, canvas);
     this.clock = new Clock({ dayLengthSeconds: DAY_CYCLE_SECONDS });
@@ -130,6 +156,7 @@ export class Game {
     this.collisions = new CollisionSystem();
     this.inventory = new InventorySystem();
     this.audio = new AudioSystem();
+    this.transitRide = new TransitRide(this);
     this.stats = new StatsSystem();
     this.time = new TimeSystem();
     this.save = new SaveSystem();
@@ -143,8 +170,17 @@ export class Game {
 
     // Mundo + jugador
     this.world = new World(this.sceneMgr.scene);
-    this.player = new Player(this.sceneMgr.scene, this.input, this.stats, this.audio, { animaciones });
+    this.cameraRig.world = this.world;
+    this.player = new Player(this.sceneMgr.scene, this.input, this.stats, this.audio, {
+      animaciones, clothingMoisture: createClothingMoisture()
+    });
+    this.player.polvoGolpes = new PolvoGolpes(this.sceneMgr.scene);
+    this.sangre = new SangreGolpes(this.sceneMgr.scene, this.world, this.player);
     this.waterEffects = new WaterEffects(this.sceneMgr.scene);
+    this.estelasLlantas = new EstelasLlantas(this.sceneMgr.scene);
+    this.aguaLlantas = new AguaLlantas(this.sceneMgr.scene, CARJACK.maxSpeed);
+    this.rastrosChoque = new RastrosChoque(this.sceneMgr.scene);
+    this.huellasFrenada = new HuellasFrenada(this.sceneMgr.scene);
     this.contactShadows = new ContactShadows(this.sceneMgr.scene);
     this._contactShadowFrame = {
       player: this.player,
@@ -163,7 +199,11 @@ export class Game {
     );
     // Conductores que se bajan con una varilla al robarles el retrovisor
     this.roadRage = new RoadRageSystem(this.sceneMgr.scene, { player: this.player, stats: this.stats, audio: this.audio });
-    this.carjack = new CarjackSystem(this);
+    this.carjack = new CarjackSystem(this, { fisica: carroFisico });
+    this.gotasCabina = new GotasCabina();
+    this.detalleCabina = new DetalleCabina();
+    this.detalleConductores = new TrafficDriverDetail();
+    this.retrovisor = new SideMirrors();
     this.roadRage.onPlayerHurt = () => { if (this.stats.salud <= 0) this._deathCause = 'golpiza'; };
     window.addEventListener('mirror-stolen', (e) => this.roadRage?.trigger(e.detail?.car));
     // De noche, a veces, llega la camioneta negra de la «limpieza social»
@@ -176,6 +216,8 @@ export class Game {
       if (viene) this.street?.onLimpiezaComing();
       return viene;
     };
+    // Los agentes de las patrullas se bajan y persiguen a pie
+    this.policeFoot = new PoliceFootSystem(this.sceneMgr.scene, { player: this.player, audio: this.audio });
     // Imagen y sonido al consumir pegante, pastilla o hierba
     this.substanceEffects = new SubstanceEffects({ canvas, audio: this.audio });
     // el basuco además trae paranoia: sombras, susurros y mirar a los lados
@@ -189,7 +231,12 @@ export class Game {
       this.diseases, this.talents, this.crafting
     );
     this.interaction.getTraffic = () => this.traffic;
+    this.interaction.isOwnCar = car => this.carjack._isOwn(car);
+    this.bench = new BenchRest(this);
+    this.interaction.bench = this.bench;
     this.interaction.jornada = this.jornada;
+    this.plazaFavor = new PlazaFavor(this);
+    this.interaction.plazaFavor = this.plazaFavor;
     // Caleta, fama, cuidar carros, comida que se daña, armas que se gastan, pila, transporte y hogar de paso.
     this.street = new StreetLife(this);
     this.interaction.street = this.street;
@@ -202,6 +249,7 @@ export class Game {
     this.interaction.personCloserThan = (distance) => this.steal.personCloserThan(distance);
     // Quien ve un robo o una pelea llama a la Policía, graba o sale corriendo (ver WitnessSystem).
     this.witnesses = new WitnessSystem(this);
+    this._escucharSucesosDeCombate();
     this.interaction.onStartMirrorTheft = (car) => {
       this.steal.startMirrorTheft(car, (target) => {
         this.interaction._executeCarTheft(target);
@@ -223,9 +271,8 @@ export class Game {
     this.weather = new WeatherSystem(this.sceneMgr.scene);
     this.hud.weather = this.weather;
     window.addEventListener('weather-lightning', ({ detail }) => this.audio.playThunder?.(detail?.distance));
-    let quality = 'baja';
-    try { quality = localStorage.getItem('bazuko.graphics_quality') || quality; } catch { /* sin almacenamiento */ }
-    this.setGraphicsQuality(quality, false);
+    this.chosenQuality = this.renderer.initialQuality;
+    this._applyGraphicsQuality(this.chosenQuality, false, false);
     this.trafficDensity = DEFAULT_TRAFFIC_DENSITY;
     try { this.trafficDensity = trafficDensityId(localStorage.getItem('bazuko.traffic_density')); } catch { /* sin almacenamiento */ }
     this.hud.setMuted(this.audio.isMuted());
@@ -247,6 +294,7 @@ export class Game {
     window.addEventListener('open-hogar', () => openHogar(this));
     window.addEventListener('open-wardrobe', () => this.openWardrobe());
     window.addEventListener('open-mesa', () => { if (!this.hud?._craftOpen) this.hud?.toggleCraftPanel(); });
+    window.addEventListener('police-grab', () => this._policeGrab());
     window.addEventListener('police-arrest', () => this._policeArrest());
     window.addEventListener('open-radio-modal', () => openRadioModal(this));
     window.addEventListener('open-missions', () => {
@@ -282,9 +330,16 @@ export class Game {
     this.shop = null;
     this.comedor = null;
     this.lastComedorHour = null;
+    this.lastComedorTimestamp = null;
+    this.ultimaSiesta = null; // hora de juego (totalGameHours) en que terminó la última siesta
     this.dailyMissions = new DailyMissionSystem(this);
     this._missionsModalOpen = false;
     this.cars = [];
+    this.bicycles = [];
+    this.bikeFence = null;
+    this.randomHallucinations = new RandomHallucinationSystem(
+      this.sceneMgr.scene, this.player, this.stats, this.audio, this.world
+    );
     this.traffic = null;
     this._onVehicleImpact = this._onVehicleImpact.bind(this);
     this.dealer = null;
@@ -321,12 +376,13 @@ export class Game {
 
   async _initialize(loading) {
     await loading.stage('Construyendo la ciudad…', 1);
-    this.world.loadDistrict('Bogota', this.collisions);
+    const partida = this._leerPartida();
+    this.world.loadDistrict('Bogota', this.collisions, partida?.population);
     this._spawnEntities();
     this._setupGps();
 
     const district = this.world.active;
-    const hasSave = this._loadIfSave();
+    const hasSave = this._loadIfSave(partida);
     // Al iniciar una partida nueva, comenzamos al amanecer (6:00 AM) para apreciar la luz matutina de Bogotá
     if (!hasSave) {
       this.clock.hour = 6;
@@ -351,6 +407,7 @@ export class Game {
     streetWetness.value = this.weather?.wetness ?? 0;
 
     if (!this.look) {
+      await loading.intro?.fin;
       await this._createCharacter(loading);
     }
     await loading.stage('Cargando personajes, vehículos y ciudad…', 2);
@@ -368,7 +425,7 @@ export class Game {
     await withLoadTimeout(loadTaskGroups([
       [() => modelo !== 'procedural' ? this.player.setModel('realista') : Promise.resolve(),
         () => this.audio.ready],
-      [...(district?.npcs ?? []), ...(this.roadRage?.preloadables ?? []), ...(this.limpieza?.preloadables ?? [])].map(npc => () => npc.preload()),
+      [...(district?.npcs ?? []), ...(this.roadRage?.preloadables ?? []), ...(this.limpieza?.preloadables ?? []), ...(this.policeFoot?.preloadables ?? [])].map(npc => () => npc.preload()),
       importedEntities.map(entity => () => entity.preloadModel()),
       [() => district?.preloadDetails?.()]
     ], (done, total) => {
@@ -381,14 +438,20 @@ export class Game {
       }
       loading.update?.(text, progress);
     }), 'La carga de los recursos de la ciudad tardó demasiado.');
-    if (this.traffic) this.traffic.signals = district?.signals;
+    if (this.traffic) {
+      this.traffic.signals = district?.signals;
+      await this.detalleConductores?.preload(district?.npcs ?? []);
+    }
     this.traffic?.setBus?.(district?.busServices ?? district?.busService);
     if (this.cambuche) this.cambuche.group.position.y = district?.getGroundHeightUnder?.(this.cambuche.group)
       ?? district?.getGroundHeight?.(this.cambuche.position.x, this.cambuche.position.z) ?? 0;
+    this.cambuche?.refreshRainCover?.();
     // Calcular los límites después de preparar los modelos y sus piezas móviles.
     this._registerRenderGroups();
 
     if (this.cameraRig.mode === 'third-person') this.player.root.rotation.y = this.cameraRig.yaw + Math.PI;
+    this.cart?.placeWithCarrier(this.player);
+    this.player.updateCartPose(this.cart);
     this.cameraRig.follow(this.player.position, 0, this.collisions);
     this.sceneMgr.setTimeOfDay(this.clock.hour, this.weather, this.clock.day);
     this.sceneMgr.followTarget(this.player.position);
@@ -403,7 +466,8 @@ export class Game {
     this.world.update(0, this.player.position, this.cameraRig.camera);
     this.localLights.update(0, this.player.position, (x, z) => district?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
     await loading.stage('Preparando texturas, luces y shaders…', 4);
-    const extraModels = [...(district?.npcs ?? []), ...(this.roadRage?.preloadables ?? []), ...(this.limpieza?.preloadables ?? [])].flatMap(npc => [npc.lodChar?.group, npc.fullChar?.group]).filter(Boolean);
+    const extraModels = [...(district?.npcs ?? []), ...(this.roadRage?.preloadables ?? []), ...(this.limpieza?.preloadables ?? []), ...(this.policeFoot?.preloadables ?? [])].flatMap(npc => [npc.lodChar?.group, npc.fullChar?.group]).filter(Boolean);
+    if (this.detalleConductores) extraModels.push(...this.detalleConductores.models);
     const rain = this.weather?.rainParticles;
     if (rain) rain.visible = true;
     try {
@@ -417,6 +481,7 @@ export class Game {
     }
     await this.renderer.waitForGPU();
     await loading.stage('Todo listo', 5);
+    await loading.intro?.fin;
     this.performanceHUD.metrics.reset();
     this.performanceHUD.nextPaint = 0;
     this.renderer.resolution.resetWindow();
@@ -473,23 +538,21 @@ export class Game {
     return ((this.clock?.day ?? 1) - 1) * 24 + (this.clock?.hour ?? 0);
   }
 
-  isComedorAvailable() {
-    if (this.lastComedorTimestamp) {
-      return (Date.now() - this.lastComedorTimestamp) >= 5 * 60 * 1000;
+  getComedorRemainingSeconds() {
+    if (this.lastComedorTimestamp != null) {
+      const elapsed = (Date.now() - this.lastComedorTimestamp) / 1000;
+      return Math.max(0, Math.ceil(SEGUNDOS_POR_TURNO - elapsed));
     }
-    if (this.lastComedorHour === undefined || this.lastComedorHour === null) return true;
-    return (this.totalGameHours - this.lastComedorHour) >= 2;
+    // Las partidas viejas medían dos horas de juego. En pausa se conserva
+    // ese reloj hasta que se sirva la primera comida con la regla actual.
+    if (this.lastComedorHour == null) return 0;
+    const diff = this.totalGameHours - this.lastComedorHour;
+    return Math.max(0, Math.ceil((1 - diff / 2) * SEGUNDOS_POR_TURNO));
   }
 
-  getComedorRemainingMinutes() {
-    if (this.isComedorAvailable()) return 0;
-    if (this.lastComedorTimestamp) {
-      const elapsed = (Date.now() - this.lastComedorTimestamp) / 1000;
-      return Math.max(0, Math.ceil((300 - elapsed) / 60));
-    }
-    const diff = this.totalGameHours - this.lastComedorHour;
-    return Math.max(0, Math.ceil((2 - diff) * 2.5));
-  }
+  isComedorAvailable() { return this.getComedorRemainingSeconds() === 0; }
+
+  getComedorRemainingMinutes() { return Math.ceil(this.getComedorRemainingSeconds() / 60); }
 
   getComedorRemainingHours() {
     if (this.isComedorAvailable()) return 0;
@@ -501,15 +564,14 @@ export class Game {
     if (!this.isComedorAvailable()) return false;
     this.lastComedorHour = this.totalGameHours;
     this.lastComedorTimestamp = Date.now();
+    this._poiCache = null;
     if (this.stats) {
-      this.stats.hambre = Math.min(100, (this.stats.hambre || 0) + 80);
-      this.stats.sed = Math.min(100, (this.stats.sed || 0) + 60);
-      this.stats.animo = Math.min(100, (this.stats.animo || 0) + 25);
-      this.stats.energia = Math.min(100, (this.stats.energia || 0) + 25);
-      this.stats.calor = Math.min(300, (this.stats.calor || 0) + 180);
+      Object.assign(this.stats, resultadoAlmuerzo(this.stats));
       this.stats.addXP?.(30, this.talents);
     }
-    this.audio?.play?.('treasure');
+    this.comedor?.serve?.();
+    if (this.menu?.isOpen) this.audio?.setPaused?.(true);
+    this.audio?.playLunch?.();
     window.dispatchEvent(new CustomEvent('comedor-served', {
       detail: { hour: this.clock?.hour, day: this.clock?.day }
     }));
@@ -529,11 +591,12 @@ export class Game {
     return null;
   }
 
-  /** GPS a pie, plano del radar y haz del destino; solo para distritos con grilla de navegación. */
+  /** GPS a pie y en carro, plano del radar y haz del destino en distritos con red de navegación. */
   _setupGps() {
     const district = this.world.active;
     if (!district?.createGpsNavigation) return;
     this.gps = district.createGpsNavigation();
+    this.gps.setVehicleSource?.(district, () => this.carjack?.car ?? null, () => this.cars ?? []);
     this.mapPlan = cityMapPlan(district);
     this.minimap?.setRaster(this.mapPlan);
     this.gpsBeacon = new WaypointBeacon(this.sceneMgr.scene);
@@ -543,12 +606,28 @@ export class Game {
   /** Marca un destino y calcula la ruta desde el jugador. */
   setGpsWaypoint(waypoint, { silent = false } = {}) {
     if (!this.gps) return false;
-    const ok = this.gps.setWaypoint(waypoint, this.player.position);
+    // También resuelve las coordenadas viejas al retomar un destino guardado.
+    const services = { [SHOP_NAME]: this.shop, [RECYCLER_NAME]: this.sellPoint, [COMEDOR_NAME]: this.comedor, [PLAZA_DELIVERY_NAME]: this.comedor };
+    waypoint = restoreTransitWaypoint(waypoint, this.street?.stops);
+    const transitStop = this.street?.stops?.find(stop => stop.title === waypoint?.name);
+    const stall = this.plazaFavor?.stall;
+    const service = (stall && stall.title === waypoint?.name ? stall : services[waypoint?.name]) ?? transitStop;
+    const counter = service?.gpsWaypoint;
+    // En La Esquinita la coordenada anterior podía quedar en la baldosa atrás de la caseta.
+    const oldShopZ = service && service === this.shop ? Math.floor(service.position.z / TILE_SIZE) * TILE_SIZE : null;
+    const namedCounter = counter && waypoint.x === counter.x && [counter.z, service.position.z, oldShopZ].includes(waypoint.z);
+    const target = namedCounter ? { ...waypoint, ...counter } : waypoint;
+    if (namedCounter && service.acceptsGpsArrival) {
+      target.acceptsArrival = position => service.acceptsGpsArrival(position, this.interaction?.currentTarget)
+        && (waypoint.name !== PLAZA_DELIVERY_NAME || (this.plazaFavor?.receiving && service.canReceiveBasket(position)));
+    }
+    const ok = this.gps.setWaypoint(target, this.player.position);
     this._syncGpsBeacon();
     if (!silent) {
       const { name } = this.gps.waypoint ?? waypoint;
       window.dispatchEvent(new CustomEvent('toast', { detail: {
-        text: ok ? `Ruta marcada: ${nombreALaVista(name ?? 'destino')}` : 'Destino marcado, pero no hay ruta a pie', type: 'info'
+        text: ok ? `Ruta marcada: ${nombreALaVista(name ?? 'destino')}` :
+          this.gps.driving ? 'Destino marcado, pero no hay ruta en carro' : 'Destino marcado, pero no hay ruta a pie', type: 'info'
       } }));
     }
     return ok;
@@ -566,8 +645,11 @@ export class Game {
   }
 
   _syncGpsBeacon() {
-    const wp = this.showGpsBeacon !== false ? this.gps?.waypoint : null;
-    this.gpsBeacon?.set(wp, wp ? this.world.active?.getGroundHeight?.(wp.x, wp.z) ?? 0 : 0);
+    // Al taller se entra al volante. En los demás casos se señala la bajada.
+    const gps = this.gps;
+    const stop = gps?.toWorkshop ? gps.route.at(-1) : gps?.dropOff;
+    const wp = this.showGpsBeacon === false ? null : gps?.driving ? stop : gps?.waypoint;
+    this.gpsBeacon?.set(wp, wp ? this.world.active?.getGroundHeight?.(wp.x, wp.z) ?? 0 : 0, this.player?.position);
   }
 
   /** Yaw de la cámara a partir de su matriz real; sirve en vista isométrica y de tercera persona. */
@@ -578,33 +660,66 @@ export class Game {
 
   /** Tecla K: alterna personaje realista / procedural (liviano) y lo recuerda */
   async _toggleModel() {
-    const next = this.player.modelKind === 'realista' ? 'procedural' : 'realista';
-    try { localStorage.setItem('bazuko.modelo', next); } catch { /* sin almacenamiento */ }
-    window.dispatchEvent(new CustomEvent('toast', {
-      detail: { text: next === 'realista' ? 'Personaje realista' : 'Personaje liviano (para equipos lentos)', type: 'info' }
-    }));
-    await this.player.setModel(next);
+    const current = this.player.pendingModel?.kind ?? this.player.modelKind;
+    const next = current === 'realista' ? 'procedural' : 'realista';
+    const change = this._modelChange = this.player.setModel(next);
+    let applied = false;
+    try { await change; applied = true; } catch { /* el cuerpo anterior sigue en escena */ }
+    if (this._modelChange !== change) return;
+    this._modelChange = null;
+    if (applied && this.player.modelKind !== next) return;
+    const name = next === 'realista' ? 'realista' : 'liviano';
+    let text = `No se pudo cargar el personaje ${name}. Vuelva a intentarlo.`;
+    if (applied) {
+      try { localStorage.setItem('bazuko.modelo', next); } catch { /* sin almacenamiento */ }
+      text = next === 'realista' ? 'Personaje realista' : 'Personaje liviano (para equipos lentos)';
+    }
+    window.dispatchEvent(new CustomEvent('toast', { detail: { text, type: applied ? 'info' : 'warn' } }));
   }
 
   _toggleCamera() {
     if (!this.cameraRig.canControl()) return;
-    const mode = this.cameraRig.toggle(this.player.root.rotation.y);
-    this.cameraRig.follow(this.player.position, 0, this.collisions);
-    this.hud.setCameraMode(mode);
+    const rumboCarro = this.carjack?.rumboVisual;
+    const available = !this.photoMode?.active && hasCabin(this.carjack);
+    const mode = this.cameraRig.toggle(rumboCarro == null ? this.player.root.rotation.y : rumboCarro + Math.PI / 2, available);
+    this.seguirConCamara(0);
+    this.hud.setCameraMode(mode, available);
+  }
+
+  seguirConCamara(dt, speed, isRunning, motion) {
+    const foco = this.carjack?.posicionVisual ?? this.player.position;
+    const manejo = this.carjack?.driving && !this.carjack.transition && !this.photoMode?.active ? this.carjack : null;
+    this.cameraRig.follow(foco, dt, this.collisions, speed, isRunning, motion, manejo);
+    const available = hasCabin(manejo);
+    if (available !== !!this._hadCabin) {
+      this._hadCabin = available;
+      this.hud?.setCameraMode?.(this.cameraRig.mode, available);
+    }
   }
 
   /** El mundo se congela mientras hay un menú o el creador abierto */
   get paused() {
-    return this._loading || this._traveling || this._deathPending || this._arrestPending || !!this.photoMode?.active || this.menu.isOpen || this.creator.isOpen || !!this.inventoryUI?.isOpen || !!this.hud?._talentOpen || !!this.hud?._craftOpen || !!this.hud?._dealerOpen;
+    return this._loading || this._traveling || this.transitRide?.active || this._deathPending || this._arrestPending || !!this.photoMode?.active || this.menu.isOpen || this.creator.isOpen || !!this.inventoryUI?.isOpen || !!this.hud?._talentOpen || !!this.hud?._craftOpen || !!this.hud?._dealerOpen;
   }
 
   _spawnEntities() {
+    this.mecanica?.dispose();
+    this.mecanica = null;
     this.dog?.destroy();
+    this.estelasLlantas?.reset();
+    this.aguaLlantas?.reset();
+    this.rastrosChoque?.reset();
+    this.huellasFrenada?.reset();
+    this.audio?.actualizarDerrape?.(0);
     this.audio.vehicles?.clear();
+    this.detalleConductores?.dispose();
     this.traffic?.dispose();
     this.traffic = null;
     this.pickups.forEach((p) => p.dispose());
     this.pickups = [];
+    this.gotasCabina?.dispose();
+    this.detalleCabina?.dispose();
+    this.retrovisor?.dispose();
     this.cars.forEach((c) => c.dispose());
     this.cars = [];
     this.bicycles.forEach((b) => b.dispose());
@@ -651,6 +766,7 @@ export class Game {
     }
     const desired = Math.round(14 * (district.populationScale ?? 1));
     const spawnPositions = spreadPickupPositions(grid, (district.width ?? district.size ?? 32) * 2, (district.height ?? district.size ?? 32) * 2);
+    const pickupGround = district.getMovementGroundHeight?.bind(district) ?? district.getGroundHeight?.bind(district);
     const usedPositions = [];
     for (let i = 0; i < desired; i++) {
       let pos;
@@ -660,7 +776,7 @@ export class Game {
       } else {
         pos = findValidSpawn();
       }
-      const p = new Pickup(this.sceneMgr.scene, pos);
+      const p = new Pickup(this.sceneMgr.scene, pos, { groundHeight: pickupGround });
       p.onRespawn = (pickup) => {
         // Reutilizar zonas de basura transitables; evita interiores de edificios.
         const available = grid.filter(point => [...this.pickups, ...this.cars].every(other =>
@@ -741,6 +857,7 @@ export class Game {
       }
     }
     this.parkedMotos = motos.length ? makeParkedMotos(motos) : null;
+    this._detalleMotos = this.parkedMotos ? prepararDetalleMotos(this.parkedMotos) : null;
     if (this.parkedMotos) this.sceneMgr.scene.add(this.parkedMotos);
     if (district.getTrafficRoutes) {
       this.traffic = new TrafficSystem(this.sceneMgr.scene, district.getTrafficRoutes(), { policeCount: 2 });
@@ -786,6 +903,8 @@ export class Game {
       )
     );
     this.interaction.register(this.dealer);
+    // De noche le susurra a quien pasa cerca (voces/VocesDelMundo.js).
+    if (this.audio?.vocesMundo) this.audio.vocesMundo.jibaro = this.dealer;
 
     // ===== La mesa =====
     this.craftingStation = new CraftingStation(
@@ -814,17 +933,16 @@ export class Game {
       { x: 50, z: 62, r: 0.8 },
       { x: 76, z: 46, r: -Math.PI / 2 }
     ];
+    const vehicleGroundHeight = (x, z, y) => district.getMovementGroundHeight?.(x, z, y) ?? district.getGroundHeight?.(x, z);
     for (const b of bikeCoords) {
       const bPos = new THREE.Vector3(b.x, 0, b.z);
-      const bike = new Bicycle(this.sceneMgr.scene, bPos, b.r, { locked: true });
-      bike.group.position.y = district.getGroundHeightUnder?.(bike.group)
-        ?? district.getGroundHeight?.(bPos.x, bPos.z) ?? 0;
+      const bike = new Bicycle(this.sceneMgr.scene, bPos, b.r, { locked: true, groundHeight: vehicleGroundHeight });
       this.bicycles.push(bike);
       this.interaction.register(bike);
     }
 
     // ===== Carreta de balineras de reciclaje =====
-    this.cart = new Cart(this.sceneMgr.scene, new THREE.Vector3(25, 0, 31));
+    this.cart = new Cart(this.sceneMgr.scene, new THREE.Vector3(25, 0, 31), { groundHeight: vehicleGroundHeight, collisions: this.collisions });
     this.interaction.register(this.cart);
 
 
@@ -838,6 +956,7 @@ export class Game {
     this.cambuche.group.position.y = district.getGroundHeightUnder?.(this.cambuche.group)
       ?? district.getGroundHeight?.(bedX, bedZ) ?? 0;
     this.cambuche.setBuilt(this.built);
+    district.bindRainShelter?.(this.cambuche);
     this.interaction.register(this.cambuche);
     this.dog = new Dog(this.sceneMgr.scene, new THREE.Vector3(bedX + 2, 0, bedZ + 3));
     this.dog.navigation = new CompanionNavigation(district, this.collisions);
@@ -848,6 +967,7 @@ export class Game {
     this.interaction.setPedestrians(district.npcs ?? []);
     if (this.traffic) this.roadRage?.setup(district, this.traffic, district.trafficPedestrians, { collisions: this.collisions });
     if (this.traffic) this.limpieza?.setup(district, this.traffic.routes, district.trafficPedestrians, { collisions: this.collisions });
+    if (this.traffic) this.policeFoot?.setup(district, this.traffic, district.trafficPedestrians, { collisions: this.collisions });
 
     // ===== Tienda La Esquinita =====
     this.shop = new Shop(
@@ -855,7 +975,8 @@ export class Game {
       new THREE.Vector3(
         district.reserved?.shop?.x ?? 24, 0,
         district.reserved?.shop?.z ?? 28
-      )
+      ),
+      district.npcs
     );
     this.interaction.register(this.shop);
 
@@ -868,12 +989,15 @@ export class Game {
       new THREE.Vector3(0, 1, -0.7)
     );
 
+    if (district.gasStation) this.mecanica = new MecanicaTaller(this.sceneMgr.scene, district.npcs);
+
     // ===== Comedor Comunitario =====
     if (district.reserved?.comedor) {
       const comPos = district.reserved.comedor;
       this.comedor = new ComedorComunitario(
         this.sceneMgr.scene,
-        new THREE.Vector3(comPos.x, 0, comPos.z)
+        new THREE.Vector3(comPos.x, 0, comPos.z),
+        district.npcs
       );
       this.comedor.group.position.y = district.getGroundHeightUnder?.(this.comedor.group)
         ?? district.getGroundHeight?.(comPos.x, comPos.z) ?? 0;
@@ -884,6 +1008,9 @@ export class Game {
         new THREE.Vector3(0, 1.1, 0)
       );
     }
+    district.bindRainCanopies?.(this.comedor, this.shop, this.sellPoint);
+    this.plazaFavor?.bind(district.favorStall, this.comedor);
+    if (district.favorStall && this.comedor) this.interaction.register(district.favorStall);
     this._spawnStreetLife(district);
   }
 
@@ -897,8 +1024,9 @@ export class Game {
     const places = streetLifePlaces(district, this.collisions, { parks });
     const ground = (x, z) => district.getGroundHeight?.(x, z) ?? 0;
     const add = (prop) => { this._streetProps.push(prop); this.interaction.register(prop); return prop; };
-    street.pilas = places.pilas.map(({ x, z }) => {
+    street.pilas = places.pilas.map(({ x, z, previous }) => {
       const pila = add(new PilaPublica(this.sceneMgr.scene, new THREE.Vector3(x, ground(x, z), z)));
+      pila.previous = previous;
       this.collisions.add(pila.group, pila.collider.size, pila.collider.offset);
       return pila;
     });
@@ -906,6 +1034,7 @@ export class Game {
       ? add(new HogarDePaso(this.sceneMgr.scene, new THREE.Vector3(places.hogar.x, ground(places.hogar.x, places.hogar.z), places.hogar.z), places.hogar.rot))
       : null;
     street.stops = places.transit.map((stop) => add(new TransitStop(this.sceneMgr.scene, new THREE.Vector3(stop.x, ground(stop.x, stop.z), stop.z), stop)));
+    this._landmarks = null;
     this._poiCache = null;
   }
 
@@ -913,10 +1042,16 @@ export class Game {
    * Lleva al jugador a otro sitio de la ciudad (el transporte): fundido a negro, reloj adelantado y El Chato
    * detrás, salvo que se haya quedado cuidando el cambuche. `to` trae x y z en metros.
    */
-  relocatePlayer(to, { minutes = 0, fade = true } = {}) {
+  relocatePlayer(to, { minutes = 0, fade = true, trip = null } = {}) {
     const district = this.world.active;
+    this.player.melee?.terminarPausaImpacto();
+    this.player.polvoGolpes?.limpiar();
+    this.sangre?.limpiar();
     this.witnesses?.reset(); // quien llamaba o grababa se queda atrás
     const mover = () => {
+      this.bench?.reset();
+      // Un viaje interrumpido al subir o bajar no debe arrastrar al jugador ni a El Chato de vuelta al carro.
+      if (this.carjack?.car || this.carjack?.transition) this.carjack.reset();
       const y = district?.getMovementGroundHeight?.(to.x, to.z, 0) ?? district?.getGroundHeight?.(to.x, to.z) ?? 0;
       this.player.position.set(to.x, y, to.z);
       this.player.root.position.copy(this.player.position);
@@ -936,6 +1071,14 @@ export class Game {
       if (this.gps?.waypoint) this.setGpsWaypoint(this.gps.waypoint, { silent: true });
     };
     const veil = fade && typeof document !== 'undefined' ? document.getElementById('viaje-fundido') : null;
+    if (trip) {
+      // El pasaje y la llegada se aplican juntos. Omitir el trayecto o cerrar
+      // la ventana durante la animación no cobra dos veces ni deshace el viaje.
+      mover();
+      if (veil && this.transitRide) this.transitRide.begin(trip, veil);
+      else trip.onArrival();
+      return;
+    }
     if (!veil) { mover(); return; }
     veil.hidden = false;
     // Un cuadro después: de oculto a visible no hay transición.
@@ -948,10 +1091,18 @@ export class Game {
     }, 650);
   }
 
-  /** Una partida que no se deja leer no detiene la carga: se aparta sin borrarla y se juega sin ella. */
-  _loadIfSave() {
+  _leerPartida() {
     try {
-      const data = this.save.load();
+      return this.save?.load() ?? null;
+    } catch (error) {
+      console.warn('[Partida] No se pudo acceder al guardado.', error);
+      return null;
+    }
+  }
+
+  /** La población y el inventario se reconstruyen desde la misma lectura. */
+  _loadIfSave(data = this._leerPartida()) {
+    try {
       this._aplicarPartida(data);
       return Boolean(data);
     } catch (error) {
@@ -998,14 +1149,62 @@ export class Game {
       if (data.cart && this.cart) {
         this.cart.loadState(data.cart, this.player, this.inventory);
       }
-      if (data.gps && this.gps) this.setGpsWaypoint({ ...data.gps, name: RENAMED_PLACES[data.gps.name] ?? data.gps.name }, { silent: true });
+      if (data.gps && this.gps) {
+        const waypoint = restorePilaWaypoint(data.gps, this.street?.pilas);
+        this.setGpsWaypoint({ ...waypoint, name: RENAMED_PLACES[waypoint.name] ?? waypoint.name }, { silent: true });
+      }
       if (data.lastComedorHour !== undefined) this.lastComedorHour = data.lastComedorHour;
+      this.lastComedorTimestamp = Number.isFinite(data.lastComedorTimestamp) ? data.lastComedorTimestamp : null;
+      this.ultimaSiesta = Number.isFinite(data.ultimaSiesta) ? data.ultimaSiesta : null; // las partidas viejas no lo traen
       this.street?.deserialize(data.street);
+      this.limpieza?.loadSaveData?.(data.limpieza);
+      this.policeFoot?.restoreRoster?.(data.policeRoster);
+      this.roadRage?.restoreRoster?.(data.roadRageRoster);
+      this.steal?.deserialize?.(data.robo); // la mano del robo; una partida vieja empieza de cero
       if (data.dailyMissions) this.dailyMissions?.deserialize(data.dailyMissions);
       else this.dailyMissions?.init(this.clock?.day ?? 1);
     } else {
       this.dailyMissions?.init(this.clock?.day ?? 1);
     }
+    this.plazaFavor?.deserialize(data?.plazaFavor);
+  }
+
+  _escucharSucesosDeCombate() {
+    this._eventosCombate = new AbortController();
+    const opciones = { signal: this._eventosCombate.signal };
+    const guardar = () => this._guardarTrasCombate();
+    window.addEventListener('street-fight', ({ detail }) => {
+      const otro = detail?.hits?.[0] ?? detail?.results?.[0]?.target;
+      if (otro) this.dog?.watchFight?.(detail.attacker, otro);
+      if (detail?.attacker === this.player && detail.results?.some(hit => hit.damage > 0)) guardar();
+    }, opciones);
+    window.addEventListener('npc-player-hit', ({ detail }) => {
+      if (detail?.attacker) this.dog?.watchFight?.(detail.victim, detail.attacker);
+      if (detail?.victim === this.player && detail.damage > 0 && detail.health > 0) guardar();
+    }, opciones);
+    window.addEventListener('vehicle-impact', ({ detail }) => this.dog?.watchCrash?.(detail), opciones);
+    window.addEventListener('npc-death', ({ detail }) => {
+      this.world.active?.recordNpcDeath?.(detail.victim);
+      guardar();
+    }, opciones);
+    window.addEventListener('npc-emergency-call', ({ detail }) => {
+      this.traffic?.respondToEmergency?.(detail);
+      guardar();
+    }, opciones);
+    window.addEventListener('limpieza-outcome', guardar, opciones);
+    window.addEventListener('population-changed', guardar, opciones);
+    window.addEventListener('police-release', () => this._releaseGrab(), opciones);
+  }
+
+  _guardarTrasCombate() {
+    if (this._loading || this._guardadoCombatePendiente) return;
+    this._guardadoCombatePendiente = true;
+    // El mismo impacto puede resolver una muerte, la reputación y el encuentro en llamadas sucesivas.
+    queueMicrotask(() => {
+      if (!this._guardadoCombatePendiente) return;
+      this._guardadoCombatePendiente = false;
+      this._save();
+    });
   }
 
   _save() {
@@ -1017,6 +1216,10 @@ export class Game {
       diseases: this.diseases.serialize(),
       player: { pos: this.player.position.toArray() },
       worldLayoutVersion: this.world.active?.layoutVersion ?? 0,
+      population: this.world.getPopulationSaveData?.() ?? this.world.active?.getPopulationSaveData?.(),
+      limpieza: this.limpieza?.getSaveData?.(),
+      policeRoster: this.policeFoot?.serializeRoster?.(),
+      roadRageRoster: this.roadRage?.serializeRoster?.(),
       look: this.look,
       built: this.built,
       costal: this.costal,
@@ -1026,8 +1229,13 @@ export class Game {
       cart: this.cart ? this.cart.saveState() : null,
       gps: this.gps?.serialize() ?? null,
       lastComedorHour: this.lastComedorHour,
+      lastComedorTimestamp: this.lastComedorTimestamp,
+      ultimaSiesta: this.ultimaSiesta,
+      castigo: this._castigoPendiente ?? null,
       dailyMissions: this.dailyMissions?.serialize(),
-      street: this.street?.serialize()
+      plazaFavor: this.plazaFavor?.serialize(),
+      street: this.street?.serialize(),
+      robo: this.steal?.serialize?.()
     });
   }
 
@@ -1037,6 +1245,11 @@ export class Game {
    */
   sleep({ hogar = null } = {}) {
     if (this.isSleeping) return;
+    // Con la tomba encima no se duerme, ni en el cambuche ni en el hogar: el menú lo dice con el botón apagado.
+    if (this.traffic?.inPursuit) {
+      window.dispatchEvent(new CustomEvent('sleep-fail', { detail: { reason: 'persecucion' } }));
+      return;
+    }
     if (!hogar && !this.built.base) {
       window.dispatchEvent(new CustomEvent('sleep-fail', { detail: { reason: 'nobase' } }));
       return;
@@ -1048,6 +1261,8 @@ export class Game {
     }
 
     this.isSleeping = true;
+    // Los que ya desistieron y vuelven caminando (o una patrulla que se devuelve) no quedan afuera: todos a su ronda.
+    if (this.traffic?.vehicles?.some(vehicle => vehicle.police && vehicle.state === 'chase') || this.policeFoot?.active) this.traffic.endPursuit();
     if (this.steal?.minigameActive) this.steal._endMinigame(false, 'cancel');
     this.witnesses?.reset();
     this.substanceEffects?.end();
@@ -1063,7 +1278,7 @@ export class Game {
     this.dog?.restAt(this.player.position);
     this.player.stopSmoking?.();
     this.player.stopBasuco?.();
-    this.player.settleForSleep?.();
+    this.player.settleForSleep?.(hogar ? null : this.cambuche?.sleepAnchor?.());
     this.player.playAction('dormir', 1.6);
 
     const factor = Math.min(1, hours / 8); // una siesta rinde menos
@@ -1121,6 +1336,7 @@ export class Game {
 
     setTimeout(() => {
       this.isSleeping = false;
+      this.player.finishShelterRest?.();
       // Despierta y se levanta: lo que quedaba de la acción no debe tenerlo acostado con el juego en marcha.
       if (this.player.action === 'dormir') {
         this.player.action = null;
@@ -1162,6 +1378,8 @@ export class Game {
     const lost = (this._saludVista ?? salud) - salud;
     this._saludVista = salud;
     if (lost < 2) return 0;
+    // El mismo choque ya inclinó la cámara en la dirección de la colisión.
+    if (this.carjack?.impulsoVista && (this.cameraRig?.mode === 'third-person' || this.cameraRig?.mode === 'driver')) return 0;
     // Un puño (~10) da ~0,4° y un atropello (~20), ~1°; el tope (~1,1°) sacude sin marear.
     const amount = Math.min(.5, .15 + lost / 60);
     this.cameraRig?.addTrauma?.(amount);
@@ -1179,6 +1397,8 @@ export class Game {
     // Un atropello mortal corta el bucle antes del paso de temblor: se aplica aquí mismo.
     this._shakeOnDamage();
     this._syncVehicleColliders();
+    const p = this.player.position;
+    if (p) this.world?.active?.minds?.emit('choque', p.x, p.z, 20, Math.min(1, .45 + speed / 16), null, p.y);
     this.player.receiveVehicleImpact(direction, speed, { collisions: this.collisions });
     if (this.stats.salud === 0) this._deathCause = 'atropello';
     window.dispatchEvent(new CustomEvent('toast', {
@@ -1202,6 +1422,9 @@ export class Game {
     if (this._deathPending || this._arrestPending) return true;
     this._marcarMuerte();
     if (this.stats.salud > 0) return false;
+    this.bench?.reset();
+    this.player.melee?.cancel();
+    if (this.carjack?.fisica && this.carjack.driving) this.carjack.reset();
     if (this.player.isRagdollActive) return false;
 
     this._deathPending = true;
@@ -1240,10 +1463,31 @@ export class Game {
     return true;
   }
 
+  /**
+   * Un agente lo agarró del hombro: el jugador deja de responder al teclado y frena con su inercia mientras el agente lo
+   * sostiene; el arresto llega enseguida. Por si no llega, se suelta solo.
+   */
+  _policeGrab() {
+    if (this._arrestPending || this._deathPending || this.input.locked) return;
+    this.input.locked = true;
+    this._grabLock = setTimeout(() => this._releaseGrab(), 1000);
+  }
+
+  _releaseGrab() {
+    if (!this._grabLock) return;
+    clearTimeout(this._grabLock);
+    this._grabLock = null;
+    this.input.locked = false;
+  }
+
   _policeArrest() {
+    this._releaseGrab();
     if (this._arrestPending || this._deathPending || this.stats.salud <= 0) return;
     this._arrestPending = true;
+    this.bench?.reset();
+    this.player?.melee?.cancel();
     this.rebusque?.cancelar();
+    this.carjack?.reset({ perdido: true });
     if (this.steal?.minigameActive) this.steal._endMinigame(false, 'cancel');
     this.input.keys = {};
     this.input.endFrame();
@@ -1300,14 +1544,24 @@ export class Game {
 
   /** Muerte y arresto comparten la limpieza de acciones, agua y persecuciones. */
   _resetAfterRelocation() {
+    this.bench?.reset();
     if (this.hud?._dealerOpen) this.hud.toggleDealerPanel();
     this.player.stopSmoking?.();
     this.player.stopBasuco?.();
+    this.player.polvoGolpes?.limpiar();
+    this.sangre?.limpiar();
     this.player.clearVehicleImpact?.();
     this.player.resetGrounding?.();
     this.player.action = null;
     this.player.actionTimer = this.player.actionProgress = 0;
     this.waterEffects?.reset();
+    this.player.clothingMoisture?.reset();
+    this.player._nextSplash = 0;
+    this.estelasLlantas?.reset();
+    this.aguaLlantas?.reset();
+    this.rastrosChoque?.reset();
+    this.huellasFrenada?.reset();
+    this.audio?.actualizarDerrape?.(0);
     this._swimSoundTimer = 0;
     this.traffic?.endPursuit?.();
     this.carjack?.reset();
@@ -1406,6 +1660,50 @@ export class Game {
     this.collisions.setVehicles(cars, this.world.active?.busServices ?? this.world.active?.busService);
   }
 
+  _conversationContextFor(playerOnFoot) {
+    const context = this._conversationContext ??= {
+      sitioCerca: (place, { x, y, z }) => {
+        if (place === 'paradero') return x >= TERMINAL.x0 && x <= TERMINAL.x1 && z >= TERMINAL.z0 && z <= TERMINAL.z1 + 8;
+        if (place === 'mercado') {
+          const reach = 8;
+          return x >= MARKET.x0 * TILE_SIZE - reach && x <= MARKET.x1 * TILE_SIZE + reach
+            && z >= MARKET.z0 * TILE_SIZE - reach && z <= MARKET.z1 * TILE_SIZE + reach;
+        }
+        if (place === 'parque' || place === 'cartucho') return zonaDe(this.world.active, x, z) === place;
+        const dog = this.dog?.position;
+        return place === 'perro' && !!dog && Math.hypot(x - dog.x, y - dog.y, z - dog.z) <= 8;
+      }
+    };
+    context.lluvia = !!this.weather?.isRaining;
+    context.noche = this.clock.isNight;
+    context.jugador = playerOnFoot;
+    return context;
+  }
+
+  _pasoDeSimulacion(intervalo) {
+    const dt = Math.min(intervalo, .1);
+    const taller = this.carjack?.taller;
+    if (taller?.tecla && (this.input?.focusLostThisFrame || this.isSleeping || globalThis.document?.hidden || this.paused)) taller.cancelar();
+    const combate = this.player?.melee;
+    if (combate?.active && (this.isSleeping || globalThis.document?.hidden || this.paused)) {
+      combate.terminarPausaImpacto();
+    } else if (combate?.pausaImpacto > 0) {
+      const fueraDeSimulacion = intervalo - dt;
+      if (fueraDeSimulacion >= combate.pausaImpacto) combate.terminarPausaImpacto();
+      else if (fueraDeSimulacion > 0) combate.descontarPausa(fueraDeSimulacion, this.player);
+    }
+    return dt;
+  }
+
+  _actualizarZona(dt) {
+    const { position, polvoGolpes } = this.player;
+    if (this.zonaAviso?.update(dt, this.world.active, position.x, position.z)) {
+      polvoGolpes?.limpiar();
+    }
+    polvoGolpes?.update(dt);
+    this.sangre?.update(dt);
+  }
+
   _loop = (stamp) => {
     if (!this._running) return;
     requestAnimationFrame(this._loop);
@@ -1413,7 +1711,7 @@ export class Game {
     const now = performance.now();
     // El intervalo entre cuadros se mide con el sello de rAF: el reloj al entrar aquí oscila y cuenta como lentitud lo que no lo es.
     this._frameStamp = stamp ?? now;
-    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
+    const dt = this._pasoDeSimulacion((now - this._lastTime) / 1000);
     this._lastTime = now;
 
     this.radio?.setPaused(!!(this.isSleeping || globalThis.document?.hidden || (this.paused && !this._radioModalOpen)));
@@ -1437,19 +1735,28 @@ export class Game {
       // del monitor. Una pestaña oculta no envía trabajo a la GPU.
       this.performanceHUD.metrics.sample(now, false);
       this.renderer.resolution.resetWindow();
+      if (this.transitRide?.active) {
+        this.transitRide.update(dt);
+        this.input.endFrame();
+        return;
+      }
       // Dormir sí se ve: el cuerpo se acuesta aunque la simulación esté quieta.
       if (this.isSleeping && !globalThis.document?.hidden) this.player.updateSleepPose?.(dt);
       // Detrás de una página entera no hay nada que ver.
       const tapado = this.menu?.opaco && !this._trasRender;
       if (!globalThis.document?.hidden && !tapado && (this.isSleeping || now >= (this._nextPausedRender ?? 0))) {
-        this._nextPausedRender = now + 1000 / 15;
+        const serving = this.comedor?.serving && this.menu?.counter === this.comedor;
+        this._nextPausedRender = now + 1000 / (serving ? 30 : 15);
         this._renderFrame(now, false);
       }
       this.input.endFrame();
       return;
     }
+    // Los mandos del primer cuadro tras cerrar un panel ya pueden producir
+    // sonido. Esperar al final del cuadro se comía el primer pito o golpe.
+    if (!this.audio.vocesMundo?.jibaroAbierto) this.audio.setPaused?.(false);
     this.momentos?.update(dt, this.player, this.stats, this.clock);
-    this.zonaAviso?.update(dt, this.world.active, this.player.position.x, this.player.position.z);
+    this._actualizarZona(dt);
     // Deja ver el lanzamiento y la caída antes de abrir la recuperación fatal.
     if (this.stats.salud <= 0 && this.player.isRagdollActive) {
       if (this.steal?.minigameActive) this.steal._endMinigame(false, 'cancel');
@@ -1459,7 +1766,7 @@ export class Game {
       this.traffic?.update(dt, { pedestrians: this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [], camera: this.cameraRig.camera, hour: this.clock.hour });
       this.cameraRig.follow(this.player.position, dt, this.collisions);
       this.audio.updateSteps(false, false);
-      this.audio.updateWorld(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? [], this.world.active?.busServices ?? this.world.active?.busService, this.world.active?.npcs ?? []);
+      this.audio.updateWorld(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? [], this.world.active?.busServices ?? this.world.active?.busService, this.world.active?.npcs ?? [], this._conversationContextFor(false));
       this.audio.setRaining(!!this.weather?.isRaining);
       this._handleDeath();
       this._renderFrame(now, false); this.input.endFrame();
@@ -1504,21 +1811,26 @@ export class Game {
     // Actualiza el rumbo antes de calcular WASD en relación con la cámara.
     this.cameraRig.prepareMovement();
     const previousX = this.player.position.x, previousZ = this.player.position.z;
+    const wasOnFoot = this.player.isGrounded && !this.player.ridingBike && !this.player.inWater;
     this._syncVehicleColliders?.();
     // Robo de carros: mientras maneja, el carro reemplaza el movimiento a pie.
     const driving = this._updateCarjack(dt);
-    if (!driving) this._updatePlayerMovement(dt);
-    this.waterEffects?.update(dt, this.player);
-    if (this.player.waterFrame?.entered) this.audio.playWaterSplash?.(this.player.waterFrame.entryIntensity);
+    const seating = !driving && this.bench?.update(dt);
+    if (!driving && !seating) this._updatePlayerMovement(dt);
+    else if (this.player.melee?.active) this.player.melee.cancel();
+    this.waterEffects?.update(dt, this.player, driving ? null : this.player.waterFrame);
     this._swimSoundTimer = Math.max(0, (this._swimSoundTimer ?? 0) - dt);
-    if (this.player.inWater && this.player.speed > .3 && this._swimSoundTimer === 0) {
-      this.audio.playWaterSplash?.(.16);
+    const entrada = this.player.waterFrame?.entered;
+    if (!driving && (entrada || (this.player.isSwimming && this.player.speed > .3 && this._swimSoundTimer === 0))) {
+      this.audio.playWaterSplash?.(entrada ? this.player.waterFrame.entryIntensity : .16);
       this._swimSoundTimer = this.input.isRunning ? .65 : .95;
     }
     this.profiler?.mark?.('jugadorCamaraColisiones');
 
     // 4. Stats
-    this.stats.update(dt, this.player, this.diseases, this.clock, this.talents, this.weather);
+    const aCubierto = !!this.weather?.isRaining && alResguardo(this.player, this.world.active);
+    mojarRopa(dt, this.player, this.weather, aCubierto);
+    this.stats.update(dt, this.player, this.diseases, this.clock, this.talents, this.weather, aCubierto);
     this.radio?.update(dt, this.stats, this.dog);
     if (this._handleDeath()) return;
 
@@ -1549,15 +1861,20 @@ export class Game {
     }
     this.street?.update(dt);
     this.witnesses?.update(dt);
-    if (!this.player.isSwimming) this.steal?.update(dt);
+    this.rebusque?.update(dt);
+    // Al volante no sale el aviso del rebusque, como ningún otro aviso de a pie.
+    const inSeat = seating || this.bench?.active;
+    this.interaction.rebusquePrompt = driving || inSeat ? null : this.rebusque?.prompt ?? null;
+    this.rebusqueVisual?.update();
+    if (!this.player.isSwimming && !driving) this.steal?.update(dt);
     else if (this.steal?.minigameActive) this.steal._endMinigame(false, 'cancel');
-    this.interaction.carjackPrompt = driving ? null : this.carjack?.prompt ?? null;
+    this.interaction.carjackPrompt = driving || inSeat ? null : this.carjack?.prompt ?? null;
     // Al volante no queda ningún aviso de a pie (el retrovisor, el bolsillo) colgando de antes de subirse.
     if (driving) this.interaction.currentTarget = this.interaction.currentTargetType = this.interaction.stealPrompt = null;
     if (this._handleDeath()) return;
 
     // 7b. Mecánica de popó y lanzamiento a peatones
-    if (!this.player.isStunned && !this.player.isSwimming && !driving && this.input.consumePress('KeyX')) {
+    if (!this.player.isStunned && !this.player.isSwimming && !driving && !inSeat && this.input.consumePress('KeyX')) {
       const hasPoop = this.inventory.count('popo') > 0;
       if (hasPoop) {
         this.poopSystem.throwPoop(this.player, this.cameraRig);
@@ -1565,7 +1882,7 @@ export class Game {
         this.poopSystem.poop(this.player);
       }
     }
-    if (!this.player.isStunned && !this.player.isSwimming && !driving && this.input.consumePress('KeyZ')) {
+    if (!this.player.isStunned && !this.player.isSwimming && !driving && !inSeat && this.input.consumePress('KeyZ')) {
       this.poopSystem.poop(this.player);
     }
     this.poopSystem.update(dt);
@@ -1574,18 +1891,25 @@ export class Game {
 
     // 8. Mundo
     // La visibilidad de edificios usa la cámara del mismo cuadro.
-    this.cameraRig.follow(this.player.position, dt, this.collisions, this.player.speed, this.input.isRunning, this.player.movement);
+    this.seguirConCamara(dt, this.player.speed, this.input.isRunning, this.player.movement);
     this.psychosis.update(dt, this.cameraRig);
     this.randomHallucinations?.update(dt, this.player, this.cameraRig, this.clock, this.stats);
     this.substanceEffects?.update(dt);
     this.profiler?.mark('sistemas');
     // Los peatones se tapan la nariz si el jugador huele mal.
-    if (this.world.active) this.world.active.playerHygiene = this.stats.higiene;
-    this.world.update(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? []);
+    if (this.world.active) {
+      const district = this.world.active;
+      district.playerHygiene = this.stats.higiene;
+      district.playerFeet = this.bench?.feet ?? null;
+      district.playerBench = this.bench?.seat ??
+        (this.interaction?.currentTargetType === 'bench' ? this.bench?.offered : null);
+    }
+    this.world.update(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? [], this.carjack);
     actualizarFrases(this.cameraRig.camera, this.player.position, now);
     this.profiler?.mark('mundoNPC');
     this.traffic?.update(dt, { player: this.player.position, pedestrians: this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [], onPlayerHit: this._onVehicleImpact, camera: this.cameraRig.camera, hour: this.clock.hour });
-    this.roadRage?.update(dt);
+    this.policeFoot?.update(dt, { camera: this.cameraRig.camera });
+    this.roadRage?.update(dt, { camera: this.cameraRig.camera });
     this.limpieza?.update(dt, {
       isNight: this.clock.isNight,
       canChase: !this.isSleeping,
@@ -1597,25 +1921,37 @@ export class Game {
     if (this._handleDeath()) return;
 
     this.weather?.update(dt, this.player.position, this.world.active, this.clock);
+    this.estelasLlantas?.update(dt, this);
+    this.aguaLlantas?.update(dt, this);
+    this.rastrosChoque?.update(dt, this.world.active, this.weather?.wind);
+    const derrape = this.huellasFrenada?.update(dt, this.carjack) ?? 0;
+    this.audio.actualizarDerrape?.(derrape);
+    this.world.active?.streetPuddles?.updateFootfalls(this.player, wasOnFoot && !driving);
     streetWetness.value = this.weather?.wetness ?? 0;
     mojarCarton(streetWetness.value);
-    this.audio.setRainLevel?.(this.weather?.isRaining ? this.weather.rainIntensity : 0);
+    this.audio.setRainLevel?.(this.weather?.isRaining ? this.weather.rainIntensity : 0, this.weather?.wetness ?? 0,
+      aCubierto ? (this.player.atWheel ? 1 : .65) : 0, dt);
 
     // 9. Entidades
     this._updatePickups(dt);
-    for (const c of this.cars) c.update(dt, this.player.position);
+    // Los contornos del suelo anuncian acciones a pie. Un choque al volante
+    // no debe encender el aviso de los estacionados alrededor.
+    for (const c of this.cars) c.update(dt, driving || this.carjack._isOwn(c) ? null : this.player.position);
     for (const b of this.bicycles) b.update(dt, this.player, this.audio);
+    this.player.updateBicyclePose();
     for (const { car } of this.traffic?.vehicles ?? []) car.update(dt);
     this.cambuche?.update(dt);
     this.dealer?.update(dt);
     if (this.dog) this.dog.cambucheCerca = !!this.built.base && this._nearCambuche(DOG_GUARD_RANGE);
     this.dog?.update(dt, this.player.position, this.pickups, this.world.active?.npcs ?? [],
-      { patrols: this.traffic?.vehicles ?? [], wanted: this.steal?.buscado ?? 0 });
+      { patrols: this.traffic?.vehicles ?? [], wanted: this.steal?.buscado ?? 0, carjack: this.carjack,
+        bench: this.bench?.resting ? this.bench.seat : null });
     this.cart?.update(dt, this.player, this.audio);
+    this.player.updateCartPose(this.cart);
 
     // 10. Audio
-    const moving = !this.player.isStunned && !driving && (this.input.axis.x !== 0 || this.input.axis.z !== 0 || Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ) > .001);
-    const groundType = this.world.active?.getGroundTypeAt?.(this.player.position.x, this.player.position.z) ?? 'sidewalk';
+    const moving = !this.player.isStunned && !driving && (inSeat ? this.player.speed > .25 :
+      this.input.axis.x !== 0 || this.input.axis.z !== 0 || Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ) > .001);
     const isRaining = !!this.weather?.isRaining;
     // El carro robado suena como uno más del tráfico mientras se maneja.
     let audibles = this.traffic?.vehicles ?? [];
@@ -1626,11 +1962,12 @@ export class Game {
       list.push(this.carjack.audioEntry);
       audibles = list;
     }
-    this.audio.updateWorld?.(dt, this.player.position, this.cameraRig.camera, audibles, this.world.active?.busServices ?? this.world.active?.busService, this.world.active?.npcs ?? []);
+    this.audio.updateWorld?.(dt, this.player.position, this.cameraRig.camera, audibles, this.world.active?.busServices ?? this.world.active?.busService, this.world.active?.npcs ?? [], this._conversationContextFor(!driving && !this.player.isSwimming));
     this.audio.setRaining?.(isRaining);
-    // Las pisadas siguen la distancia recorrida en el suelo; en el aire no suenan.
-    const travelled = driving || this.player.isGrounded === false || this.player.inWater ? 0 : Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ);
-    this.audio.updateSteps(moving, this.input.isRunning, groundType, isRaining, travelled, dt);
+    // Al vadear se pisa el fondo. Al nadar, en bicicleta y en el aire no caen pasos.
+    const travelled = driving || this.player.isGrounded === false || this.player.isSwimming || this.player.ridingBike
+      ? 0 : Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ);
+    this.audio.updateSteps(moving, this.player.state === 'run', undefined, isRaining, travelled, dt, this.player);
     this.audio.updateBoost(this.interaction.boostActive);
     this.overlays?.update?.(dt, this.weather, this.stats, this.psychosis);
     this.profiler?.mark?.('entidadesClimaAudio');
@@ -1639,8 +1976,9 @@ export class Game {
     this._renderFrame(now, true);
     this.profiler?.mark('envioRenderLucesCulling');
 
-    if (this.gps?.update(this.player.position, now) === 'arrived') {
-      this._syncGpsBeacon();
+    const routeChange = this.gps?.update(this.player.position, now);
+    if (routeChange === 'replanned' || routeChange === 'arrived') this._syncGpsBeacon();
+    if (routeChange === 'arrived') {
       const { name } = this.gps.lastArrival;
       window.dispatchEvent(new CustomEvent('toast', { detail: { text: `Llegué a ${nombreALaVista(name)}`, type: 'info' } }));
     }
@@ -1695,30 +2033,75 @@ export class Game {
     }
     const elapsed = this._lastRenderTime === undefined ? 0 : (now - this._lastRenderTime) / 1000;
     this._lastRenderTime = now;
-    this.localLights.update(elapsed, this.player.position, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
+    const visual = this.carjack?.posicionVisual, carro = this.carjack?.car;
+    const rumboVisual = this.carjack?.rumboVisual;
+    if (visual && (!visual.equals(carro.position) || rumboVisual !== carro.group.rotation.y)) {
+      // Las luces, la sombra y todas las piezas del carro se dibujan en la pose que sigue la cámara.
+      const { x, y, z } = carro.position, rumbo = carro.group.rotation.y;
+      const modelo = carro.vehicle?.group, alturaModelo = modelo?.position.y, alturaVisual = this.carjack.alturaVisualModelo;
+      try {
+        carro.position.copy(visual);
+        carro.group.rotation.y = rumboVisual;
+        if (alturaVisual != null) modelo.position.y = alturaVisual;
+        this._dibujarEscena(elapsed, quality, active, visual);
+      } finally {
+        carro.position.set(x, y, z);
+        carro.group.rotation.y = rumbo;
+        if (alturaVisual != null) modelo.position.y = alturaModelo;
+        carro.group.updateMatrixWorld?.();
+      }
+    } else {
+      this._dibujarEscena(elapsed, quality, active, this.player.position);
+    }
+    if (this._trasRender) { const copiar = this._trasRender; this._trasRender = null; copiar(); }
+    this.substanceEffects?.afterRender(this.cameraRig.camera);
+    if (this.performanceHUD.update(this._frameStamp ?? now, this.player.position, this.renderer, active, this.localLights)) {
+      this.renderer.adaptResolution(this.performanceHUD.metrics.frameMs, performance.now() - now);
+    } else this.renderer.resolution.resetWindow();
+  }
+
+  _dibujarEscena(elapsed, quality, active, foco) {
+    const carro = this.carjack?.car ?? this.carjack?.transition?.car;
+    (this._antenasJugador ??= new AntenasJugador()).actualizar(carro, this.world.active);
+    this.gotasCabina?.update(active ? elapsed : 0, this);
+    this.detalleCabina?.update(this);
+    const mirrors = this.retrovisor?.update(active ? elapsed : 0, this.carjack, this.cameraRig);
+    let camera = this.cameraRig.camera;
+    const counter = this.menu?.counter;
+    if (counter && (counter === this.shop || counter === this.comedor)) {
+      const panel = this.menu.panel?.getBoundingClientRect();
+      const occupied = panel && panel.right / window.innerWidth;
+      if (occupied > 0 && occupied <= .6) {
+        camera = (this._counterCamera ??= new CounterCamera()).shot(counter.position, camera.aspect, occupied, counter.kind);
+      }
+    }
+    this.shop?.update?.(elapsed, this.player.position, camera, active, this.menu);
+    this.comedor?.update?.(elapsed, this.player.position, camera, active, this.menu);
+    this.mecanica?.update(elapsed, this.player.position, this.carjack, camera, active);
+    if (this.traffic) this.detalleConductores?.update(camera, this.traffic.vehicles, quality, active ? elapsed : 0);
+    this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, camera);
     if (this.contactShadows) {
       const frame = this._contactShadowFrame;
       frame.npcs = this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [];
       frame.dog = this.dog;
       frame.vehicles = this._contactVehicles;
       frame.quality = quality;
-      frame.camera = this.cameraRig.camera;
+      frame.camera = camera;
       this.contactShadows.update(frame);
     }
-    const showSilhouette = GRAPHICS_PROFILES[quality].silhouette &&
-      (this.collisions.mayOccludePlayer?.(this.cameraRig.camera.position, this.player.position) ?? true);
+    // La puerta y el estribo deben tapar las piernas al subir, incluso en la calidad con silueta.
+    const showSilhouette = GRAPHICS_PROFILES[quality].silhouette && !this.carjack?.transition?.puerta &&
+      (this.collisions.mayOccludePlayer?.(this.cameraRig.camera.position, foco) ?? true);
     // El efecto de consumo mueve la cámara solo durante este render y captura su estela al terminar.
     this.substanceEffects?.beforeRender(this.cameraRig.camera, { quality, paused: !active });
     // De espaldas a una pared la cámara queda dentro del cuerpo y lo único que se vería es su interior.
-    const insideBody = this.cameraRig.insideBody && this.player.root.visible;
+    const insideBody = (camera !== this.cameraRig.camera || this.cameraRig.insideBody) && this.player.root.visible;
     if (insideBody) this.player.root.visible = false;
-    this.renderer.render(this.sceneMgr.scene, this.cameraRig.camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody);
-    if (insideBody) this.player.root.visible = true;
-    if (this._trasRender) { const copiar = this._trasRender; this._trasRender = null; copiar(); }
-    this.substanceEffects?.afterRender(this.cameraRig.camera);
-    if (this.performanceHUD.update(this._frameStamp ?? now, this.player.position, this.renderer, active, this.localLights)) {
-      this.renderer.adaptResolution(this.performanceHUD.metrics.frameMs, performance.now() - now);
-    } else this.renderer.resolution.resetWindow();
+    try {
+      this.renderer.render(this.sceneMgr.scene, camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody, mirrors);
+    } finally {
+      if (insideBody) this.player.root.visible = true;
+    }
   }
 
   _getPOIs(now = performance.now()) {
@@ -1728,20 +2111,23 @@ export class Game {
       const reserved = district?.reserved ?? {};
       // Puestos y fogatas van primero para que los lugares fijos queden encima.
       const services = district?.vendors ? (this._services ??= servicePlaces(district)) : [];
+      // El comedor sigue en el mapa mientras espera su siguiente turno.
+      // Durante esos minutos no resuelve una necesidad de agua ni de comida.
+      const espera = this.getComedorRemainingMinutes?.() ?? 0;
+      const servicio = espera ? { espera } : { prices: { comida: 0, agua: 0 } };
       this._poiCache = [...services, ...[[this.cambuche, reserved.bed, 'Cambuche', '⛺', '#ffd166'],
-        [this.sellPoint, reserved.sell, 'Recicladora El Progreso', '♻️', '#2ab7ca', { prices: { vender: 0 } }],
-        [this.shop, reserved.shop, 'Tienda La Esquinita', '🏪', '#2ecc71', { prices: SHOP_PRICES, offers: SHOP_OFFERS }],
-        [this.comedor, reserved.comedor, 'Comedor Comunitario', '🍲', '#27ae60', { prices: { comida: 0, agua: 0 } }],
+        [this.sellPoint, reserved.sell, RECYCLER_NAME, '♻️', '#2ab7ca', { prices: { vender: 0 }, ...this.sellPoint?.gpsWaypoint }],
+        [this.shop, reserved.shop, SHOP_NAME, '🏪', '#2ecc71', { prices: SHOP_PRICES, offers: SHOP_OFFERS, ...this.shop?.gpsWaypoint }],
+        [this.comedor, reserved.comedor, COMEDOR_NAME, '🍲', '#27ae60', { ...servicio, ...this.comedor?.gpsWaypoint }],
         [this.craftingStation, reserved.craft, 'Crafteo', '🔨', '#e67e22'],
         [this.dealer, reserved.dealer, 'Dealer', '💀', '#9b59b6', { dealer: true }]]
         .flatMap(([entity, fallback, name, icon, color, extra]) => {
           const pos = entity?.position ?? fallback;
           return pos ? [{ name, icon, color, x: pos.x, z: pos.z, fijo: true, ...extra }] : [];
         })];
-      if (this.world?.active?.tileTypeAt) this._poiCache.push(...(this._landmarks ??= cityLandmarks()));
-      for (const pila of this.street?.pilas ?? []) this._poiCache.push({ name: 'Pila pública', icon: '💧', color: '#5dade2', x: pila.position.x, z: pila.position.z, fijo: true });
+      if (district?.tileTypeAt) this._poiCache.push(...(this._landmarks ??= cityLandmarks(TILE_SIZE, this.street?.stops)));
+      for (const pila of this.street?.pilas ?? []) this._poiCache.push({ name: 'Pila pública', icon: '💧', color: '#5dade2', x: pila.approach.x, z: pila.approach.z, fijo: true });
       if (this.street?.hogar) this._poiCache.push({ name: 'Hogar de paso', icon: '🛏', color: '#3b6ea5', x: this.street.hogar.position.x, z: this.street.hogar.position.z, fijo: true });
-      for (const stop of this.street?.stops ?? []) this._poiCache.push({ name: stop.stop.name, icon: '🚏', color: stop.stop.sistema === 'Metro' ? '#2f7d4a' : '#b3261e', x: stop.position.x, z: stop.position.z, fijo: true });
       if (this.cart) this._poiCache.push({ name: 'Carreta', icon: '🛒', x: this.cart.position.x, z: this.cart.position.z, color: '#f39c12' });
       this._dogPOI = friend ? { name: 'El Chato', icon: '🐕', color: '#e6b566' } : null;
       if (this._dogPOI) this._poiCache.push(this._dogPOI);
@@ -1789,8 +2175,8 @@ export class Game {
     this._applyGraphicsQuality(quality, notify);
   }
 
-  _applyGraphicsQuality(quality, notify) {
-    this.renderer.setQuality(quality);
+  _applyGraphicsQuality(quality, notify, remember = true) {
+    this.renderer.setQuality(quality, remember);
     this.sceneMgr.setQuality(quality);
     this.cameraRig.setQuality?.(quality);
     this._effectiveQuality = null;
@@ -1803,7 +2189,10 @@ export class Game {
   _updateCarjack(dt) {
     const inCar = !!(this.carjack?.car || this.carjack?.transition);
     if (this.player.isSwimming || (!inCar && this.player.isStunned)) return false;
-    return this.carjack?.update(dt, this.input) ?? false;
+    const manejando = this.carjack?.update(dt, this.input);
+    // Al iniciar la bajada ya no hay conductor, pero el cuerpo todavía es
+    // de la transición. El freno de mano no debe convertirse en un salto.
+    return !!(manejando || this.carjack?.transition);
   }
 
   _updatePlayerMovement(dt) {
@@ -1833,7 +2222,7 @@ export class Game {
     registerSectorChildren(culling, district?.renderSectors ?? []);
     if (district?.signals) culling.register(district.signals.group);
     for (const pickup of this.pickups) culling.register(pickup.group, { dynamic: true, margin: .2 });
-    for (const object of district?.animated ?? []) culling.register(object, { margin: 1 });
+    for (const object of district?.animated ?? []) culling.register(object, { dynamic: object.userData.dynamicBounds === true, margin: 1 });
     for (const bus of district?.busServices ?? [district?.busService].filter(Boolean)) culling.register(bus.group, { dynamic: true, margin: .5 });
     for (const car of this.cars) culling.register(car.group, { dynamic: true, margin: .5 });
     for (const { car } of this.traffic?.vehicles ?? []) culling.register(car.group, { dynamic: true, margin: .5 });
@@ -1841,11 +2230,38 @@ export class Game {
   }
 
   stop() {
+    if (this._stopped) return;
+    this._stopped = true;
     this._running = false;
+    this.transitRide?.end(false);
+    this._antenasJugador?.liberar();
+    this.detalleConductores?.dispose();
+    this.gotasCabina?.dispose();
+    this.detalleCabina?.dispose();
+    this.retrovisor?.dispose();
+    this._eventosCombate?.abort();
+    if (this._guardadoCombatePendiente) {
+      this._guardadoCombatePendiente = false;
+      this._save();
+    }
+    this.carjack?.dispose?.();
+    this.world?.active?.minds?.dispose?.();
+    this.player?.melee?.cancel();
+    this.player?.polvoGolpes?.dispose();
+    this.sangre?.dispose();
     this.waterEffects?.dispose();
+    this.estelasLlantas?.dispose();
+    this.aguaLlantas?.dispose();
+    this.rastrosChoque?.dispose();
+    this.huellasFrenada?.dispose();
+    this.renderer?.disposeEnvironment?.();
     this.contactShadows?.dispose();
     this.gpsBeacon?.dispose();
     this.rebusqueVisual?.dispose();
+    this.plazaFavor?.dispose();
+    this.shop?.dispose?.();
+    this.comedor?.dispose?.();
+    this.mecanica?.dispose();
     this.psychosis?.dispose?.();
     this.substanceEffects?.dispose?.();
     this.poopSystem?.dispose?.();
@@ -1855,7 +2271,9 @@ export class Game {
     this.randomHallucinations?.dispose?.();
     this.bicycles?.forEach((b) => b.dispose?.());
     this.bikeFence?.dispose?.();
+    this.policeFoot?.dispose?.();
     this.radio?.destroy?.();
     this.witnesses?.dispose();
+    this.audio?.dispose?.();
   }
 }

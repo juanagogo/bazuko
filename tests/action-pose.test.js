@@ -335,6 +335,7 @@ test('saludar articula mano y antebrazo y vuelve al clip sin arrastrar los pies'
   const { root, bones } = bodyRig(), pose = new ActionPose(bones, { frame: root });
   const base = snapshot(root), support = lowest(pose);
   for (let i = 0; i < 60; i++) pose.apply(1 / 60, { action: 'saludo' });
+  assert.ok(direction(pose, 'rightArm').y < -.08, 'el codo se mantiene bajo el hombro');
   assert.ok(direction(pose, 'rightForeArm').y > .9, 'mano elevada al lado de la cabeza');
   const wrist = pose.joints.rightHand.quaternion.clone();
   pose.apply(.3, { action: 'saludo' });

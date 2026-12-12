@@ -101,7 +101,7 @@ export function cubierta(alturas) {
     const lamina = (u, v) => plano(u, v) + sube + .03;
     m.tela(n, 3, (u, v) => { const [x, z] = at(u, v); return [x, lamina(u, v) + (Math.round(u * n) % 2 ? .022 : 0), z]; },
       (u, v) => (u > .16 && u < .26) || (u > .58 && u < .67 && v > .34) || u > .92 || (v > .67 && u < .09) ? P.oxido : Math.floor(u * n) % 2 ? P.zinc : P.zincOscuro,
-      { tono: .08, sombra: orilla });
+      { tono: .08, sombra: orilla, cubierta: true });
     // La sujetan una llanta vieja y una piedra.
     const [lx, lz] = at(.62, .5), [px, pz] = at(.1, .22);
     m.llanta(.27, [lx, lamina(.62, .5) + .12, lz], acostado((x, z) => plano((x - cx) / w + .5, (z - cz) / d + .5), lx, lz));
@@ -122,7 +122,7 @@ export function cubierta(alturas) {
       const x = x0 + (x1 - x0) * u + (u === 0 ? .06 : u === 1 ? -.06 : 0) * Math.sin(Math.PI * v);
       const cuelga = .1 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v) + .04 * Math.sin(Math.PI * u) * v + .03 * Math.sin(Math.PI * v);
       return [x, borde(x) + (1.52 - borde(x)) * v - cuelga - Math.abs(suelta) * .7, z0 + (z1 - z0) * v + suelta];
-    }, P.polisombra, { tono: .14, sombra: (u, v) => orilla(u, v) < 1 ? .7 : 1 });
+    }, P.polisombra, { tono: .14, cubierta: true, sombra: (u, v) => orilla(u, v) < 1 ? .7 : 1 });
     m.palo([x0 + .04, 0, z1], [x0, 1.6, z1 - .03], .034); m.palo([x1 - .04, 0, z1 + .02], [x1, 1.6, z1 - .03], .034);
     m.palo([x0 - .1, 1.53, z1 - .02], [x1 + .1, 1.53, z1 - .02], .026);
     m.piedra(.085, [x0 + .5, borde(x0 + .5) - .02, z0]); m.piedra(.08, [x1 - .4, borde(x1 - .4) - .02, z0 + .02]);

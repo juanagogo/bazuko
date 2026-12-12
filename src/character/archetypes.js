@@ -5,6 +5,7 @@
 // en tests/archetypes.test.js y `normalizeReal` corrige lo que le faltara a un catálogo viejo.
 // Nada lleva marcas: los tonos son lisos, a rayas o de franela, y los accesorios no tienen logotipos.
 import { DEFAULT_LOOK, SKIN_ALBEDO, randomLook } from './look.js';
+import { neighborFinish } from './neighborFinish.js';
 
 // Índices de PALETTES.piel (de muy clara a muy oscura).
 const PIEL_CIUDAD = [.1, .25, .28, .21, .11, .05];
@@ -66,7 +67,7 @@ export const ARCHETYPES = {
   oficinista: {
     mujer: .46, edad: { joven: .35, adulto: .58, mayor: .07 },
     ropa: { hombre: ['camisa', 'camisa', 'rayas', 'chaqueta', 'saco'], mujer: ['blusa', 'blusa', 'saco'] },
-    pelo: { hombre: ['corto', 'corto', 'corto', 'rapado', 'calvo'], mujer: ['cola', 'melena', 'melena', 'largo', 'corto'] },
+    pelo: { hombre: ['corto', 'corto', 'crespo', 'rapado', 'calvo'], mujer: ['cola', 'melena', 'crespo', 'largo', 'corto'] },
     barba: { ninguna: .66, candado: .2, bigote: .14 },
     calzado: { zapatos: 1 }, cabeza: { 'sin-sombrero': 1 }, desgaste: [0],
     tonos: {
@@ -86,12 +87,12 @@ export const ARCHETYPES = {
   estudiante: {
     // Universitarios: gente adulta, ni un cuerpo menudo ni ropa corta.
     mujer: .5, edad: { joven: .65, adulto: .35 },
-    ropa: { hombre: ['camiseta', 'camiseta', 'buzo', 'rayas'], mujer: ['blusa', 'blusa', 'saco', 'saco'] },
+    ropa: { hombre: ['buzo', 'buzo', 'chaqueta', 'camiseta', 'rayas', 'saco'], mujer: ['blusa', 'blusa', 'saco', 'saco'] },
     pelo: { hombre: ['corto', 'rapado', 'desordenado', 'crespo', 'cola'], mujer: ['cola', 'largo', 'melena', 'crespo'] },
     barba: { ninguna: .8, candado: .14, bigote: .06 },
     calzado: { tenis: 1 }, cabeza: { 'sin-sombrero': .9, 'gorro-lana': .1 }, desgaste: [0],
     tonos: {
-      arriba: ['#2f5f8a', '#8a3a3a', '#3f6e52', '#b7a453', '#44474f', '#d5d3cc', '#6a4c7d', '#8f2f4a'],
+      arriba: ['#345878', '#8a3a3a', '#3f6e52', '#9f854c', '#44474f', '#d5d3cc', '#6a4c7d', '#7e4052'],
       abajo: ['#34435e', '#2a3448', '#3f4a5c', '#57554f', '#27272b'],
       patron: { liso: .86, rayas: .14 }, patronColor: ['#27272b', '#d5d3cc']
     },
@@ -105,7 +106,7 @@ export const ARCHETYPES = {
   senora: {
     mujer: 1, edad: { adulto: .55, mayor: .45 },
     ropa: { hombre: ['saco'], mujer: ['saco', 'saco', 'blusa'] },
-    pelo: { hombre: ['corto'], mujer: ['melena', 'melena', 'corto', 'cola', 'largo'] },
+    pelo: { hombre: ['corto'], mujer: ['melena', 'melena', 'corto', 'cola', 'largo', 'crespo'] },
     barba: { ninguna: 1 },
     calzado: { zapatos: .7, tenis: .3 }, cabeza: { 'sin-sombrero': 1 }, desgaste: [0, 0, 1], tinte: .3,
     tonos: {
@@ -128,7 +129,7 @@ export const ARCHETYPES = {
   },
   abuelo: {
     mujer: .3, edad: { mayor: 1 },
-    ropa: { hombre: ['saco', 'saco', 'chaqueta', 'camisa'], mujer: ['saco', 'blusa'] },
+    ropa: { hombre: ['saco', 'saco', 'chaqueta', 'camisa', 'buzo'], mujer: ['saco', 'saco', 'blusa'] },
     pelo: { hombre: ['calvo', 'corto', 'corto', 'rapado'], mujer: ['melena', 'corto', 'cola'] },
     barba: { ninguna: .5, bigote: .36, candado: .08, descuidada: .06 },
     calzado: { zapatos: 1 }, cabeza: { 'sin-sombrero': .55, boina: .4, 'gorro-lana': .05 }, desgaste: [0, 1],
@@ -167,7 +168,7 @@ export const ARCHETYPES = {
   vendedor: {
     mujer: .42, edad: { joven: .25, adulto: .55, mayor: .2 },
     ropa: { hombre: ['saco', 'buzo', 'camisa', 'chaqueta'], mujer: ['blusa', 'saco'] },
-    pelo: { hombre: ['corto', 'rapado', 'desordenado', 'calvo'], mujer: ['cola', 'melena', 'corto'] },
+    pelo: { hombre: ['corto', 'rapado', 'desordenado', 'calvo', 'crespo'], mujer: ['cola', 'melena', 'corto', 'crespo'] },
     barba: { ninguna: .5, bigote: .25, descuidada: .15, candado: .1 },
     calzado: { tenis: .55, zapatos: .3, botas: .15 }, cabeza: { 'sin-sombrero': .55, 'gorro-lana': .25, boina: .2 }, desgaste: [1],
     tonos: {
@@ -185,7 +186,7 @@ export const ARCHETYPES = {
   reciclador: {
     mujer: .22, edad: { joven: .1, adulto: .62, mayor: .28 },
     ropa: { hombre: ['rota', 'overol', 'buzo', 'saco', 'camiseta'], mujer: ['rota', 'saco'] },
-    pelo: { hombre: ['desordenado', 'corto', 'rapado', 'calvo', 'crespo'], mujer: ['cola', 'desordenado', 'largo'] },
+    pelo: { hombre: ['desordenado', 'corto', 'rapado', 'calvo', 'crespo'], mujer: ['cola', 'desordenado', 'largo', 'crespo'] },
     barba: { ninguna: .25, descuidada: .5, bigote: .15, larga: .1 },
     calzado: { 'tenis-rotos': .6, botas: .4 }, cabeza: { 'sin-sombrero': .55, 'gorro-lana': .3, boina: .15 }, desgaste: [1, 2], piel: PIEL_CALLE,
     tonos: {
@@ -203,7 +204,7 @@ export const ARCHETYPES = {
   habitante: {
     mujer: .18, edad: { joven: .18, adulto: .6, mayor: .22 },
     ropa: { hombre: ['rota', 'rota', 'saco', 'chaqueta', 'buzo', 'overol'], mujer: ['rota', 'saco'] },
-    pelo: { hombre: ['desordenado', 'desordenado', 'largo', 'crespo', 'rapado'], mujer: ['desordenado', 'largo', 'cola'] },
+    pelo: { hombre: ['desordenado', 'desordenado', 'largo', 'crespo', 'rapado'], mujer: ['desordenado', 'largo', 'cola', 'crespo'] },
     barba: { descuidada: .55, larga: .3, ninguna: .15 },
     calzado: { 'tenis-rotos': .68, botas: .18, descalzo: .14 }, cabeza: { 'sin-sombrero': .72, 'gorro-lana': .28 }, desgaste: [2], piel: PIEL_CALLE,
     tonos: {
@@ -273,13 +274,24 @@ const hexToLinear = hex => [1, 3, 5].map(at => {
   return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
 });
 const SKIN_LAB = SKIN_ALBEDO.map(linearToLab);
+const labDistance = ([l, a, b], [otherL, otherA, otherB]) => Math.hypot(l - otherL, a - otherA, b - otherB);
 
 /** Qué tan lejos está un tono de tela de una piel; por debajo de SKIN_CLEARANCE, de lejos parece cuerpo sin ropa. */
 export function skinDistance(hex, piel) {
-  const [l, a, b] = linearToLab(hexToLinear(hex)), [sl, sa, sb] = SKIN_LAB[piel];
-  return Math.hypot(l - sl, a - sa, b - sb);
+  return labDistance(linearToLab(hexToLinear(hex)), SKIN_LAB[piel]);
 }
 export const SKIN_CLEARANCE = 14;
+
+const COLD_GARMENTS = new Set(['chaqueta', 'camisa', 'saco', 'buzo']);
+const SCARF_CHANCE = { oficinista: .27, estudiante: .32, senora: .34, abuelo: .29, vendedor: .24, reciclador: .23, habitante: .27 };
+const SCARF_DYES = ['#b3a889', '#a4aabd', '#788d9a', '#8f4d62', '#b08a47', '#728578', '#94778e'];
+
+function scarfColor(piel, arriba, chance) {
+  const shirt = linearToLab(hexToLinear(arriba));
+  const colors = SCARF_DYES.filter(color => skinDistance(color, piel) >= SKIN_CLEARANCE &&
+    labDistance(linearToLab(hexToLinear(color)), shirt) >= 24);
+  return colors[Math.floor(chance * colors.length)] ?? null;
+}
 
 /** Tono de la lista que no se confunda con esa piel. */
 function clothTone(list, piel, random) {
@@ -297,6 +309,63 @@ function rollTonos(spec, piel, calzado, random) {
   else tonos.patronColor = tonos.abajo;
   if (calzado === 'zapatos') tonos.calzado = fromList(SHOE_TONES, random);
   return tonos;
+}
+
+// Un acento local entre los tonos del oficio. El resto de la cuadra mantiene
+// su propio surtido incluso cuando se trata de compañeros de trabajo.
+const DISTRICT_DYES = {
+  cartucho: ['#586264', '#615262', '#74634f', '#3b4a50'],
+  andenes: ['#386371', '#795462', '#464762', '#9b967c'],
+  barrio: ['#8b494b', '#475c74', '#4e705e', '#816b8b'],
+  candelaria: ['#823d59', '#416b77', '#8a793b', '#494568'],
+  chapinero: ['#354962', '#647882', '#934e65', '#41655e'],
+  parque: ['#5c7659', '#545d85', '#857044', '#5a8890'],
+  metro: ['#4e5774', '#854854', '#446a66', '#837d73']
+};
+const AGE_DYES = {
+  joven: ['#405872', '#7f3c50', '#366965', '#574275'],
+  adulto: ['#435a6d', '#455857', '#63586d', '#854f45'],
+  mayor: ['#686779', '#4f614c', '#744a55', '#695e50']
+};
+const DENIM = ['#253146', '#394f63', '#494d57', '#363c45', '#293d53'];
+const TWILL = ['#39383c', '#3e4844', '#424159', '#4d4642', '#394555'];
+
+function dressNeighbor(id, real, piel, zona, fijo, detail) {
+  const { edad, ropa, tonos } = real;
+  // Un recogido alto queda separado de la cabeza al recortar el pelo bajo
+  // la boina o el gorro. Las melenas bajas siguen saliendo por la nuca.
+  if (real.cabeza !== 'sin-sombrero' && real.pelo === 'cola') {
+    real.pelo = real.sexo === 'mujer' && detail % 3 !== 0 ? 'melena' : 'corto';
+  }
+  if (real.calzado === 'descalzo' && (!fijo || edad === 'joven')) real.calzado = detail % 4 ? 'tenis-rotos' : 'botas';
+  if (real.accesorios.some(item => item.id === 'casco')) real.calzado = 'botas';
+  // Tres decisiones independientes tomadas de la fracción del sorteo de
+  // prenda. No mover ni el azar de la identidad ni el que sigue con la marcha.
+  const choice = detail & 255, tone = detail >>> 8 & 255, pattern = detail >>> 16;
+  const local = DISTRICT_DYES[zona];
+  const colors = choice < 86 && Array.isArray(local) ? local : choice >= 200 ? AGE_DYES[edad] : null;
+  if (colors && id !== 'obrero') {
+    const candidate = colors[tone % colors.length];
+    if (skinDistance(candidate, piel) >= SKIN_CLEARANCE) tonos.arriba = candidate;
+  }
+  if (choice % 3 === 1 && ropa !== 'overol' && id !== 'obrero') {
+    const cloth = ['saco', 'camisa', 'rota'].includes(ropa) ? TWILL : DENIM;
+    const candidate = cloth[pattern % cloth.length];
+    if (skinDistance(candidate, piel) >= SKIN_CLEARANCE) tonos.abajo = candidate;
+  }
+  if (tonos.patron === 'liso' && id !== 'obrero' && ropa !== 'overol' && pattern % 8 === 3) {
+    tonos.patron = ropa === 'saco' || ropa === 'camisa' ? 'franela' : 'rayas';
+  }
+  if (tonos.patron === 'liso') tonos.patronColor = tonos.abajo;
+  else {
+    const shirt = linearToLab(hexToLinear(tonos.arriba));
+    const contrast = hex => labDistance(shirt, linearToLab(hexToLinear(hex)));
+    if (contrast(tonos.patronColor) < 16) {
+      const trim = ['#7c8698', '#283449', '#a4acac', '#60536c'].filter(hex =>
+        skinDistance(hex, piel) >= SKIN_CLEARANCE && contrast(hex) >= 16);
+      if (trim.length) tonos.patronColor = trim[choice % trim.length];
+    }
+  }
 }
 
 function rollStyle(spec, carry, random) {
@@ -321,34 +390,45 @@ function rollHair(spec, sexo, edad, piel, random) {
 /**
  * Una persona de ese arquetipo, sin tocar el catálogo. `sinCarga` le quita lo que lleva encima o en la
  * mano (quien está sentado o dormido no sostiene un maletín) y `tallaFija` la deja de 1 × 1, porque una
- * banca está medida para esa altura.
+ * banca está medida para esa altura. La zona solo aporta matices a las prendas.
  * @returns {{ arquetipo: string, sexo: string, real: object, piel: number, peloColor: number, speed: number,
  *   andar: string, style: object|null, paraguas: number|null, lluvia: string|null, nariz: boolean, correr: number,
- *   pausa: number, paradas: object, marcha: object, frases: string[] }}
+ *   pausa: number, paradas: object, marcha: object, frases: string[], acabadoVecino: object, chalecoReciclador?: 'lona'|'acolchado' }}
  */
-export function rollPerson(id, { random = Math.random, sinCarga = false, tallaFija = false } = {}) {
+export function rollPerson(id, { random = Math.random, sinCarga = false, tallaFija = false, sexo: sexoFijo, zona } = {}) {
   const spec = ARCHETYPES[id];
   if (!spec) throw new Error(`Arquetipo desconocido: ${id}`);
-  const sexo = random() < spec.mujer ? 'mujer' : 'hombre';
+  const sexoSorteado = random() < spec.mujer ? 'mujer' : 'hombre';
+  const sexo = sexoFijo === 'mujer' || sexoFijo === 'hombre' ? sexoFijo : sexoSorteado;
   const edad = weighted(spec.edad, random);
   const accesorios = [];
   let mano = null;
+  let chalecoReciclador;
   for (const group of spec.accesorios) {
     if (random() >= group.p) continue;
     const item = fromList(group.opciones, random);
     // Sentado o dormido no se sostiene nada.
     if (sinCarga && item.id !== 'casco') continue;
-    accesorios.push({ id: item.id, color: fromList(item.colores, random) });
+    const pigmento = random() * item.colores.length;
+    accesorios.push({ id: item.id, color: item.colores[Math.floor(pigmento) % item.colores.length] });
+    // El entero sigue eligiendo el costal. Su fracción permite variar la dotación sin otro sorteo.
+    if (id === 'reciclador' && item.id === 'costal') {
+      const variante = pigmento % 1;
+      chalecoReciclador = variante < .34 ? 'lona' : variante < .65 ? 'acolchado' : undefined;
+    }
     mano ??= item.mano ?? null;
   }
   const lleva = id => accesorios.some(item => item.id === id);
   const piel = weighted(spec.piel ?? PIEL_CIUDAD, random);
   const calzado = weighted(spec.calzado, random);
+  const pelo = fromList(spec.pelo[sexo], random);
+  const barba = sexo === 'mujer' ? 'ninguna' : weighted(spec.barba, random);
+  const prendas = spec.ropa[sexo].filter(ropa => garmentAllowed(ropa, edad));
+  const prenda = random() * prendas.length;
   const real = {
     sexo, edad,
-    pelo: fromList(spec.pelo[sexo], random),
-    barba: sexo === 'mujer' ? 'ninguna' : weighted(spec.barba, random),
-    ropa: fromList(spec.ropa[sexo].filter(ropa => garmentAllowed(ropa, edad)), random),
+    pelo, barba,
+    ropa: prendas[Math.floor(prenda) % prendas.length],
     calzado,
     cabeza: weighted(spec.cabeza, random),
     desgaste: fromList(spec.desgaste, random),
@@ -359,6 +439,14 @@ export function rollPerson(id, { random = Math.random, sinCarga = false, tallaFi
     },
     accesorios
   };
+  const detail = Math.floor((prenda % 1) * 0x1000000);
+  dressNeighbor(id, real, piel, zona, sinCarga, detail);
+  // El decimal del mismo sorteo permite añadir una bufanda sin cambiar la talla, el pelo ni la marcha.
+  const bufanda = prenda % 1, probabilidad = SCARF_CHANCE[id] ?? 0;
+  if (!sinCarga && bufanda < probabilidad && COLD_GARMENTS.has(real.ropa)) {
+    const color = scarfColor(piel, real.tonos.arriba, bufanda / probabilidad);
+    if (color) accesorios.push({ id: 'bufanda', color });
+  }
   // El casco no cabe sobre una melena ni sobre un sombrero.
   if (lleva('casco')) { real.cabeza = 'sin-sombrero'; if (!['corto', 'rapado', 'calvo'].includes(real.pelo)) real.pelo = 'corto'; }
   const peloColor = rollHair(spec, sexo, edad, piel, random);
@@ -370,6 +458,7 @@ export function rollPerson(id, { random = Math.random, sinCarga = false, tallaFi
     real,
     piel,
     peloColor,
+    acabadoVecino: neighborFinish(id, real, peloColor, detail),
     speed: +(range(spec.velocidad, random) * femenino).toFixed(3),
     andar: spec.andar,
     style: rollStyle(spec.estilo, carry, random),
@@ -379,6 +468,7 @@ export function rollPerson(id, { random = Math.random, sinCarga = false, tallaFi
     nariz: manoLibre('nariz', mano),
     correr: spec.correr,
     pausa: spec.pausa,
+    ...(chalecoReciclador && { chalecoReciclador }),
     paradas: usable(spec.paradas),
     marcha: usable(spec.marcha),
     frases: spec.frases
@@ -401,11 +491,15 @@ export function pickWalk(person, random = Math.random) {
 }
 
 /** Apariencia lista para el personaje; `real` lo corrige después `normalizeReal` con el catálogo. */
-export function personLook(person) {
-  const look = randomLook(DEFAULT_LOOK);
+export function personLook(person, random = Math.random) {
+  const look = randomLook(DEFAULT_LOOK, random);
   look.piel = person.piel;
   look.peloColor = person.peloColor;
   look.desgaste = person.real.desgaste;
+  look.acabadoCivil = true;
+  if (person.acabadoVecino) look.acabadoVecino = person.acabadoVecino;
+  if (person.arquetipo === 'obrero') look.ropaDeObra = true;
+  if (person.arquetipo === 'reciclador' && person.chalecoReciclador) look.chalecoReciclador = person.chalecoReciclador;
   look.accesorios = [];
   look.real = person.real;
   return look;
