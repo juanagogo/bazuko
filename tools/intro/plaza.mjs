@@ -1,7 +1,9 @@
-import { DirectionalLight, MathUtils, Matrix4, Object3D, Vector3 } from 'three';
+import { DirectionalLight, Group, MathUtils, Matrix4, Object3D, Vector3 } from 'three';
+import { BasketHandling } from '../../src/character/BasketHandling.js';
 import { streetWetness } from '../../src/character/streetMaterials.js';
 import { FOUNTAIN } from '../../src/world/bogota/EastZones.js';
 import { setSunFieldLight } from '../../src/world/bogota/SunField.js';
+import { vecinaConCanasta } from './mercado.mjs';
 
 const { lerp, smoothstep } = MathUtils;
 const { x, z, radius } = FOUNTAIN;
@@ -20,18 +22,18 @@ function primeraLuz({ sun, skyDome, ambient, scene }) {
   scene.fog.near = 29;
   scene.fog.far = 137;
   scene.environmentIntensity = .7;
-  scene.userData.toneMappingExposure = 1.1;
-  ambient.intensity = 1.43;
-  ambient.color.set('#afc4f0');
+  scene.userData.toneMappingExposure = 1.07;
+  ambient.intensity = 1.57;
+  ambient.color.set('#b1c8f5');
   const direccion = new Vector3(1, .35, -.67).normalize();
   sun.target.position.set(x + 10, 6, z);
   sun.position.copy(sun.target.position).addScaledVector(direccion, 90);
   sun.color.set('#ffa05c');
-  sun.intensity = 5.8;
+  sun.intensity = 5.05;
   sun.shadow.bias = -.00008;
   sun.shadow.normalBias = .012;
   setSunFieldLight(direccion);
-  const rebote = new DirectionalLight('#ffcd99', 1.09);
+  const rebote = new DirectionalLight('#ffcd99', 1.22);
   rebote.position.set(-2, 2, 1);
   scene.add(rebote);
 }
@@ -56,18 +58,24 @@ function vuelo(grupo, sombras) {
       const [angulo, inicio, vx, vy, vz] = salidas[i];
       const tiempo = t - inicio, a = Math.max(0, tiempo);
       const avance = a - .22 * (1 - Math.exp(-a / .22));
-      const fase = 1.7 + (34 + 1.83 * Math.sin(i)) * tiempo;
+      // Primero ganan altura a golpes cortos de ala. Luego se abren a
+      // ambos lados del grupo, reducen la pendiente y alternan con planeos.
+      const vuelo = Math.max(0, a - .74);
+      const planeo = smoothstep(vuelo, .12, .63) * smoothstep(Math.sin(i * 2.7 + a * 4), -.42, .6);
+      const fase = 1.7 + (34 + 1.83 * Math.sin(i)) * tiempo - 4.6 * vuelo;
       const despegar = smoothstep(tiempo, -.09, .04), recoger = smoothstep(a, 0, .2);
       const r = radius + .14 + .044 * Math.sin(i * 7);
-      const px = x - r * Math.cos(angulo) + vx * avance;
-      const pz = z + r * Math.sin(angulo) + vz * avance;
-      const salto = vy * a + .045 * Math.sin(fase) * recoger;
-      const giro = Math.atan2(vx, vz) + Math.sin(i * 4.7) * (1 - smoothstep(tiempo, -.19, .05));
+      const abrir = 1 - Math.exp(-vuelo / .65), curva = .265 * Math.sin(i * 5.2);
+      const deriva = curva * (vuelo - .65 * abrir);
+      const px = x - r * Math.cos(angulo) + vx * avance + vz * deriva;
+      const pz = z + r * Math.sin(angulo) + vz * avance - vx * deriva;
+      const salto = vy * (a - .31 * (vuelo - .65 * abrir)) + .038 * Math.sin(fase) * recoger * (1 - planeo);
+      const giro = Math.atan2(vx, vz) + Math.atan(curva * abrir) + Math.sin(i * 4.7) * (1 - smoothstep(tiempo, -.19, .05));
       const picoteo = Math.max(0, Math.sin(i * 4.1 + t * 5)) ** 6 * (1 - despegar);
       cuello.setX(i, picoteo);
       cuerpo.position.set(px, .92 + salto, pz).sub(grupo.group.position);
-      cuerpo.rotation.set(.07 * picoteo - .12 * despegar + .45 * smoothstep(a, .08, .58),
-        giro, .1 * Math.sin(i + a * 3) * recoger, 'YXZ');
+      cuerpo.rotation.set(.07 * picoteo - .19 * despegar + .47 * smoothstep(a, .08, .58),
+        giro, .09 * Math.sin(i + a * 3) * recoger - curva * abrir * (1 - abrir) * 4, 'YXZ');
       cuerpo.scale.setScalar(scale);
       cuerpo.updateMatrix();
       pecho.setMatrixAt(i, cuerpo.matrix);
@@ -75,8 +83,8 @@ function vuelo(grupo, sombras) {
         const s = lado ? 1 : -1;
         // Abre las dos alas sobre el borde y bate hacia abajo al soltar la piedra.
         pieza.position.set(s * .075, .252, .014);
-        pieza.rotation.set(0, s * lerp(.84, .095 + .16 * Math.cos(fase), despegar),
-          s * lerp(-.58, .15 + 1.13 * Math.sin(fase), despegar), 'YXZ');
+        pieza.rotation.set(0, s * lerp(.84, .095 + .16 * Math.cos(fase) * (1 - planeo), despegar),
+          s * lerp(-.58, .15 + 1.13 * Math.sin(fase) * (1 - .93 * planeo), despegar), 'YXZ');
         pieza.scale.set(1 + .29 * despegar, 1, 1);
         pieza.updateMatrix();
         miembros[lado].setMatrixAt(i, matriz.multiplyMatrices(cuerpo.matrix, pieza.matrix));
@@ -98,10 +106,41 @@ function vuelo(grupo, sombras) {
   };
 }
 
+// Los figurantes del rodaje usan el paso y la ropa del barrio. Tienen
+// raíz propia para no disputar el recorrido con la navegación del juego.
+async function cruzar(g, persona, px, pz, vx, vz, mirar, conCanasta = false) {
+  const root = new Group();
+  const character = await persona.createModel(persona.look, { andar: persona.andar, poseBicicleta: conCanasta });
+  root.add(character.group);
+  g.sceneMgr.scene.add(root);
+  root.rotation.y = Math.atan2(vx, vz);
+  const actor = { root, character, position: root.position, isGrounded: true };
+  const carga = conCanasta ? new BasketHandling(actor) : null;
+  const speed = Math.hypot(vx, vz) / character.group.scale.z;
+  function avanzar(t, dt) {
+    const a = px + vx * t, b = pz + vz * t;
+    root.position.set(a, g.world.active.getGroundHeight(a, b), b);
+    if (dt) character.update(dt, { speed, style: persona.style, conversationEye: mirar(t) });
+    carga?.update(dt);
+  }
+  character.snapPose();
+  for (let i = 0; i < 8; i++) avanzar(0, .07);
+  carga?.setCarry(true);
+  return { actor, avanzar };
+}
+
 export async function montar(g) {
   const barrio = g.world.active, camara = g.cameraRig.camera;
   const palomas = vuelo(barrio.pigeonFlocks.at(-1), g.contactShadows);
-  const sombras = { camera: camara, quality: 'alta', npcs: barrio.npcs,
+  const vueloBajo = new Vector3(), puerta = new Vector3(x + 24, 2, z);
+  const transeunte = barrio.npcs.find(n => n.person?.arquetipo === 'oficinista' && !n.fijo && !n.style?.carry)
+    ?? barrio.npcs.find(n => n.person && !n.fijo && !n.style?.carry);
+  const caminantes = [
+    await cruzar(g, vecinaConCanasta(barrio), x + 3.7, z + 14.4, -.95, -.69,
+      t => t < 2.35 ? vueloBajo.set(x - 2 - 3 * t, 1.48 + 3.25 * t, z + 5.72 * t) : null, true),
+    await cruzar(g, transeunte, x + 9.2, z - 5.5, 1.13, .53, () => puerta)
+  ];
+  const sombras = { camera: camara, quality: 'alta', npcs: [...barrio.npcs, ...caminantes.map(c => c.actor)],
     groundHeight: (x, z) => barrio.getGroundHeight(x, z) };
   for (const { car } of g.traffic.vehicles) car.setDrawn(false);
   for (const objeto of g.pickups) objeto.group.visible = false;
@@ -113,8 +152,8 @@ export async function montar(g) {
     persona.root.position.copy(persona.home);
   }
   camara.userData.cameraMode = 'third-person';
-  barrio.setWetness(.48);
-  streetWetness.value = .48;
+  barrio.setWetness(.36);
+  streetWetness.value = .36;
   primeraLuz(g.sceneMgr);
 
   return (t, dt) => {
@@ -131,6 +170,8 @@ export async function montar(g) {
     g.sceneMgr.skyDome.position.copy(ojo);
     g.sceneMgr.update(dt);
     barrio.update(dt, ojo, camara);
+    for (const caminante of caminantes) caminante.avanzar(t, dt);
+    g.localLights.update(dt, ojo, sombras.groundHeight, camara);
     g.contactShadows.update(sombras);
     palomas(t);
   };

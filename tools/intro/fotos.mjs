@@ -5,19 +5,16 @@ import { createServer } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { PLANOS, CUADROS_INTRO, FPS_INTRO as fps } from '../../src/ui/planosIntro.js';
 
-const nombre = process.argv[2];
-const indice = PLANOS.findIndex(p => p.id === nombre);
-if (indice < 0) throw new Error('Elige un plano de ' + PLANOS.map(p => p.id).join(', '));
-const { inicio } = PLANOS[indice];
-const total = (PLANOS[indice + 1]?.inicio ?? CUADROS_INTRO) - inicio;
+const planos = process.argv.slice(2).filter(arg => !arg.startsWith('--'));
+if (!planos.length || planos.some(id => !PLANOS.some(plano => plano.id === id))) {
+  throw new Error('Elige uno o varios planos de ' + PLANOS.map(p => p.id).join(', '));
+}
 const todas = process.argv.includes('--todas');
 const tinta = process.argv.includes('--tinta');
 const ancho = todas ? 1920 : Number(process.env.ANCHO || 1280);
 const alto = Math.round(ancho * 9 / 16);
-const carpeta = 'work/intro/' + (todas ? 'recorrido' : nombre);
-const fotos = new Set((process.env.FOTOS || '0,0.5,1').split(',').map(t => Math.round(Number(t) * (total - 1))));
-const puerto = 5271 + ['amanecer', 'buseta', 'chato', 'metro', 'transmi', 'lago', 'mercado', 'plaza'].indexOf(nombre);
-await mkdir(carpeta, { recursive: true });
+const raiz = process.env.ENTREGA || 'work/intro';
+const puerto = 5271 + PLANOS.findIndex(p => p.id === planos[0]);
 const server = await createServer({ server: {
   host: '127.0.0.1', port: puerto, strictPort: true, open: false, hmr: false,
   watch: null
@@ -25,19 +22,42 @@ const server = await createServer({ server: {
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({ args: ['--enable-gpu', '--use-angle=metal', '--ignore-gpu-blocklist'] });
+  browser = await chromium.launch({ headless: true, args: ['--enable-gpu', '--use-angle=metal', '--ignore-gpu-blocklist'] });
   const page = await browser.newPage({ viewport: { width: ancho, height: alto }, deviceScaleFactor: 1 });
+  // Una sola pestaña. Cada navegación empieza con una escena y un contexto de WebGL nuevos.
+  page.on('popup', popup => popup.close());
   const errores = [];
   page.on('pageerror', e => { errores.push(e.message); console.error(e); });
   page.on('console', m => {
+    if (m.type() === 'error') errores.push(m.text().slice(0, 480));
     if (m.type() === 'error' || m.text().startsWith('PLANO')) console.log(m.text().slice(0, 480));
   });
   await page.addInitScript(() => {
+    if (location.protocol !== 'http:') return;
+    // Es el origen de captura, en un perfil efímero y sin la partida del jugador.
+    localStorage.clear();
+    sessionStorage.clear();
     let semilla = 89123;
     Math.random = () => ((semilla = (Math.imul(semilla, 1664525) + 1013904223) >>> 0) / 4294967296);
     localStorage.setItem('bazuko.graphics_quality', 'alta');
     localStorage.setItem('bazuko.audio_muted', 'true');
   });
+  for (const nombre of planos) {
+    await capturar(page, nombre);
+    if (errores.length) throw new Error(errores.join(' '));
+  }
+} finally {
+  await browser?.close();
+  await server.close();
+}
+
+async function capturar(page, nombre) {
+  const indice = PLANOS.findIndex(p => p.id === nombre);
+  const { inicio } = PLANOS[indice];
+  const total = (PLANOS[indice + 1]?.inicio ?? CUADROS_INTRO) - inicio;
+  const fotos = new Set((process.env.FOTOS || '0,0.5,1').split(',').map(t => Math.round(Number(t) * (total - 1))));
+  const carpeta = raiz + '/' + (todas ? 'recorrido' : nombre);
+  await mkdir(carpeta, { recursive: true });
   await page.goto('http://127.0.0.1:' + puerto + '/?aspecto=realista&calidad=alta&intro=0', { waitUntil: 'commit' });
   await page.locator('#cr-name').fill('Camilo', { timeout: 120000 });
   await page.locator('#creator-done').click();
@@ -62,6 +82,7 @@ try {
       for (let i = desde; i <= hasta; i++) cuadro(i / fps, i ? 1 / fps : 0);
       camara.updateMatrixWorld(true);
       g.renderer.render(g.sceneMgr.scene, camara, g.player.root, [g.sceneMgr.sun], false);
+      if (g.renderer.instance.getContext().isContextLost()) throw new Error('Contexto de WebGL perdido en ' + nombre);
       ctx.drawImage(g.renderer.instance.domElement, 0, 0, ancho, alto);
       if (pintar) {
         ctx.save();
@@ -81,8 +102,10 @@ try {
     if (!todas || i % 30 === 0 || i === total - 1) console.log(nombre, ruta);
     desde = i + 1;
   }
-  if (errores.length) throw new Error(errores.join(' '));
-} finally {
-  await browser?.close();
-  await server.close();
+  await page.evaluate(() => {
+    const renderer = window.__game.renderer.instance;
+    renderer.dispose();
+    renderer.forceContextLoss();
+  });
+  await page.goto('about:blank');
 }

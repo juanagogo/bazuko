@@ -6,6 +6,7 @@ El máster es intermedio y se genera en work/intro/musica.wav.
 """
 
 from pathlib import Path
+from os import environ
 import re
 import subprocess
 
@@ -13,7 +14,7 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OUTPUT = ROOT / "work/intro/musica.wav"
+OUTPUT = ROOT / environ.get("ENTREGA", "work/intro") / "musica.wav"
 SR = 48_000
 METRO, TRANSMI, LAGO, MERCADO, PLAZA, BUSETA, CHATO = 2.4, 6, 9.6, 12.6, 16.2, 19.8, 22.2
 DURATION = 26.4
@@ -48,8 +49,8 @@ def rms(x):
     return np.sqrt(np.mean(x * x))
 
 
-def noise(t, low, high):
-    x = band(random.standard_normal(len(t)), low, high)
+def noise(t, low, high, rng=random):
+    x = band(rng.standard_normal(len(t)), low, high)
     return x / rms(x)
 
 
@@ -314,7 +315,8 @@ def street():
     for i, ms in enumerate((215, 605, 995, 1385, 1785, 2185, 2575)):
         hit = steps[ms * 48:(ms + 270) * 48]
         hit = band(hit, 90, 4900) * gate(clock(.27), .005, .06)
-        put(CHATO + .13 + i * .6, hit / np.abs(hit).max(), .139 - i * .013, -.14, .13)
+        pan = .32 + .11 * min(i, 2) + .04 * (-1)**i
+        put(CHATO + .13 + i * .6, hit / np.abs(hit).max(), .139 - i * .013, pan, .13)
 
 
 def marker():
@@ -327,7 +329,7 @@ def marker():
         rub *= .27 + .73 * pulse + .11 * noise(t, 7, 105)
         squeak = np.cumsum((1330 + 265 * pulse + 156 * noise(t, 7, 44)) * TAU / SR)
         x = rub + .21 * pulse * np.sin(squeak)
-        put(times[i], x * gate(t, .012, .022), .0105, -.31 + .12 * i, .045)
+        put(times[i], x * gate(t, .012, .022), .0105, -.59 + .095 * i, .045)
 
 
 def ring(start, duration, freq, modes, gain, pan, room):
@@ -339,8 +341,8 @@ def ring(start, duration, freq, modes, gain, pan, room):
 
 
 def metro():
-    # Tracción eléctrica que se acerca por la derecha y pasa a ras de cámara.
-    # Se oyen por separado el motor, la fricción metálica y el aire desplazado.
+    # La cámara acompaña al tren hasta quedar delante de la cabina. La
+    # tracción se centra poco a poco y los vagones se extienden a la derecha.
     t = clock(4.01)
     near = smooth(t / 3.66)
     rpm = 73 + 38 * near - 10 * smooth((t - 3.37) / .48) + .4 * noise(t, 1, 8)
@@ -349,26 +351,30 @@ def metro():
     motor += .29 * np.sin(8 * p) + .15 * np.sin(12 * p)
     rail = noise(t, 54, 310) + .52 * noise(t, 420, 2100)
     rail += .24 * np.sin(15 * p + 2 * noise(t, 3, 60)) * (1 + .44 * noise(t, 1, 14))
-    rolling = motor + rail * (1 + .28 * np.sin(p / 8.3))
+    rail *= 1 + .28 * np.sin(p / 8.3)
     level = gate(t, 1.34, .32) * (.16 + .84 * near**2)
-    put(2.21, rolling, .036 * level, .67 - 1.32 * near, .13)
+    put(METRO - .19, motor, .036 * level, -.39 + .24 * near, .13)
+    put(METRO - .19, rail, .036 * level, .52 - .29 * near, .13)
     for side in (-1, 1):
-        put(2.21, noise(t, 710, 6400), .012 * level**2, side * .84)
+        put(METRO - .19, noise(t, 710, 6400), .012 * level**2, side * .84)
 
     # Dos ejes por conjunto. La junta más cercana se oye a los 5,60 s.
     modes = ((1, 1, 29), (2.46, .82, 34), (5.62, .47, 22), (11.39, .32, 47))
     for n, delay in enumerate((3.02, 3.93, 4.79, 5.60)):
         for offset, weight in ((0, 1), (.139, .72)):
             hit = delay + offset
-            pan = .49 - n * .32
+            pan = .53 - n * .21
             gain = (.22, .37, .65, 1)[n] * weight
             ring(hit, .24, 127, modes, .094 * gain, pan, .19)
             strike = clock(.14)
             x = noise(strike, 490, 4600) * np.exp(-strike * 88) * gate(strike, .001, .02)
             put(hit, x, .087 * gain, pan, .17)
+            # El golpe vuelve amortiguado desde el techo del andén.
+            put(hit + .048, band(x, 260, 1700), .026 * gain, -.56, .12)
 
     # En la otra orilla del lago el mismo viaducto se intuye en la distancia.
-    put(10.62, band(rolling[:SR * 2], 115, 1310), .010 * gate(clock(2), 1.63, .28), .4, .31)
+    far = band((motor + rail)[:SR * 2], 115, 1310)
+    put(LAGO + 1.02, far, .010 * gate(clock(2), 1.63, .28), np.linspace(.22, -.38, len(far)), .31)
 
 
 def articulated():
@@ -377,17 +383,27 @@ def articulated():
     diesel = sample("car_idling_at_a_traf_bus").mean(axis=1)
     t = clock(3.95)
     u = (t - .16) / 3.6
-    rise, curve, cross = smooth((u - .38) / .7), smooth(u * 2), smooth((u - .59) / .41)
-    dist = np.hypot(np.hypot(5.8 - .3 * curve - 5.5 * rise, 2.9 + 1.6 * curve + 10 * rise),
-                    .75 + .25 * curve + 10 * rise + 8.4 * cross)
+    rise, curve, cross = smooth((u - .355) / .725), smooth(u / .52), smooth((u - .59) / .41)
+    wide = curve * (1 - rise)
+    along = 5.16 + .2 * curve - 5.45 * rise + .93 * wide
+    side = 2.4 + 2.4 * curve + 9.7 * rise - .52 * wide
+    height = .68 + .37 * curve + 10 * rise + 8.4 * cross
+    dist = np.hypot(np.hypot(along, side), height)
     rate = 1.41 - .042 * rise
     engine = np.interp(np.cumsum(rate), np.arange(len(diesel)), diesel)
-    exhaust = band(engine, 45, 2600) + .041 * noise(t, 67, 235) + .033 * noise(t, 760, 4000)
-    attenuation = (6.5 / dist)**1.18 * gate(t, .31, .32)
-    put(TRANSMI - .16, exhaust, .415 * attenuation, .31 - .38 * curve - .57 * rise, .09)
+    exhaust = band(engine, 45, 2600) + .041 * noise(t, 67, 235)
+    attenuation = (5.8 / dist)**1.18 * gate(t, .31, .32)
+    put(TRANSMI - .16, exhaust, .415 * attenuation, -.16 - .26 * rise, .09)
+    # Las llantas sobre asfalto húmedo se distinguen al rodear el frontal.
+    spray = noise(t, 760, 4900) * (1 + .29 * np.sin(TAU * 3.2 * t))
+    put(TRANSMI - .16, spray, (.014 + .009 * wide) * attenuation, .32 - .61 * rise, .06)
+    # Los dos buses circulan a 10,2 y 11 m/s en sentidos opuestos.
     t = clock(1.27)
-    other = band(diesel[SR:SR + len(t)], 53, 720) + .097 * noise(t, 290, 2700)
-    put(8.47, other * gate(t, .72, .47), .18, .83 * np.tanh(3.8 * (t - .73)), .12)
+    along = (t - .73) * (10.2 + 11)
+    distance = np.hypot(12, along)
+    other = np.interp((1 + t - distance / 343) * SR, np.arange(len(diesel)), diesel)
+    other = band(other, 53, 720) + .097 * noise(t, 290, 2700)
+    put(TRANSMI + 2.47, other * gate(t, .72, .47), .18, .83 * np.tanh(3.8 * (t - .73)), .12)
 
 
 def water(start, fountain=False):
@@ -407,6 +423,42 @@ def water(start, fountain=False):
             pop = np.sin(TAU * pitch * u * (1 + 3.4 * u)) * np.exp(-u * (70 + pitch / 15))
             waves[i:i+len(u)] += pop * random.uniform(.007, .038) * smooth(u / .0006)
         put(start - .16, waves * distance, 1, pan, .13)
+
+
+def close_up():
+    # Semilla aparte para conservar la interpretación y la respuesta de sala.
+    rng = np.random.default_rng(276)
+
+    # Dos tinguas a la derecha. El leve chapoteo sigue el cabeceo de lago.mjs.
+    for i, pan in enumerate((.43, .71)):
+        t = clock(2.38)
+        stroke = (.5 + .5 * np.cos(8.4 * t + 2.2 * i))**5
+        ripples = noise(t, 340, 1730, rng) + .37 * noise(t, 2200, 5100, rng)
+        put(LAGO, ripples * stroke * gate(t, .38, .67), .014 - i * .005, pan, .07)
+
+    # Reclamo corto y respuesta, con una caída áspera al final de cada sílaba.
+    for delay, duration, pitch, pan, level in ((.65, .129, 1340, .43, .017),
+                                               (.83, .082, 1290, .43, .013),
+                                               (1.48, .157, 1080, .71, .012)):
+        t = clock(duration)
+        u = t / duration
+        hz = pitch * (.86 + .24 * smooth(u / .28) - .39 * u**2 + .023 * noise(t, 9, 71, rng))
+        p = np.cumsum(hz * TAU / SR)
+        voice = np.sin(p) + .53 * np.sin(2 * p) + .24 * np.sin(3 * p)
+        voice *= 1 + .24 * noise(t, 24, 96, rng)
+        voice += .34 * noise(t, 1320, 4700, rng)
+        put(LAGO + delay, voice * gate(t, .017, duration * .5), level, pan, .37)
+
+    # El Chato busca los dedos, olfatea dos veces y retira la cabeza.
+    for delay, length, level in ((.95, .138, .019), (1.164, .111, .015)):
+        t = clock(length)
+        breath = noise(t, 360, 1090, rng) + .59 * noise(t, 1170, 3500, rng)
+        breath *= 1 + .21 * noise(t, 18, 64, rng)
+        put(CHATO + delay, breath * gate(t, .044, .055), level, .32, .05)
+    t = clock(.49)
+    brush = noise(t, 170, 750, rng) + .38 * noise(t, 1400, 4900, rng)
+    brush *= 1 + .32 * noise(t, 8, 52, rng)
+    put(CHATO + 1.32, brush * gate(t, .16, .31), .010, .35, .06)
 
 
 def market():
@@ -530,5 +582,6 @@ if __name__ == "__main__":
     water(LAGO)
     market()
     square()
+    close_up()
     reflections()
     master()

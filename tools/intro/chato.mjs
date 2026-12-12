@@ -1,4 +1,5 @@
-import { DirectionalLight, MathUtils, Vector3 } from 'three';
+import { DirectionalLight, MathUtils, Quaternion, Vector3 } from 'three';
+import { FacialMotion, blinkWeight } from '../../src/character/FacialMotion.js';
 import { foliageWind } from '../../src/world/bogota/UrbanTrees.js';
 import { streetWetness } from '../../src/character/streetMaterials.js';
 import { setSunFieldLight } from '../../src/world/bogota/SunField.js';
@@ -31,7 +32,7 @@ function prepararPaso(jugador) {
 
 function contraluz({ skyDome, sun, ambient, scene }) {
   const cielo = skyDome.material.uniforms;
-  cielo.sunDirection.value.set(1, .18, -.251).normalize();
+  cielo.sunDirection.value.set(1, .185, -.235).normalize();
   cielo.sunGlowColor.value.set('#ff9e5d');
   cielo.sunGlowIntensity.value = 1.08;
   cielo.topColor.value.set('#1c4480');
@@ -60,17 +61,88 @@ function contraluz({ skyDome, sun, ambient, scene }) {
   scene.add(rebote);
 }
 
-// A ras de suelo se ven los apoyos por separado. Sumarlos al mismo lote
-// de oclusión del juego, siguiendo la altura de cada pata durante el paso.
-function apoyarPatas(sombras, chato, punto) {
-  sombras._quaternion.identity();
-  for (const { paw, rest } of chato._stride.legs) {
-    paw.getWorldPosition(punto);
-    const altura = punto.y - rest.y - chato.position.y;
-    const apoyo = 1 - smoothstep(altura, .008, .087);
-    sombras._stamp(sombras.actors, punto.x - .035, chato.position.y + .004, punto.z, .12, .095, .57 * apoyo);
+function gesto(t, a, b, c, d) {
+  return smoothstep(t, a, b) * (1 - smoothstep(t, c, d));
+}
+
+// En este travelling se ven los dos tenis durante la transferencia de peso.
+// Proyectar el punto más bajo de la suela vestida sobre el andén conserva
+// el cambio de apoyo entre el talón y la puntera sin adelantar la zancada.
+function prepararApoyo(juan) {
+  let tenis;
+  juan.character.group.traverse(o => { if (o.isSkinnedMesh && o.material.userData.streetSurface === 'shoes') tenis = o; });
+  const punto = new Vector3();
+  const vertices = new Set(tenis.geometry.index.array);
+  return () => {
+    juan.root.updateMatrixWorld(true);
+    tenis.skeleton.update();
+    let planta = Infinity;
+    for (const i of vertices) {
+      tenis.getVertexPosition(i, punto).applyMatrix4(tenis.matrixWorld);
+      planta = Math.min(planta, punto.y);
+    }
+    juan.root.position.y += juan.position.y + .001 - planta;
+  };
+}
+
+// Usa la sonrisa del saludo sin sustituir el paso ni quitarle al personaje
+// el control de la mirada. La pose facial de esta toma tiene su propia piel.
+function prepararRostro(cuerpo) {
+  let piel;
+  cuerpo.group.traverse(o => { if (o.isSkinnedMesh && o.material.userData.streetSurface === 'skin') piel = o; });
+  const original = piel.geometry;
+  piel.geometry = original.clone();
+  const cara = FacialMotion.create(cuerpo.group, piel, original, [], 0);
+  return t => {
+    const sonrisa = gesto(t, .88, 1.41, 2.62, 5.63);
+    const parpadeo = blinkWeight(t - 1.72) + blinkWeight(t - 3.38);
+    cara.pose(Math.max(parpadeo, .085 * sonrisa), .52 * gesto(t, .67, 1.02, 1.39, 1.95),
+      .13 * gesto(t, 1.05, 1.39, 1.7, 2.32), 1.55 * sonrisa);
+  };
+}
+
+// El Chato levanta la trufa hacia los dedos cuando la mano derecha va
+// adelante. El peso sigue en las piernas del clip durante todo el gesto.
+function prepararGesto(cuerpo, chato) {
+  const huesos = {};
+  cuerpo.group.traverse(o => { if (o.isBone) huesos[o.name.replace(/^mixamorig:?/i, '')] = o; });
+  const { Spine, Neck, RightArm, RightHandMiddle3 } = huesos;
+  const bases = [Spine, Neck, RightArm].map(b => [b, b.quaternion.clone()]);
+  const lateral = new Vector3(1, 0, 0), frente = new Vector3(0, 0, 1);
+  const origen = new Vector3(), mano = new Vector3(), destino = new Vector3();
+  const giro = new Quaternion(), padre = new Quaternion(), reposo = new Quaternion();
+  function girar(hueso, rotacion) {
+    hueso.parent.getWorldQuaternion(padre);
+    rotacion.multiply(padre).premultiply(padre.invert());
+    hueso.quaternion.premultiply(rotacion);
   }
-  sombras._finish(sombras.actors);
+  chato._resetPose();
+  const cabeza = chato._rig.get('cabeza').bone;
+  const nariz = cabeza.worldToLocal(chato.group.localToWorld(new Vector3(0, .653, .53)));
+  let activo = false;
+  return {
+    retirar() {
+      if (activo) for (const [hueso, base] of bases) hueso.quaternion.copy(base);
+      activo = false;
+    },
+    poner(t) {
+      const inclinar = gesto(t, .65, 1.09, 1.49, 2.16);
+      if (!inclinar) return;
+      activo = true;
+      for (const [hueso, base] of bases) base.copy(hueso.quaternion);
+      girar(Spine, giro.setFromAxisAngle(lateral, -.14 * inclinar));
+      girar(Spine, giro.setFromAxisAngle(frente, .095 * inclinar));
+      girar(Neck, giro.setFromAxisAngle(lateral, .095 * inclinar));
+      const acercar = gesto(t, .69, 1.02, 1.48, 1.97);
+      RightArm.getWorldPosition(origen);
+      RightHandMiddle3.localToWorld(mano.set(0, .013, 0));
+      cabeza.localToWorld(destino.copy(nariz));
+      destino.z += .097 - .024 * smoothstep(t, 1.31, 1.44);
+      destino.y += .012;
+      giro.setFromUnitVectors(mano.sub(origen).normalize(), destino.sub(origen).normalize());
+      girar(RightArm, giro.slerp(reposo, 1 - acercar));
+    }
+  };
 }
 
 export async function montar(g) {
@@ -78,13 +150,16 @@ export async function montar(g) {
   const camara = g.cameraRig.camera;
   const suelo = (x, z) => world.active.getGroundHeight(x, z);
   const mirada = new Vector3();
-  const pata = new Vector3();
   const velocidad = prepararPaso(juan);
+  const apoyar = prepararApoyo(juan);
+  const rostro = prepararRostro(juan.character);
+  const saludo = prepararGesto(juan.character, chato);
   const sombras = { player: juan, dog: chato, groundHeight: suelo, camera: camara, quality: 'alta' };
   for (const persona of world.active.npcs) persona.root.visible = false;
   for (const { car } of g.traffic.vehicles) car.setDrawn(false);
   juan.root.rotation.y = chato.group.rotation.y = -Math.PI / 2;
   chato.befriend();
+  chato._greeting = chato._tailPhase = chato._headPitch = chato._headYaw = 0;
   chato.state = 'follow';
   chato._stride.reset();
   chato._phase = .73;
@@ -100,32 +175,47 @@ export async function montar(g) {
     juan.position.set(x, suelo(x, Z), Z);
     juan.root.position.copy(juan.position);
 
-    // El Chato acorta la distancia para mirarlo. Al mirar de nuevo al frente
-    // toma la delantera y vuelve al ritmo de su compañero.
-    const adelanto = -.23 + .46 * smoothstep(t, .2, 1.2) + .17 * smoothstep(t, 2, 3.2);
-    const anterior = chato.position.x;
-    chato.position.set(x - adelanto, 0, Z - .77);
+    // Un paso hacia la mano y otro hacia la calle. La velocidad del cuerpo
+    // y la dirección de las patas salen de esa misma curva sobre el andén.
+    const cerca = gesto(t, .12, 1.05, 1.55, 2.9);
+    const adelanto = -.25 + .17 * smoothstep(t, .1, 1.24) + .48 * smoothstep(t, 1.46, 3.26);
+    const separacion = .77 - .21 * cerca;
+    const dx = x - adelanto - chato.position.x, dz = Z - separacion - chato.position.z;
+    chato.position.set(x - adelanto, 0, Z - separacion);
     chato._groundAndPlace();
-    chato.speed = dt ? (anterior - chato.position.x) / dt : velocidad;
+    chato.speed = dt ? Math.hypot(dx, dz) / dt : velocidad;
+    if (dt) chato.group.rotation.y = Math.atan2(dx, dz);
     chato.time = t;
-    const atencion = smoothstep(t, .16, .66) * (1 - smoothstep(t, 1.5, 2));
-    chato._posture.alert = .85 * atencion;
-    chato._lookAt = t > .2 && t < 1.56 ? juan.position : null;
+    const atencion = gesto(t, .12, .65, 1.56, 2.16);
+    chato._posture.alert = .76 * atencion;
+    chato._happy = .28 + .65 * gesto(t, .35, 1.12, 2.1, 3.7);
+    chato._lookAt = null;
+    // Los ojos se adelantan a la elevación del hocico y el regreso es
+    // más lento. Al acercarse a la mano estabiliza la cabeza sobre el paso.
+    const volver = gesto(t, .11, .61, 1.53, 2.24);
+    chato._headYaw = .8 * volver;
+    chato._headPitch = -.4 * gesto(t, .18, .72, 1.63, 2.31);
     chato._animate(dt);
-    chato._turn('cabeza', -.23 * atencion, 0, -.12 * atencion);
+    const roce = gesto(t, .69, 1.04, 1.46, 1.84);
+    chato._turn('cuello', -.044 * Math.sin(4 * Math.PI * chato._phase) * roce);
+    chato._turn('cabeza', -.18 * atencion - .065 * roce, 0, -.11 * atencion + .15 * roce);
+    chato._blink.value = Math.max(chato._blink.value, .6 * blinkWeight(t - 1.28), .07);
+    saludo.retirar();
     if (dt) {
-      const lejos = smoothstep(t, 1.84, 2.53);
-      mirada.set(x - lerp(adelanto + .51, 14, lejos), juan.position.y + lerp(.73, 2.65, lejos), Z - lerp(.77, 3.95, lejos));
+      const lejos = smoothstep(t, 1.96, 2.81);
+      mirada.set(x - lerp(adelanto + .53, 14, lejos), juan.position.y + lerp(.75, 2.52, lejos), Z - lerp(separacion - .08, 3.8, lejos));
       juan.character.update(dt, {
         speed: velocidad / juan.modelScale,
-        conversationEye: t > .62 ? mirada : null,
-        conversationNod: .068 * Math.sin((t - 1.25) * 8) * atencion
+        conversationEye: t > .52 ? mirada : null
       });
     }
+    apoyar();
+    saludo.poner(t);
+    rostro(t);
 
     // Travelling bajo a la altura del perro. Al abrir, el torso queda en la
     // derecha del encuadre y la mitad izquierda queda libre para el título.
-    const abrir = 1 - (1 - Math.min(1, t / 1.64)) ** 3;
+    const abrir = 1 - (1 - Math.min(1, t / 1.48)) ** 3;
     const arco = smoothstep(t, 0, 4.2);
     const distancia = lerp(2.57, 4.98, abrir) - .22 * arco;
     const angulo = lerp(.31, .204, abrir) - .026 * arco;
@@ -145,6 +235,5 @@ export async function montar(g) {
     foliageWind.value = t;
     g.localLights.update(dt, juan.position, suelo, camara);
     g.contactShadows.update(sombras);
-    apoyarPatas(g.contactShadows, chato, pata);
   };
 }
