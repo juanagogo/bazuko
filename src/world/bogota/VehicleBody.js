@@ -64,10 +64,13 @@ function buildBase(modelId) {
   const spec = CAR_MODELS[modelId], body = getCarBody(modelId), b = newBatches();
   addContactShadow(b.glass, spec);
   emitBody(body, body.classify(), b, aoOf(spec, body));
+  // Los pasos de rueda, los asientos y el tablero se quedan quietos al abrir. El forro de la puerta sí gira.
+  const exterior = b.trim.I.length;
   addWheelWells(b.trim, body);
   const k = makeKit(body, b, spec);
   k.floorPlate();
   if (spec.interior) { k.liner(); k.interior(spec.interior); }
+  b.trim.habitaculo = [exterior, b.trim.I.length];
   spec.parts(k);
   const wheel = spec.wheel;
   const base = {
@@ -166,6 +169,12 @@ export function getParkedTrim(entry) {
 
 // ===== Espejos =====
 
+// La cámara de cabina usa el mismo plano que la pieza que se ve desde afuera.
+export const MIRROR_FACE = Object.freeze({
+  car: { sx: .058, sy: .056, sz: .095 },
+  bus: { sx: .055, sy: .17, sz: .085 }
+});
+
 function mirrorAnchors(spec, body) {
   const { x, y, big } = spec.mirror, z = body.sideZ(x, Math.min(y, body.belt(x))) + (big ? .30 : .115);
   return [new THREE.Vector3(x, y, -z), new THREE.Vector3(x, y, z)];
@@ -175,7 +184,7 @@ function mirrorAnchors(spec, body) {
 function mirrorGeometry(spec, body) {
   const b = new Batch(), { x, y, big } = spec.mirror;
   const anchorZ = mirrorAnchors(spec, body)[1].z;
-  const sx = big ? .055 : .058, sy = big ? .17 : .056, sz = big ? .085 : .095;
+  const { sx, sy, sz } = big ? MIRROR_FACE.bus : MIRROR_FACE.car;
   const shell = new THREE.SphereGeometry(1, 7, 4);
   // Superelipse: carcasa de esquinas redondeadas, no una bola.
   const sp = shell.attributes.position;
@@ -304,8 +313,15 @@ let driverCache = null;
 export function getDriverGeometry(shirt, skin, hair = '#17110d', vest = null) {
   driverCache ??= new Map();
   const key = `${shirt}:${skin}:${hair}:${vest?.color ?? ''}:${vest?.tape ?? ''}:${vest?.passenger ?? false}`;
-  let g = driverCache.get(key);
-  if (g) return g;
+  if (driverCache.has(key)) return driverCache.get(key);
+  const b = driverBatch(shirt, skin, hair, vest, true);
+  const g = b.toGeometry(vest?.passenger ? 'Acompañante sentado' : 'Conductor');
+  driverCache.set(key, g);
+  return g;
+}
+
+/** El tráfico lleva brazos fijos. El jugador añade los suyos al mismo lote para poder moverlos. */
+export function driverBatch(shirt, skin, hair, vest = null, fixedArms = false, { customHead = false } = {}) {
   const b = new Batch();
   const cs = new THREE.Color(shirt), ck = new THREE.Color(skin), ch = new THREE.Color(hair);
   const tone = ([r, g, c], k) => [r * k, g * k, c * k];
@@ -327,17 +343,19 @@ export function getDriverGeometry(shirt, skin, hair = '#17110d', vest = null) {
     const stripe = Math.abs(Math.abs(u - .5) - .25) < .027 && v >= .4;
     return tone(armhole ? S : stripe ? tape : fabric, shade);
   }, out: [0, 0, 1] });
-  // Hombro, brazo con manga y antebrazo hasta el volante, que queda unos 40 cm al frente y 46 bajo la coronilla en toda la flota.
   const shoulder = new THREE.SphereGeometry(.058, 4, 2);
   addGeo(b, shoulder, { position: [-.05, -.5, .185], color: tone(S, .8), mirror: true });
-  tube(b, [-.05, -.5, .19], [.1, -.66, .215], .048, 4, { color: tone(S, .62), mirror: true, open: true });
-  const wrist = vest?.passenger ? [.21, -.763, .12] : [.33, -.5, .135];
-  tube(b, [.1, -.66, .215], wrist, .036, 4, { color: tone(vest ? S : K, .68), mirror: true, open: true });
-  const hand = new THREE.SphereGeometry(.04, 4, 2);
-  hand.scale(1.25, .85, .85);
-  const handPoint = vest?.passenger ? [.233, -.772, .106] : [.36, -.48, .125];
-  addGeo(b, hand, { position: handPoint, color: tone(K, .78), mirror: true });
+  if (fixedArms) {
+    tube(b, [-.05, -.5, .19], [.1, -.66, .215], .048, 4, { color: tone(S, .62), mirror: true, open: true });
+    const wrist = vest?.passenger ? [.21, -.763, .12] : [.33, -.5, .135];
+    tube(b, [.1, -.66, .215], wrist, .036, 4, { color: tone(vest ? S : K, .68), mirror: true, open: true });
+    const hand = new THREE.SphereGeometry(.04, 4, 2);
+    hand.scale(1.25, .85, .85);
+    const handPoint = vest?.passenger ? [.233, -.772, .106] : [.36, -.48, .125];
+    addGeo(b, hand, { position: handPoint, color: tone(K, .78), mirror: true });
+  }
   tube(b, [-.02, -.45, 0], [-.005, -.37, 0], .044, 4, { color: tone(K, .62), open: true });
+  if (customHead) return b;
   // Cabeza: se angosta hacia la mandíbula, con la sombra de las cuencas sobre la mitad de adelante.
   const head = new THREE.SphereGeometry(1, 8, 5), hp = head.attributes.position;
   for (let i = 0; i < hp.count; i++) {
@@ -354,7 +372,5 @@ export function getDriverGeometry(shirt, skin, hair = '#17110d', vest = null) {
     const visor = new THREE.SphereGeometry(1, 12, 4).scale(.074, .006, .081).rotateZ(-.12);
     addGeo(b, visor, { position: [.107, -.295, 0], color: Hr });
   }
-  g = b.toGeometry(vest?.passenger ? 'Acompañante sentado' : 'Conductor');
-  driverCache.set(key, g);
-  return g;
+  return b;
 }

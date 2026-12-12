@@ -204,11 +204,29 @@ body:has(#movement-status:not([hidden])) #mision { display: none; }
 .tarea__pista { font-size: 15.5px; line-height: 1.15; }
 #tarea[data-estado="aviso"] .tarea__pista { justify-self: start; padding: 0 5px; background: var(--rojo); color: var(--cinta); }
 
-/* ---------- el viaje en el transporte: un fundido a negro mientras se cambia de sitio ---------- */
+/* ---------- viaje en transporte público ---------- */
 #viaje-fundido { position: fixed; inset: 0; z-index: 900; background: #000; opacity: 0; transition: opacity .45s ease; pointer-events: none; }
 #viaje-fundido.is-on { opacity: 1; pointer-events: auto; }
 #viaje-fundido[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { #viaje-fundido { transition: none; } }
+body.en-viaje #app > :not(#game-canvas, #viaje-abordo, #viaje-fundido),
+body.en-viaje :is(#inventory-open, #craft-open, #quickbar, #panel-dock, .loot-toast) { visibility: hidden; }
+body.en-viaje #viaje-fundido { transition: none; pointer-events: auto; }
+#viaje-abordo[hidden] { display: none; }
+#viaje-abordo {
+  position: fixed; z-index: 901; inset: 0; pointer-events: none; display: flex; align-items: flex-end;
+  justify-content: space-between; gap: 1rem; padding: clamp(16px, 2.6vw, 56px);
+}
+#viaje-abordo button { pointer-events: auto; display: inline-flex; align-items: center; gap: 9px; padding: 9px 16px; font-size: 20px; }
+.viaje-boleto { width: max-content; padding: 12px 20px 16px; transform: rotate(-.8deg); }
+.viaje-boleto small, .viaje-boleto strong { display: block; font-weight: 800; line-height: 1.13; }
+.viaje-boleto small { font-size: clamp(15px, 1.35vw, 21px); color: var(--rojo); }
+.viaje-boleto strong { font-size: clamp(23px, 2.1vw, 36px); }
+.viaje-linea { position: relative; height: 4px; background: #14110c50; margin-top: 7px; }
+.viaje-linea::after {
+  content: ''; position: absolute; inset: 0; background: var(--marcador);
+  transform: scaleX(var(--trayecto, 0)); transform-origin: left;
+}
 
 /* ---------- abajo a la derecha: costal, mesa y barra rápida ---------- */
 #quickbar {
@@ -348,6 +366,69 @@ body.is-loading :is(#performance-panel, #quickbar, #hud-dock, #panel-dock) { vis
   }
   body:not(.tactil) :is(#panel-dock, #camera-controls, #controls-help, #boost-indicator, #cart-indicator, #poop-hud-ammo) {
     translate: 0 min(0px, calc(74px - var(--alto-contexto-cruzado, 0px)));
+  }
+}
+
+/* A pie en PC, tres columnas independientes. Las acciones no empujan los
+   accesos hacia el personaje, incluso al cambiar de teclado a mando. */
+@media (min-width: 900px) and (min-height: 501px) {
+  body:not(.tactil, .en-cabina):not(:has(#carjack-hud:not([hidden]))) {
+    --base-paneles: calc(20px + var(--safe-b));
+    --ancho-hud-escritorio: clamp(264px, 24vw, 340px);
+    &:has(#quickbar.visible) { --base-paneles: calc(94px + var(--safe-b)); }
+    #interaction-prompt {
+      --medio-contexto: min(366px, 30vw);
+      right: max(calc(32px + var(--safe-r) + var(--ancho-barra-rapida, 0px)), calc(var(--columna-accesos, 0px) + 14px), calc(50% - var(--medio-contexto)));
+      gap: 7px 9px;
+      text-wrap: balance;
+    }
+    #interaction-prompt:has([data-tecla] ~ [data-tecla]) .cinta {
+      font-size: clamp(17px, 1.36vw, 19px); padding: 4px 8px; gap: 6px; min-height: 38px;
+    }
+    #interaction-prompt:has([data-tecla] ~ [data-tecla]) .cinta--verbo {
+      font-size: clamp(20px, 1.5vw, 22px); padding: 5px 9px; min-height: 42px;
+    }
+    :is(#panel-dock, #camera-controls, #controls-help) { bottom: var(--base-paneles); }
+    #mision { white-space: normal; text-wrap: balance; }
+  }
+}
+@media (min-width: 900px) and (max-width: 1639px) and (min-height: 501px) {
+  body:not(.tactil, .en-cabina):not(:has(#carjack-hud:not([hidden]))) {
+    #panel-dock .dock-label { display: none; }
+    #panel-dock button { position: relative; gap: 5px; padding-inline: 8px; }
+    #panel-dock button:is(:hover, :focus) .dock-label {
+      display: block; position: absolute; right: 0; bottom: calc(100% + 10px);
+      background: var(--marcador); color: var(--cinta); padding: 5px 10px;
+      font-size: 17px; pointer-events: none;
+    }
+    #camera-hint { right: 0; }
+    #controls-help-content { right: 0; width: min(560px, calc(100vw - 664px)); }
+  }
+}
+@media (min-width: 900px) and (max-width: 1199px) and (min-height: 501px) {
+  body:not(.tactil, .en-cabina):not(:has(#carjack-hud:not([hidden]))) {
+    #hud-dock {
+      --fila-letra: 16px; --salud-letra: 18px; --fila-nombre: 79px;
+      --fila-cifra: 18px; --salud-cifra: 21px; --fila-cifra-ancho: 36px;
+      --fila: 24px; --fila-salud: 28px;
+    }
+    :is(.radar__metros, .radar__nombre) { font-size: 17px; }
+    #quickbar .qb-slot { width: 46px; height: 52px; }
+    #camera-controls { bottom: calc(var(--base-paneles) + 52px); right: calc(20px + var(--safe-r)); }
+    #controls-help {
+      bottom: calc(var(--base-paneles) + 52px);
+      right: calc(32px + var(--camera-w, 70px) + var(--safe-r));
+    }
+    #controls-help-content { width: min(560px, calc(100vw - 474px)); }
+    #panel-dock button:is(:hover, :focus) .dock-label { bottom: calc(100% + 62px); }
+    #poop-hud-ammo { bottom: calc(var(--base-paneles) + 104px); }
+    #cart-indicator { bottom: calc(var(--base-paneles) + 144px); }
+    #mision { font-size: 21px; max-width: 33vw; }
+    .topbar__hoja { width: max-content; max-width: 100%; }
+    #money { font-size: 31px; }
+    .topbar__yo:has(#talent-points[hidden]) { display: none; }
+    .cx.cinta { font-size: 18px; }
+    .cx.cinta--verbo { font-size: 21px; padding: 6px 12px; }
   }
 }
 

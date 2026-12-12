@@ -55,7 +55,7 @@ export class OnFootMotion {
   constructor() {
     this._step = spring();
     this._turn = spring();
-    this.contact = { x: 0, z: 0 };
+    this.contact = { x: 0, z: 0, nx: 0, nz: 0, person: false, resident: null };
     this._near = [];
     this._probe = {};
     this.reset();
@@ -63,7 +63,10 @@ export class OnFootMotion {
 
   reset(keepEffort = false) {
     this.drive = this.brake = this.bank = this.slope = this.step = 0;
-    this.bump = this.brace = this.side = 0;
+    this.bump = this.brace = this.side = this.shoulder = 0;
+    this._person = false;
+    this.contact.resident = null;
+    this.contact.person = false;
     if (!keepEffort) this.exertion = this.breath = this._phase = 0;
     this._bumpTime = Infinity;
     this._near.length = 0;
@@ -118,11 +121,14 @@ export class OnFootMotion {
     this.step = criticalSpring(this._step, 0, 32, dt);
     if (Math.abs(this.step) < .0005) this.step = snapSpring(this._step);
 
-    // Un roce de costado apenas se siente. Un choque frontal hace adelantar los brazos una sola vez.
-    if (impact > 2.1 && this._bumpTime > .34) {
+    // Contra una persona se recoge el hombro. Una fachada firme sí permite
+    // adelantar los brazos y apoyarse. Cuenta la velocidad normal perdida.
+    const person = this.contact.person;
+    if (impact > (person ? 1 : 2.1) && this._bumpTime > .34) {
       this._bumpTime = 0;
+      this._person = person;
       this._prepared = this.brace;
-      this._strength = smoothstep(2.1, 5.8, impact);
+      this._strength = person ? .13 + .87 * smoothstep(1, 5.6, impact) : smoothstep(2.1, 5.8, impact);
       // El plano de contacto queda fijo en el mundo mientras recupera el equilibrio.
       this.wallX = this.contact.x;
       this.wallZ = this.contact.z;
@@ -134,10 +140,11 @@ export class OnFootMotion {
     const t = this._bumpTime;
     const release = 1 - smoothstep(.14, .46, t);
     this.bump = t >= .46 ? 0 : this._strength * smoothstep(0, .085, t) * release;
+    this.shoulder = this._person ? this.bump : 0;
     // Continúa el gesto desde donde lo dejó la anticipación, aunque el choque corte la velocidad.
     const hands = t >= .46 ? this._approach(player)
       : (this._prepared + (this._strength - this._prepared) * smoothstep(0, .14, t)) * release;
-    this.brace = Math.max(hands, this.brace - 6 * dt);
+    this.brace = this._person && t < .46 ? 0 : Math.max(hands, this.brace - 6 * dt);
     return this;
   }
 }

@@ -7,6 +7,8 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DOG_LEGS, dogGround, DogStride } from './dogStride.js';
 import { DogTrail } from './dogTrail.js';
+import { DogPet } from './dogPet.js';
+import { DogAlarm } from './dogAlarm.js';
 import { DogRide, DOG_CATCH_UP } from './dogRide.js';
 import { finishDogMesh } from './dogCoat.js';
 
@@ -38,8 +40,8 @@ export const DOG_GUARD_RANGE = 8;
 // Desfase de cada pata (FL, FR, HL, HR). Se permiten vueltas enteras y
 // negativas para que al pasar al trote las traseras no se junten a mitad de la mezcla.
 const GAITS = [
-  { speed: 0, offsets: [.875, .375, .625, .125], swing: .32 }, // paso
-  { speed: 2.4, offsets: [1, .5, .5, 0], swing: .45 },          // trote
+  { speed: 0, offsets: [.875, .375, .625, .125], swing: .165 }, // paso, con dos o tres apoyos
+  { speed: 2.4, offsets: [1, .5, .5, 0], swing: .32 },          // trote
   { speed: 5.2, offsets: [1, .12, .55, -.33], swing: .62 }     // galope
 ];
 
@@ -85,6 +87,8 @@ export class Dog {
     this._barkTimer = 0;
     this._lastBarkTime = -Infinity;
     this._petCooldown = 0;
+    this._pet = null;
+    this._alarm = null;
     this._happy = 0;
     this._hop = 0;
     this._greeting = 0;
@@ -128,13 +132,14 @@ export class Dog {
   _mountModel(source) {
     const model = cloneSkinned(source);
     this._blink = { value: 0 };
+    this._wary = { value: 0 };
     model.traverse(object => {
       if (!object.isMesh) return;
       object.castShadow = true;
       object.receiveShadow = true;
       object.frustumCulled = false; // la malla con huesos se recorta mal al animar
       object.material = object.material.clone();
-      if (object.isSkinnedMesh) finishDogMesh(object, this._blink);
+      if (object.isSkinnedMesh) finishDogMesh(object, this._blink, this._wary);
       if (object.material.name === 'pelaje') this._coat = object.material;
     });
     this.group.add(model);
@@ -191,11 +196,13 @@ export class Dog {
     this._greeting = .9;
   }
 
-  pet() {
+  pet(player = null) {
     if (this._petCooldown > 0) return false;
+    this._alarm = null;
+    this._pet = DogPet.start(this, player);
     this._petCooldown = PET_COOLDOWN;
     this._happy = 1;
-    this._hop = this._posture.lie + this._posture.sit < .2 ? 1 : 0;
+    this._hop = !this._pet && this._posture.lie + this._posture.sit < .2 ? 1 : 0;
     this._greeting = 1.4;
     this._still = 0;
     return true;
@@ -213,6 +220,8 @@ export class Dog {
    */
   guard(position = this.home) {
     if (!this.isFriend || !position || this.riding) return false;
+    this._alarm = null;
+    if (this._pet) this._pet = this._pet.release();
     const nearest = this.navigation?.nearest?.(position) ?? -1;
     this.guarding = nearest >= 0 ? this.navigation.point(nearest) : position.clone();
     this._trail.reset();
@@ -223,6 +232,10 @@ export class Dog {
   }
 
   stopGuarding() { this.guarding = null; this._trail.reset(); }
+
+  watchFight(player, other) { DogAlarm.fight(this, player, other); }
+
+  watchCrash(impact) { DogAlarm.crash(this, impact); }
 
   bark(reason = '¡Guau!') {
     if (this.time - this._lastBarkTime < BARK_COOLDOWN) return false;
@@ -247,6 +260,8 @@ export class Dog {
     let gap = Infinity;
     this._lookAt = null;
 
+    if (this._alarm) this._alarm = this._alarm.tick(this, dt, carjack);
+    if (this._pet) this._pet = this._pet.approach(this, dt, playerPosition, carjack);
     if (this.sleeping) {
       this.state = 'sleep';
     } else if (this.isFriend && this.guarding) {
@@ -261,7 +276,7 @@ export class Dog {
       }
     } else if (this.isFriend && playerPosition) {
       if ((carjack?.car || this._ride.car) && this._ride.update(dt, playerPosition, carjack, npcs, patrols)) {
-        if (Math.abs(carjack?.speed ?? 0) < .5 &&
+        if (!this._alarm && Math.abs(carjack?.speed ?? 0) < .5 &&
             Math.hypot(playerPosition.x - this.position.x, playerPosition.z - this.position.z) < 12) {
           this._sniffAndAlert(dt, pickups, npcs);
         }
@@ -293,7 +308,7 @@ export class Dog {
         this.state = 'idle';
         this._lookAt = playerPosition;
       }
-      this._sniffAndAlert(dt, pickups, npcs);
+      if (!this._alarm) this._sniffAndAlert(dt, pickups, npcs);
       this._watchForPolice(dt, patrols, wanted);
     } else {
       // Sin dueño: merodea cerca de su lugar, olfatea y mira a quien se acerca.
@@ -317,15 +332,24 @@ export class Dog {
       }
     }
 
-    this.speed = this._trail.advance(this, dt, goal, desiredSpeed, gap, patrols);
+    if (this._pet && this._lookAt !== playerPosition) this._pet = this._pet.release();
+    if (this._pet && this._pet.gap > .005) {
+      goal = this._pet.goal;
+      gap = this._pet.gap;
+      desiredSpeed = Math.min(1.95, .55 + 3 * gap);
+      this.state = 'follow';
+    }
+    if (this._alarm) this._alarm.walk(this, dt, playerPosition, npcs, patrols, carjack);
+    else this.speed = this._trail.advance(this, dt, goal, desiredSpeed, gap, patrols);
     if (this._trail.waitFor && !this._lookAt) this._lookAt = this._trail.waitFor;
-    if (this._sniffLeft > 0) {
+    if (this._sniffLeft > 0 && !this._pet) {
       if (this._lookAt && this._lookAt !== playerPosition) this._sniffLeft = 0;
       else this._lookAt = this._scent;
     }
-    this._still = !goal && this.speed < .2 && this._hop <= 0 ? this._still + dt : 0;
+    this._still = !goal && !this._pet && !this._alarm && this.speed < .2 && this._hop <= 0 ? this._still + dt : 0;
     this._groundAndPlace();
     this._animate(dt);
+    this._pet?.pose(this);
   }
 
   /** Con el jugador fichado o perseguido, le ladra a la patrulla que se arrima y se queda mirándola. */
@@ -416,19 +440,23 @@ export class Dog {
 
   _animate(dt) {
     const p = this._posture;
+    const watch = this._alarm?.watch ?? 0, flinch = this._alarm?.flinch ?? 0;
+    const backstep = this._alarm?.moving ?? false;
     const resting = !this.riding && (this.sleeping || this._still > 14);
     const sitting = !resting && (this.riding || this._still > 2.5);
     p.lie = smooth(p.lie, resting ? 1 : 0, 3, dt);
     p.sit = smooth(p.sit, sitting ? 1 : 0, 4, dt);
-    const scent = this._sniffLeft > 0 || (this.state === 'wander' && Math.sin(this.time * .7) > .6);
+    const scent = (this._sniffLeft > 0 && !this._pet) || (this.state === 'wander' && Math.sin(this.time * .7) > .6);
     const sniff = scent && !this.sleeping && !this._trail.waitFor && this._policeLook <= 0;
-    const soft = !sniff && !this.sleeping && !this._trail.waitFor && p.alert < .2;
+    const soft = !this._alarm && !sniff && !this.sleeping && !this._trail.waitFor && p.alert < .2;
     p.sniff = smooth(p.sniff, sniff ? 1 : 0, 6, dt);
     p.tilt = smooth(p.tilt, soft && this._greeting > 0 ? 1 : 0, 7, dt);
-    p.ears = smooth(p.ears, this.sleeping ? 0 : Math.max(p.alert, this._trail.waitFor ? .88 : 0), 12, dt);
+    p.ears = smooth(p.ears, this.sleeping ? 0 : Math.max(p.alert, this._trail.waitFor ? .88 : 0, .77 * watch), 12, dt);
     p.alert = Math.max(0, p.alert - dt * .5);
     // Si mira hacia otro lado, gira el cuerpo quieto en el sitio.
-    if (this._lookAt && this.state === 'idle' && p.lie < .5) {
+    if (this._pet && this.state === 'idle' && p.lie < .5) {
+      this._pet.turn(this, dt);
+    } else if (this._lookAt && this.state === 'idle' && p.lie < .5) {
       const heading = Math.atan2(this._lookAt.x - this.position.x, this._lookAt.z - this.position.z);
       const diff = wrapAngle(heading - this.group.rotation.y);
       if (Math.abs(diff) > .9) this.group.rotation.y += diff * Math.min(1, 3 * dt);
@@ -437,30 +465,38 @@ export class Dog {
     this._resetPose();
     const blinkTime = (this.time + .45 * Math.sin(this.time * .91)) % 3.7;
     this._blink.value = this.sleeping ? 1 : 1 - THREE.MathUtils.smoothstep(Math.abs(blinkTime - 2.8), .01, .095);
+    const touch = this._pet?.touch ?? 0, stroke = this._pet?.stroke ?? 0, duck = this._pet?.duck ?? 0;
+    this._blink.value = Math.max(this._blink.value, .75 * touch + .23 * stroke, .88 * flinch * flinch);
+    this._wary.value = Math.max(watch, flinch);
 
     // Marcha: frecuencia según la velocidad para que las patas apoyadas no deslicen.
     const speed = this.speed;
     const blend = gaitAt(speed);
     const stride = LEG * blend.swing * this.look.tamano;
     const omega = speed / stride;
-    this._phase = (this._phase + omega * dt / (Math.PI * 2)) % 1;
+    this._phase = (this._phase + (backstep ? -omega : omega) * dt / (Math.PI * 2)) % 1;
+    if (this._phase < 0) this._phase++;
     const { sit, lie } = p;
     const move = THREE.MathUtils.clamp(speed / .4, 0, 1) * (1 - lie) * (1 - sit);
-    if (!this.riding) this._stride.supportRest(this, sit, lie, move);
+    if (!this.riding) this._stride.supportBody(this, sit, lie, move);
     const turn = this._trail.bend * move;
     // En la transición las patas se pliegan antes de que termine de bajar el tronco.
     const sitFold = sit * (1 - sit), lieFold = lie * (1 - lie);
-    const forelegReach = 1.24 * lie + .78 * lieFold;
-    const elbowFold = .18 * lie + .41 * lieFold;
+    const breath = Math.sin(this.time * (this.sleeping ? 1.6 : 3.2)) * .006;
+    // Los hombros compensan el aliento del pecho sin despegar los dedos.
+    const forelegReach = (1.35 + 1.5 * breath) * lie + .67 * lieFold;
+    const elbowFold = .051 * lie + .54 * lieFold;
     const hockFold = 2.1 * sit + 1.13 * sitFold + 2.075 * lie + .72 * lieFold;
     DOG_LEGS.forEach(([upper, lower, foot], i) => {
       const t = (this._phase + blend.offsets[i]) * Math.PI * 2;
       const swing = Math.sin(t) * blend.swing * move;
       const lift = Math.max(0, -Math.cos(t)) * move;
       if (i < 2) {
+        // Al echarse abre los codos para dejar el hocico entre las patas.
+        if (lie) this._turn(upper, 0, (i ? -.115 : .115) * lie);
         this._turn(upper, swing + sit * .59 - forelegReach);
         this._turn(lower, lift * .9 - sit * .12 - elbowFold);
-        this._turn(foot, lift * .5 + sit * .02 + lie * 1.15);
+        this._turn(foot, lift * .5 + sit * .02 + lie * 1.12);
       } else {
         this._turn(upper, swing - sit * .66 - lie * 1.1);
         this._turn(lower, -lift * .7 + hockFold);
@@ -473,7 +509,6 @@ export class Dog {
     // Al trotar el cuerpo cede sobre la diagonal de apoyo y sube en la suspensión.
     const bounce = (.016 * Math.abs(Math.sin(this._phase * Math.PI * 2)) - .013) * move;
     const raiz = this._rig.get('raiz');
-    const breath = Math.sin(this.time * (this.sleeping ? 1.6 : 3.2)) * .006;
     const hop = Math.sin(this._hop * Math.PI) * (this.state === 'board' || this.state === 'jump' ? .36 : .16);
     raiz.bone.position.y += bounce - sit * .277 - lie * .263 + .2 * lieFold * (1 - lie) + hop;
     raiz.bone.position.z -= sit * .04;
@@ -481,8 +516,16 @@ export class Dog {
     this._turn('pecho', breath * (4 - 3 * lie) - Math.sin(this._phase * Math.PI * 2) * .08 * gallop,
       .07 * turn, -.08 * turn);
     // Una flexión del pecho deja recorrido a las manos al pisar, con la grupa a su altura de marcha.
-    this._rig.get('pecho').bone.position.addScaledVector(this._rig.get('pelvis').axes[1], -.032 * move);
+    this._rig.get('pecho').bone.position.addScaledVector(this._rig.get('pelvis').axes[1], -.032 * move - .014 * lie);
     if (this.riding) return this._ride.pose(dt);
+
+    // En el primer sobresalto recoge el cuerpo sobre las cuatro patas.
+    // Al abrir espacio vuelve a levantar la cabeza para no perderlos de vista.
+    const brace = (1 - lie) * (1 - sit) * (.38 * watch + .62 * flinch);
+    if (brace) {
+      raiz.bone.position.y -= .033 * brace;
+      this._rig.get('pecho').bone.position.addScaledVector(this._rig.get('pelvis').axes[1], -.024 * brace);
+    }
 
     // Cabeza: mira a su objetivo, olfatea el suelo, apoya la cabeza al dormir.
     let yaw = .35 * turn, pitch = 0;
@@ -500,39 +543,48 @@ export class Dog {
       yaw += glance * THREE.MathUtils.clamp(wrapAngle(heading - this.group.rotation.y), -.55, .55);
       pitch = -.22 * glance;
     }
-    this._headYaw = smooth(this._headYaw ?? 0, yaw, 5, dt);
-    this._headPitch = smooth(this._headPitch ?? 0, pitch, 5, dt);
+    if (this._pet) {
+      yaw *= .22;
+      pitch += .31 * THREE.MathUtils.smoothstep(this._pet.weight, 0, .55);
+    }
+    this._headYaw = smooth(this._headYaw ?? 0, yaw, 5 + 5 * watch, dt);
+    this._headPitch = smooth(this._headPitch ?? 0, pitch, 5 + 5 * watch, dt);
     const nod = Math.sin(this._phase * Math.PI * 4) * .05 * move;
     const nose = p.sniff * (1 - lie) * (1 - sit) * (1 - .75 * gallop);
-    const greet = p.tilt * (1 - lie) * (1 - .8 * move);
-    const tilt = -greet * (.29 + .06 * Math.sin(this.time * 6));
-    this._turn('cuello', p.sit * .62 + nose * 1.04 + p.lie * (this.sleeping ? .89 : .2) + nod + this._headPitch * .5 - .12 * greet,
+    const greet = p.tilt * (1 - lie) * (1 - .8 * move) * (1 - (this._pet?.weight ?? 0));
+    const tilt = -greet * (.29 + .06 * Math.sin(this.time * 6)) - (this._pet?.side ?? 0) * .1 * stroke;
+    this._turn('cuello', p.sit * .62 + nose * 1.04 + p.lie * (this.sleeping ? .91 : .2) + nod + this._headPitch * .5 - .12 * greet + duck + .49 * brace,
       this._headYaw * .6);
-    this._turn('cabeza', nose * (.46 + .095 * Math.sin(this.time * 16)) - (this.sleeping ? .205 : 0) * lie +
-      this._headPitch * .5 - .2 * p.ears - .11 * greet,
+    this._turn('cabeza', nose * (.46 + .095 * Math.sin(this.time * 16)) - (this.sleeping ? .115 : 0) * lie +
+      this._headPitch * .5 - .2 * p.ears - .11 * greet - .82 * duck - .20 * brace,
       this._headYaw * .4 + nose * .19 * Math.sin(this.time * 6), tilt + Math.sin(this.time * 1.3) * .06 * (1 - move) * (1 - lie));
 
     // La izquierda es la oreja caída. Sigue más el trote, mientras que la
     // derecha se orienta hacia el ruido y se sacude de vez en cuando.
     const flop = Math.sin(this._phase * Math.PI * 4 + .8) * .25 * move;
     const flick = Math.max(0, Math.sin(this.time * 1.54)) ** 24 * Math.sin(this.time * 32) * (1 - lie);
-    this._turn('oreja_L', flop - p.ears * .5, -.2 * greet, p.ears * .4 - flop * .3 - .22 * greet);
-    this._turn('oreja_R', flop * .44 - p.ears * .4, this._headYaw * .3, .23 * flick - .31 * p.ears + .16 * greet);
+    const fold = THREE.MathUtils.smoothstep(this._pet?.weight ?? 0, .14, .62);
+    this._turn('oreja_L', flop - p.ears * .5, -.2 * greet + .3 * fold + .62 * brace, p.ears * .4 - flop * .3 - .22 * greet - .77 * flinch);
+    this._turn('oreja_R', flop * .44 - p.ears * .4, this._headYaw * .3 - .6 * fold - .74 * brace,
+      .23 * flick - .31 * p.ears + .16 * greet + .99 * fold + 1.13 * flinch);
 
     // La fase continúa al cambiar de ánimo, incluso después de horas de partida.
-    const joy = Math.max(this._happy, greet);
+    const joy = Math.max(this._happy, greet, touch);
     const mood = (this.isFriend ? .31 + .13 * Math.sin(this.time * 1.45) + joy * .57 : .2 + joy * .48)
-      * (1 - .7 * p.ears) * (1 - lie);
+      * (1 - .7 * p.ears) * (1 - lie) * (1 - .9 * watch);
     const rate = (this.isFriend ? 8 : 4) + joy * 10;
     this._tailPhase = (this._tailPhase + dt * rate) % (Math.PI * 2);
     // Al echarse recoge la punta blanca por fuera del muslo y la deja en el suelo.
-    this._turn('cola_1', -.25 - .84 * lie, Math.sin(this._tailPhase) * mood * .6 + .44 * lie - turn * .22, -.33 * lie);
-    this._turn('cola_2', -.90 * lie, Math.sin(this._tailPhase - .6) * mood * .7 + .52 * lie, .19 * lie);
-    this._turn('cola_3', -.85 * lie, Math.sin(this._tailPhase - 1.2) * mood * .8 + 1.72 * lie, -.95 * lie);
-    this._stride.apply(this._phase, blend.offsets, stride, move, this.navigation?.district, this.state !== 'idle');
+    const tuck = watch * (1 - lie) * (1 - sit);
+    this._turn('cola_1', -.25 - .84 * lie - .68 * tuck, Math.sin(this._tailPhase) * mood * .6 + .44 * lie - turn * .22, -.33 * lie);
+    this._turn('cola_2', -.90 * lie - 1.03 * tuck, Math.sin(this._tailPhase - .6) * mood * .7 + .52 * lie, .19 * lie);
+    this._turn('cola_3', -.85 * lie - .59 * tuck, Math.sin(this._tailPhase - 1.2) * mood * .8 + 1.72 * lie, -.95 * lie);
+    this._stride.apply(this._phase, blend.offsets, stride, move, this.navigation?.district, this.state !== 'idle', brace, backstep);
   }
 
   destroy() {
+    this._alarm = null;
+    if (this._pet) this._pet = this._pet.release();
     this._destroyed = true;
     this._ride.reset(true);
     this.scene.remove(this.group);
@@ -548,6 +600,8 @@ export class Dog {
   }
 
   resetNear(position) {
+    this._alarm = null;
+    if (this._pet) this._pet = this._pet.release();
     const wasTraveling = !!this._ride.car;
     this._ride.reset();
     const height = position.y;
@@ -585,7 +639,7 @@ export class Dog {
   }
 
   samplePawContacts(out) {
-    if (!this.riding) this._stride?.samplePawContacts(out);
+    if (!this.riding) this._stride?.samplePawContacts(out, this._posture.lie);
   }
 }
 

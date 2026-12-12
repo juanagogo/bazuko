@@ -112,7 +112,7 @@ export class DogTrail {
     return this.route[0];
   }
 
-  advance(dog, dt, goal, speed, gap, traffic) {
+  advance(dog, dt, goal, speed, gap, traffic, backstep = false) {
     const { position: pos, navigation: nav, group, _posture } = dog;
     this.waitFor = null;
     this.bend *= Math.exp(-9 * dt);
@@ -122,7 +122,9 @@ export class DogTrail {
       this.retry = 0;
       return 0;
     }
-    const target = this.waypoint(dt, pos, goal, nav, gap);
+    // El retroceso ya comprobó el segmento entero. Un rodeo automático
+    // podría volver a meterlo entre las personas de las que se aparta.
+    const target = backstep ? goal : this.waypoint(dt, pos, goal, nav, gap);
     if (!target) { this.pace = 0; return 0; }
     const delta = this.delta.copy(target).sub(pos).setY(0);
     const remaining = delta.length();
@@ -137,7 +139,7 @@ export class DogTrail {
       const distance = cruce(pos, delta.x, delta.z, speed, bus, bus.speed, true);
       if (distance < margin) { margin = distance; this.waitFor = bus.position; }
     }
-    const diff = Math.atan2(delta.x, delta.z) - group.rotation.y;
+    const diff = Math.atan2(delta.x, delta.z) + (backstep ? Math.PI : 0) - group.rotation.y;
     const turn = Math.atan2(Math.sin(diff), Math.cos(diff));
     const yaw = clamp(turn * -Math.expm1(-11 * dt), -7 * dt, 7 * dt);
     if (margin > .025) {

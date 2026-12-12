@@ -29,13 +29,13 @@ function soleVertices(mesh) {
       if (height < end.min) { end.min = height; end.index = index; }
     }
   }
-  return new Set(ends.flat().map(end => end.index).filter(index => index >= 0));
+  return ends.map(sole => new Set(sole.map(end => end.index).filter(index => index >= 0)));
 }
 
 /** Apoyo de ambos pies en el espacio del personaje, tras mezclar el paso y su estilo. */
 export function createGaitGroundContact(root, hips, meshes) {
   const transforms = new Map([[root, new Matrix4()]]);
-  const chain = [], vertices = [];
+  const chain = [], vertices = [[], []];
   const local = new Matrix4();
   function transform(bone) {
     if (transforms.has(bone)) return transforms.get(bone);
@@ -47,7 +47,8 @@ export function createGaitGroundContact(root, hips, meshes) {
   }
   for (const mesh of meshes) {
     const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
-    for (const index of soleVertices(mesh)) {
+    const soles = soleVertices(mesh);
+    for (let side = 0; side < 2; side++) for (const index of soles[side]) {
       const vertex = [];
       const bind = new Vector3().fromBufferAttribute(position, index).applyMatrix4(mesh.bindMatrix);
       for (let j = 0; j < 4; j++) {
@@ -57,7 +58,7 @@ export function createGaitGroundContact(root, hips, meshes) {
         const point = bind.clone().applyMatrix4(mesh.skeleton.boneInverses[joint]).multiplyScalar(weight);
         vertex.push({ point, weight, matrix: transform(mesh.skeleton.bones[joint]) });
       }
-      vertices.push(vertex);
+      vertices[side].push(vertex);
     }
   }
   let savedY = null;
@@ -66,7 +67,7 @@ export function createGaitGroundContact(root, hips, meshes) {
       if (savedY !== null) hips.position.y = savedY;
       savedY = null;
     },
-    apply(enabled) {
+    apply(enabled, supports = null) {
       this.restore();
       if (!enabled) return;
       // El paso solo necesita la cadena cadera–pie; no actualiza matrices del mundo ni las prendas.
@@ -74,13 +75,16 @@ export function createGaitGroundContact(root, hips, meshes) {
         matrix.multiplyMatrices(parent, local.compose(bone.position, bone.quaternion, bone.scale));
       }
       let min = Infinity;
-      for (const vertex of vertices) {
-        let y = 0;
-        for (const { point, weight, matrix } of vertex) {
-          const e = matrix.elements;
-          y += e[1] * point.x + e[5] * point.y + e[9] * point.z + e[13] * weight;
+      for (let side = 0; side < 2; side++) {
+        const floor = supports?.[side].floor ?? 0;
+        for (const vertex of vertices[side]) {
+          let y = -floor;
+          for (const { point, weight, matrix } of vertex) {
+            const e = matrix.elements;
+            y += e[1] * point.x + e[5] * point.y + e[9] * point.z + e[13] * weight;
+          }
+          min = Math.min(y, min);
         }
-        min = Math.min(y, min);
       }
       // Un margen de 4 mm cubre la piel entre los puntos muestreados. Las fases de vuelo quedan libres.
       if (min < .004) {

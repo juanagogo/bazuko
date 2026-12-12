@@ -67,6 +67,12 @@ export class BicyclePose {
   restore() {
     if (!this.active) return;
     this.active = false;
+    if (this.boarding) {
+      const { frame, scale, fit } = this.boarding;
+      frame.scale.copy(scale);
+      fit.setLayers(false);
+      this.boarding = null;
+    }
     if (this.handContact) for (const prop of this.handProps) prop.mesh.visible = prop.visible;
     this.handContact = false;
     for (const { bone, previous } of this.slots) bone.quaternion.copy(previous);
@@ -123,19 +129,29 @@ export class BicyclePose {
       prop.visible = prop.mesh.visible;
       if (prop.side === 'right' ? right : left) prop.mesh.visible = false;
     }
-    if (!basket && right && this.legs[1].shoulder) {
+    const grip = right ?? left;
+    const arm = this.legs[right ? 1 : 0];
+    // El personaje ligero tiene una cabeza ancha. Adelanta la cadera para
+    // conservar el alcance de la mano sin acercar tanto la frente al vidrio.
+    const pitch = this.short && !basket ? Math.min(this.wideBrim ? -.25 : .04, lean) : lean;
+    if (!basket && grip && arm.shoulder) {
       // Ante una puerta baja el adulto flexiona las piernas conservando el apoyo de ambos zapatos.
-      const height = this.legs[1].shoulder.getWorldPosition(this.shoulder).y - right.y;
+      const height = arm.shoulder.getWorldPosition(this.shoulder).y - grip.y;
       const drop = Math.min(.16, Math.max(0, (height - .38) * .55)) * weight;
-      if (drop > .001) {
+      if (drop > .001 || pitch !== lean) {
         for (const leg of this.legs) leg.foot?.getWorldPosition(leg.planted);
-        action._raiseHips(-drop);
+        if (pitch !== lean) {
+          const length = arm.shoulder.position.y * action.frame.getWorldScale(this.scale).y;
+          const reach = length * (Math.sin(lean * weight) - Math.sin(pitch * weight));
+          const dy = length * (Math.cos(lean * weight) - Math.cos(pitch * weight));
+          action._shiftHips(action._forward.x * reach, dy - drop, action._forward.z * reach);
+        } else action._raiseHips(-drop);
         for (const leg of this.legs) if (leg.foot) action._legTo(leg, leg.planted.y, 1, 0, leg.planted);
       }
     }
     const spine = j.lowerSpine ?? j.spine;
     if (spine) {
-      this.lean.setFromAxisAngle(action._side, lean * weight);
+      this.lean.setFromAxisAngle(action._side, pitch * weight);
       this.orient(spine, spine.getWorldQuaternion(this.worldQ).premultiply(this.lean));
     }
     for (const leg of this.legs) {

@@ -1,5 +1,6 @@
-import { Quaternion, Vector3 } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import { CARJACK } from './CarjackSystem.js';
+import { restitucionParqueado } from './EmpujeParqueados.js';
 import { contactoCarro, frenarTrafico, impulsoNormal, MIN_ABOLLADURA, UMBRAL_FRENADA } from './impactoCarro.js';
 import { alturaPorTrayecto, apoyarCarroAlBajar, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { EntornoCarroFisico, GRUPO_CHASIS, GRUPO_SOLIDO, RAYO_RUEDA } from './EntornoCarroFisico.js';
@@ -9,9 +10,14 @@ export const MAX_PASOS = 6;
 const MASA = 1150;
 const GRAVEDAD = 9.81;
 const ALTURA_MASA = .50;
+const ALTO_CHASIS = 1.14;
+const SUBIDA_CAJA = .31;
 const REPOSO = .27;
 const RIGIDEZ = 34;
 const AGARRE = 2.4;
+// Cerca de la tangencia un solo vértice de la caja redondeada puede recibir
+// todo el impulso y torcer un alcance centrado. 2 cm dejan apoyar ambas esquinas.
+const CONTACTO_MAXIMO = .02;
 const VERTICAL = { x: 0, y: 1, z: 0 };
 const CERO = { x: 0, y: 0, z: 0 };
 const IDENTIDAD = { x: 0, y: 0, z: 0, w: 1 };
@@ -51,6 +57,14 @@ class CarroFisico {
       this.lineal = new Vector3();
       this.angular = new Vector3();
       this.angularAnterior = new Vector3();
+      this.ejesContacto = new Matrix4();
+      this.margenContacto = new Vector3();
+      this.solidosProximos = [];
+      this.reunirSolido = collider => {
+        const entrada = this.entorno.porCollider.get(collider.handle);
+        if (entrada && !entrada.isBus && !entrada.vehicle?.traffic) this.solidosProximos.push(collider);
+        return true;
+      };
       this.ruedas = huellaRuedas(this.carro);
       for (const rueda of this.ruedas) {
         rueda.alturaAnclaje = rueda.radio + REPOSO - GRAVEDAD / (4 * RIGIDEZ);
@@ -76,7 +90,7 @@ class CarroFisico {
   }
 
   _crearChasis(rapier, velocidad) {
-    const largo = this.carro.length, ancho = this.carro.width, alto = 1.14;
+    const largo = this.carro.length, ancho = this.carro.width, alto = ALTO_CHASIS;
     const inercia = { x: MASA * (ancho ** 2 + alto ** 2) / 12,
       y: MASA * (largo ** 2 + ancho ** 2) / 12, z: MASA * (largo ** 2 + alto ** 2) / 12 };
     const rumbo = this.carro.group.rotation.y;
@@ -89,7 +103,7 @@ class CarroFisico {
     this.chasis = this.mundo.createRigidBody(cuerpo);
     const borde = .065;
     const caja = rapier.ColliderDesc.roundCuboid(largo / 2 - borde, alto / 2 - borde, ancho / 2 - borde, borde)
-      .setTranslation(0, .31, 0).setDensity(0).setRestitution(.16).setFriction(.26).setCollisionGroups(GRUPO_CHASIS);
+      .setTranslation(0, SUBIDA_CAJA, 0).setDensity(0).setRestitution(.16).setFriction(.26).setCollisionGroups(GRUPO_CHASIS);
     this.caja = this.mundo.createCollider(caja, this.chasis);
     this.chasis.recomputeMassPropertiesFromColliders();
     this.vehiculo = this.mundo.createVehicleController(this.chasis);
@@ -231,10 +245,26 @@ class CarroFisico {
       });
     });
     const { contacto, golpe } = this.estado;
-    if (contacto === anterior || !contacto?.otro || golpe < UMBRAL_FRENADA) return;
+    if (contacto === anterior || !contacto?.otro) return;
+    const { nx, nz } = contacto;
+    const restitucion = restitucionParqueado(this.sistema, contacto.otro);
+    if (restitucion !== null) {
+      // El estacionado es un sólido fijo durante este paso. Quitar solo el
+      // exceso de rebote en la normal conserva el roce, el giro y los muelles.
+      const entrada = -(vx * nx + vz * nz);
+      if (entrada <= 0) return;
+      const limite = impulsoNormal(entrada, Math.hypot(vx, vz), 0, restitucion);
+      const exceso = (this.lineal.x - vx) * nx + (this.lineal.z - vz) * nz - limite;
+      if (exceso > 0) {
+        this.lineal.x -= nx * exceso;
+        this.lineal.z -= nz * exceso;
+        this.chasis.setLinvel(this.lineal, true);
+      }
+      return;
+    }
+    if (golpe < UMBRAL_FRENADA) return;
     const vecino = this.sistema.traficoCercano.porCarro.get(contacto.otro);
     if (!vecino) return;
-    const { nx, nz } = contacto;
     const avance = vecino.x * nx + vecino.z * nz;
     // Rapier trata al tráfico cinemático como una pared de masa infinita.
     // Al recibir un alcance, limitar el empujón y su par sin frenar la tangente.
@@ -250,6 +280,47 @@ class CarroFisico {
       }
     }
     frenarTrafico(this.sistema, contacto, golpe);
+  }
+
+  // A 54 km/h caben 25 cm entre dos consultas del solver. El CCD evita
+  // atravesar el muro, pero puede publicar ese último avance dentro de él.
+  // Recortar solo ese avance. El siguiente paso conserva las velocidades,
+  // el giro y el impulso con que Rapier calcula el daño y el deslizamiento.
+  _limitarEntrada() {
+    const p = this.centro, dx = p.x - this.centroAnterior.x, dz = p.z - this.centroAnterior.z;
+    const distancia2 = dx * dx + dz * dz;
+    if (distancia2 < .03 ** 2 || !this.entorno.porCollider.size) return;
+    // La envolvente orientada con el chasis evita consultas a los postes
+    // del andén y sigue cubriendo las esquinas en pendiente y en curva.
+    const m = this.ejesContacto.makeRotationFromQuaternion(this.rotacion).elements;
+    const a = this.carro.length / 2, b = ALTO_CHASIS / 2 + SUBIDA_CAJA, c = this.carro.width / 2;
+    this.margenContacto.set(
+      a * Math.abs(m[0]) + b * Math.abs(m[4]) + c * Math.abs(m[8]),
+      a * Math.abs(m[1]) + b * Math.abs(m[5]) + c * Math.abs(m[9]),
+      a * Math.abs(m[2]) + b * Math.abs(m[6]) + c * Math.abs(m[10]));
+    const cerca = this.solidosProximos;
+    this.mundo.collidersWithAabbIntersectingAabb(p, this.margenContacto, this.reunirSolido);
+    if (!cerca.length) return;
+    let primero = 1;
+    for (const otro of cerca) {
+      const contacto = otro.contactCollider(this.caja, 0);
+      if (!contacto || contacto.distance >= -CONTACTO_MAXIMO || Math.abs(contacto.normal1.y) > .17) continue;
+      // Tras cruzar una esquina la normal ya puede ser la de la puerta.
+      // Buscar cuándo tocó el parachoques, manteniendo el apoyo y el giro
+      // de este paso. Un tiempo cero es un roce previo que debe poder salir.
+      const inicio = this.caja.translation();
+      inicio.x -= dx; inicio.z -= dz;
+      const choque = otro.castShape(CERO, this.caja.shape, inicio, this.rotacion, { x: dx, y: 0, z: dz }, 0, 1, true);
+      if (choque?.time_of_impact > 0) primero = Math.min(primero, choque.time_of_impact);
+    }
+    cerca.length = 0;
+    if (primero === 1) return;
+    const quitar = 1 - primero - CONTACTO_MAXIMO / Math.sqrt(distancia2);
+    if (quitar <= 0) return;
+    p.x -= dx * quitar; p.z -= dz * quitar;
+    this.pie.x -= dx * quitar; this.pie.z -= dz * quitar;
+    this.chasis.setTranslation(p, true);
+    this.mundo.propagateModifiedBodyPositionsToColliders();
   }
 
   _paso(mandos, instante) {
@@ -270,6 +341,7 @@ class CarroFisico {
     if (this.sistema.traficoCercano.porCarro.size) this.chasis.angvel(this.angularAnterior);
     this.mundo.step();
     this._leerPose();
+    this._limitarEntrada();
     const peatones = this.sistema.pasoPeatones;
     const parte = peatones.cerca.length ? peatones.limite(x, z, fx, -fz,
       this.pie.x, this.pie.z, this.frente.x, -this.frente.z, PASO_FISICO) : 1;

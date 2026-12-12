@@ -4,7 +4,33 @@ import { MathUtils, Quaternion, Vector3 } from 'three';
 import { rotateInFrame, SALIDA_PUNO, pesoSalida } from './melee.js';
 import { CHAIN_AT } from '../data/weapons.js';
 
-const eye = new Vector3(), otra = new Vector3();
+const eye = new Vector3(), otra = new Vector3(), antebrazo = new Vector3();
+
+// Arrinconados o al cerrarse la distancia durante el aviso, la mano adelantada
+// puede quedar a la espalda del rival. En ese caso el contacto baja por el antebrazo.
+function recogerContacto(point, from, target, ancla) {
+  const dx = target.x - from.x, dz = target.z - from.z, d = Math.hypot(dx, dz);
+  if (d < .001 || d > .82) return;
+  const x = dx / d, z = dz / d;
+  const minimo = Math.max(.115, Math.min(.19, .63 * d));
+  let fondo = (point.x - from.x) * x + (point.z - from.z) * z;
+  if (fondo >= minimo) return;
+  if (ancla) {
+    const mano = ancla.name?.endsWith('Middle1') ? ancla.parent : ancla;
+    if (mano?.parent?.getWorldPosition) {
+      mano.parent.getWorldPosition(antebrazo);
+      const tramo = (antebrazo.x - point.x) * x + (antebrazo.z - point.z) * z;
+      if (tramo > .001) {
+        const k = Math.min(1, (minimo - fondo) / tramo);
+        point.lerp(antebrazo, k);
+        fondo += tramo * k;
+      }
+    }
+  }
+  point.x += x * (minimo - fondo);
+  point.z += z * (minimo - fondo);
+}
+
 export function apuntarPuno(attack, from, target) {
   if (attack?.weapon !== 'punos') return;
   if (!target?.character?.pecho || target.root?.matrixWorldAutoUpdate === false) {
@@ -21,11 +47,13 @@ export function apuntarPuno(attack, from, target) {
       der.getWorldPosition(otra);
       // El brazo adelantado cambia con la pose, la talla y el perfil del personaje.
       const dx = from.x - target.position.x, dz = from.z - target.position.z;
-      if ((otra.x - point.x) * dx + (otra.z - point.z) * dz > 0) point.copy(otra);
+      const derecha = (otra.x - point.x) * dx + (otra.z - point.z) * dz > 0;
+      if (derecha) point.copy(otra);
       point.y -= .065;
       const h = .042 / Math.hypot(dx, dz);
       point.x += h * dx;
       point.z += h * dz;
+      recogerContacto(point, from, target.position, derecha ? der : izq);
       attack.contact = point;
       return;
     }
@@ -41,6 +69,7 @@ export function apuntarPuno(attack, from, target) {
   const trim = Math.min(.4, (step === 1 ? .055 : .145) / Math.max(.001, reach));
   point.x -= dx * trim;
   point.z -= dz * trim;
+  recogerContacto(point, from, target.position);
   attack.contact = point;
 }
 
@@ -72,8 +101,9 @@ export function apoyarDefensa(pose, movement) {
     if (aviso && lado && pose.frame) {
       leg.clip.subVectors(leg.clip, pose.frame.getWorldPosition(toward));
       const paso = leg.clip.dot(forward), ancho = leg.clip.dot(side) * leg.side;
+      const apertura = leg.side * paso * (movement.guardBacking ? -lado : lado);
       leg.clip.add(toward).addScaledVector(forward, paso * (Math.sqrt(Math.max(0, 1 - lado * lado)) - 1) * aviso)
-        .addScaledVector(side, leg.side * (Math.max(.085, ancho + leg.side * paso * lado) - ancho) * aviso);
+        .addScaledVector(side, leg.side * (Math.max(.085, ancho + apertura) - ancho) * aviso);
     }
     pose._legTo(leg, leg.clip.y, 1, 0, leg.clip, 1, smooth(peso, 0, .32));
   }
@@ -109,12 +139,15 @@ export function apoyarPuno(pose, attack, speed, hands) {
     (nudillo ? nudillo.getWorldPosition(finger).distanceTo(wrist) : 0);
   const falta = shoulder.distanceTo(goal) - largo;
   const impulso = (d - .72) * .72 + (attack.step === 2 ? .09 : attack.step === 0 ? .05 : 0);
-  const amount = MathUtils.clamp(Math.max(impulso, falta), .025, .44);
+  // A corta distancia recoge el peso sobre el apoyo trasero. Dar otro paso
+  // por el mero hecho de extender la mano adelantaría la rodilla entre los dos.
+  const corto = 1 - smooth(d, .22, .54);
+  const amount = MathUtils.clamp(Math.max(impulso, falta), .025, .44) * (1 - .8 * corto);
   const salida = SALIDA_PUNO[attack.resultado];
   const cede = salida ? salida.carga * pesoSalida(attack) : 0;
-  let load = amount * base + .62 * cede;
-  const drop = (.035 + amount * amount * .73) * base;
-  const stand = 1 - smooth(speed, .25, 2), planted = (attack.pasoDado || 0) * stand;
+  let load = (amount - .067 * corto) * base + .62 * cede;
+  const drop = (.035 + amount * amount * .73 + .019 * corto) * base;
+  const stand = 1 - smooth(speed, .25, 2), planted = Math.max(attack.pasoDado || 0, corto) * stand;
   for (const foot of pose._legs) {
     if (!foot.foot) continue;
     foot.foot.getWorldPosition(foot.clip);
@@ -132,13 +165,13 @@ export function apoyarPuno(pose, attack, speed, hands) {
   pose._shiftHips(toward.x * load, -drop, toward.z * load);
   for (const foot of pose._legs) {
     if (!foot.foot) continue;
-    const plant = foot.side === 1 ? stand * (.11 + amount * .48) * (1 - (attack.pasoDado || 0)) : 0;
+    const plant = foot.side === 1 ? (stand - planted) * (.11 + amount * .48) : 0;
     foot.clip.addScaledVector(toward, plant * base);
     foot.clip.y += Math.sin(Math.PI * base) * plant * .18;
     const giro = planted + (1 - planted) * smooth(base, 0, .4);
     pose._legTo(foot, foot.clip.y, 1, 0, foot.clip, .55 + .45 * stand, giro);
   }
-  const lean = (.045 + amount * .41) * base + (attack.step === 1 ? cede * .58 : 0);
+  const lean = (.045 + amount * .41 - .083 * corto) * base + (attack.step === 1 ? cede * .58 : 0);
   const turn = MathUtils.clamp(yaw, -.83, .83) * base;
   if (j.lowerSpine || j.spine) rotateInFrame(pose.frame, j.lowerSpine ?? j.spine, lean, turn, 0);
   if (j.neck) rotateInFrame(pose.frame, j.neck, -lean * .74, yaw * .12 * base, 0);

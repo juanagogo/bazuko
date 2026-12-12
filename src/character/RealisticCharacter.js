@@ -20,7 +20,11 @@ import { workwearStyle } from './workwear.js';
 import { RECYCLER_VEST_PROFILE } from './recyclerVest.js';
 import { createCarrySack } from './carrySack.js';
 import { seatDriver } from './DriverPose.js';
+import { fitBoarding } from './BoardingPose.js';
+import { fitDogPet } from './dogPetPose.js';
 import { CaneMotion } from './CaneMotion.js';
+import { STREET_CANE_GRIP } from './streetCane.js';
+import { PedestrianPose } from './PedestrianPose.js';
 import { attachAccessories, attachStreetProps, attachWeapon, FAR_ACCESSORIES, findBone, isStreetProp, placeInHold, swayStreetProps } from './props.js';
 import { garmentAllowed, normalizeTalla } from './archetypes.js';
 import { attachCigaretteToHand, emberGlow } from './smoking.js';
@@ -37,6 +41,8 @@ import { BicyclePose, bicycleGrips } from './bicyclePose.js';
 import { airborneStrideRate, nextFootfall } from './jumpMotion.js';
 import { BodyLanguage } from './BodyLanguage.js';
 import { bakeStances } from './stances.js';
+import { benchStanceName, benchSupportFor } from './benchSupport.js';
+import { streetRest } from './streetRest.js';
 import { preparePlayback, blendAnimationWeights, HipBlend, PedestrianPlayback } from './AnimationPlayback.js';
 import { shareImages } from './sharedImages.js';
 import { shareSkeletons } from './sharedSkeleton.js';
@@ -191,7 +197,7 @@ function combatClipsForBody(id, body) {
 function stancesForBody(bodyId, bodyGltf) {
   if (!stanceCache.has(bodyId)) {
     let library = null;
-    try { library = bakeStances(bodyGltf.scene, gaitSourceCache.get(bodyId)?.standing ?? null); }
+    try { library = bakeStances(bodyGltf.scene, gaitSourceCache.get(bodyId)?.standing ?? null, bodyId); }
     catch (error) { console.warn('No se pudieron hornear las posturas de este cuerpo.', error); }
     stanceCache.set(bodyId, library);
   }
@@ -398,7 +404,8 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   const curlRelief = curls && civilian && !parts.some(part => part.cat === 'cabeza') &&
     !real.accesorios?.some(item => item.id === 'casco') &&
     !look.accesorios?.some(id => id === 'gorra' || id === 'pasamontanas');
-  const streetOptions = { frame: createStreetFrame(root, bones, bodyMesh), wear, seed: streetMaterialSeed(look), detailTexture, civilian };
+  const streetOptions = { frame: createStreetFrame(root, bones, bodyMesh), wear, seed: streetMaterialSeed(look),
+    detailTexture, civilian, vecino: look.acabadoVecino };
   if (bodyMesh) {
     streetSkinColor(look.piel, body.id, bodyMesh.material.color);
     applyStreetMaterial(bodyMesh.material, bodyMesh, {
@@ -487,7 +494,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   }
   const stanceLibrary = stancesForBody(body.id, bodyGltf);
   // Lo que carga la gente de la calle: de lejos solo lo que se nota.
-  const streetProps = attachStreetProps(root, bones, (real.accesorios ?? []).filter((item) => !useLod || FAR_ACCESSORIES.has(item.id)), stanceLibrary?.holds, real.sexo);
+  const streetProps = attachStreetProps(root, bones, (real.accesorios ?? []).filter((item) => !useLod || FAR_ACCESSORIES.has(item.id)), stanceLibrary?.holds, real.sexo, real);
   const cane = caneGrip(streetProps, stanceLibrary?.holds);
   const bodySource = bodyMesh && (bodyGltf.scene.getObjectByName(bodyMesh.name)?.geometry ?? bodyMesh.geometry);
   if (bodyMesh) hideCovered(bodyMesh, bodySource.index, hidden, !!useLod);
@@ -507,9 +514,10 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
 
   shareSkeletons(root);
   const mixer = new THREE.AnimationMixer(root);
+  const rest = civilian && !acabadoCivil ? streetRest(clips, bones, real, stanceLibrary) : null;
   const actions = {};
   for (const [name, clip] of Object.entries(clips)) {
-    actions[name] = mixer.clipAction(clip);
+    actions[name] = mixer.clipAction(rest?.[name] ?? clip);
     if (['comer', 'beber', 'lanzar', 'saludo'].includes(name)) {
       actions[name].setLoop(THREE.LoopOnce, 1);
       actions[name].clampWhenFinished = true;
@@ -544,7 +552,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   const hipBlend = mixamoPreview || !hipBone ? null : new HipBlend(actions, hipBone);
   const groundContact = mixamoPreview ? new MixamoGroundContact(root)
     : hipBone && clips.walk?.userData.gait ? createGaitGroundContact(root, hipBone, soles) : null;
-  const bodyLanguage = stanceLibrary ? new BodyLanguage(bones, stanceLibrary, { lod, seed, lean: clips.walk?.userData.lean ?? 0 }) : null;
+  const bodyLanguage = stanceLibrary ? new BodyLanguage(bones, rest?.library ?? stanceLibrary, { lod, seed, lean: clips.walk?.userData.lean ?? 0 }) : null;
   // Cada uno empieza en otro punto del paso: dos que salen juntos no marchan al compás. El banco de revisión empieza siempre en su primer cuadro.
   return { root, bones, mixer, actions, real, face, ownedGeometries, hygieneDirt: streetOptions.frame.hygieneDirt, bodySource: bodyGltf.scene, holds: stanceLibrary?.holds ?? null, streetProps, cane, accessories, carrySack, secondaryMotion, actionPose, combatClips, conversationGaze, bicyclePose, groundContact, hipBlend, bodyLanguage, swaying: streetProps.filter((mesh) => mesh.userData.sway), playback: {}, phase: mixamoPreview ? 0 : seed % 1, runShare: 0 };
 }
@@ -553,7 +561,13 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
 function caneGrip(props, holds) {
   const mesh = props.find(prop => prop.name === 'prop-baston-calle');
   const walk = holds?.['cargar-derecha'], run = holds?.['baston-correr'];
-  return mesh && walk && run ? new CaneMotion(mesh, walk, run) : null;
+  if (!mesh || !walk || !run) return null;
+  // El marco de correr tiene +X hacia la palma y +Z hacia los dedos.
+  // Centrar la curva en el puño para que el palo pivote dentro de la mano.
+  const grip = new THREE.Vector3(.024, -.015, .068).applyQuaternion(run.quaternion);
+  const arc = new THREE.Vector3(...STREET_CANE_GRIP).multiply(mesh.scale).applyQuaternion(walk.quaternion);
+  mesh.position.copy(grip).sub(arc);
+  return new CaneMotion(mesh, { ...walk, position: mesh.position.clone() }, run);
 }
 
 /** Solo recursos de instancia; los modelos y texturas del banco siguen compartidos. */
@@ -801,6 +815,8 @@ export async function createRealisticCharacter(look = {}, {
       if (inst.weapon) inst.weapon.object.visible = false;
     },
     carryGripCenter(target) { return inst?.bicyclePose?.carryGripCenter(target) ?? null; },
+    fitBoarding(transition, progress) { fitBoarding(inst?.bicyclePose, transition, progress, inst); },
+    fitDogPet(contact) { fitDogPet(inst?.bicyclePose, contact); },
     clearHandContact() { if (inst?.bicyclePose?.handContact) inst.bicyclePose.restore(); },
     fitHandContact(contact) {
       if (!inst?.bicyclePose) return;
@@ -872,18 +888,35 @@ export async function createRealisticCharacter(look = {}, {
         inst.pedestrianPlayback?.reset(weights[LOCOMOTION]);
       }
       const k = animationDamping(gaitDt, 8);
+      const freeToWalk = !handsBlocked && !action && !attack && !guarding && !ko && !rising && !bench && !poses && !point;
+      const streetPose = pedestrianMotion?.pose && freeToWalk ? pedestrianMotion : null;
       // Caminar y correr comparten fase; su mezcla depende de la velocidad para que los pies no deslicen.
       // Con tres pasos (el del jugador) `runShare` va de 0 a 2: andar, trote y correr.
       const trot = a.trote?.getClip().userData.locomotion;
-      let stepFoot = 0;
+      let stepFoot = 0, strideRate = 0;
       if (locomotion) {
         const blend = sourceCadence ? { run: running && a.run ? 1 : 0 } : trot ? { run: gaitStage(gaitSpeed, locomotion, trot) } : locomotionBlend(gaitSpeed, locomotion);
-        inst.runShare += (blend.run - inst.runShare) * k;
+        // Los peatones pueden acortar y aligerar el apoyo al apurarse. La zancada se mide
+        // para esa mezcla real, sin adelantar el reloj ni mover la raíz para simular velocidad.
+        const jog = streetPose?.jog && walking && a.run ? streetPose.jog : 0;
+        inst.runShare += (Math.max(jog, blend.run) - inst.runShare) * k;
         // La cadencia corresponde al reparto suavizado, no al reparto futuro: evita
         // que el pie patine mientras se acelera de caminar a correr (o al frenar).
         let rate = sourceCadence
           ? (gaitSpeed < .15 ? 0 : 1 / THREE.MathUtils.lerp(locomotion.walkDuration, locomotion.runDuration ?? locomotion.walkDuration, inst.runShare))
           : trot ? stageRate(gaitSpeed, locomotion, trot, inst.runShare) : locomotionRate(gaitSpeed, locomotion, inst.runShare);
+        if (streetPose?.shorten > .002 && walking) rate /= 1 - streetPose.shorten;
+        if (streetPose?.sideRate && pedestrianMotion.elapsed > 0) {
+          if (streetPose.lead && weights[LOCOMOTION] < .08) inst.phase = streetPose.lead > 0 ? .5 : 0;
+          if (walking) {
+            rate = Math.max(rate, streetPose.sideRate);
+            // Un último tramo de pocos milímetros al llegar a una baldosa acorta
+            // el avance de fase, pero no ensancha la zancada de ese único cuadro.
+            const prior = streetPose.cadence || rate;
+            streetPose.cadence = prior + (rate - prior) * -Math.expm1(-gaitDt * 29);
+          }
+          strideRate = streetPose.cadence || streetPose.sideRate;
+        }
         if (airborne) {
           const aligned = !!a.walk.getClip().userData.gait;
           rate = airborneStrideRate(rate, inst.phase, movement.timeToGround, dt, aligned, movement.verticalVelocity, movement.launchSpeed > 0);
@@ -918,6 +951,7 @@ export async function createRealisticCharacter(look = {}, {
       inst.groundContact?.restore();
       inst.combatPose?.restore();
       inst.actionPose.restore();
+      inst.pedestrianPose?.restore();
       inst.secondaryMotion?.restore();
       inst.bodyLanguage?.restore();
       inst.hipBlend?.restore();
@@ -925,13 +959,13 @@ export async function createRealisticCharacter(look = {}, {
       inst.hipBlend?.apply(weights);
       // Lo que no es un paso ni un reposo es dueño del cuerpo o de las manos: la capa se retira.
       if (!inst.bodyLanguage) group.rotation.x = -ko * Math.PI / 2; // sin posturas horneadas, al menos se acuesta
-      const portalBench = bench?.portal && (inst.real.calzado === 'zapatos' ? 'portal-cuero' : 'portal');
-      const benchStance = portalBench ? `banca-${portalBench}` : 'banca';
+      const support = bench ? benchSupportFor(inst.real, bench.portal, inst.bodyLanguage?.library?.knockout?.benchExit) : 'parque';
+      const benchStance = benchStanceName(support);
       inst.bodyLanguage?.apply(dt, {
         stance: stance === 'banca' ? benchStance : stance,
         koFrom: koFrom === 'banca' ? benchStance : koFrom,
         style, stanceWeight, ko, koRising, koPlan, rising, poses, speed: gaitSpeed, phase: inst.phase,
-        benchRise: bench?.rise, benchSupport: portalBench || 'parque',
+        benchRise: bench?.rise, benchSupport: support,
         blocked: handsBlocked || target === action || poseAction,
         handsBusy: !!attack || guarding || action === 'golpear' || pipeAllowed || !!point || (smokeAllowed && !!smoke)
       });
@@ -940,6 +974,13 @@ export async function createRealisticCharacter(look = {}, {
         turnInPlace: !!pedestrian && !(inst.bodyLanguage?.hipWeight > .25),
         action: handsBlocked || attack || guarding || smoke || pipeAllowed || point ? 'gesture' : action
       });
+      const bag = andar && !acabadoCivil && freeToWalk && style?.carry === 'izquierda' && inst.real.sexo === 'mujer'
+        && inst.real.ropa === 'saco' && inst.bodyLanguage?.carryWeight;
+      if (streetPose || bag) {
+        const pose = inst.pedestrianPose ??= new PedestrianPose(inst.actionPose.joints, inst.bodySource, inst.real.calzado);
+        if (streetPose) pose.apply(streetPose, inst.phase, strideRate, group.scale);
+        if (bag) pose.roomForBag(inst.bodyLanguage, strideRate ? streetPose.side * streetPose.shuffle : 0);
+      }
       // Un saludo o descanso horneado es dueño de la pose; no sumar encima el
       // gesto procedural. Las acciones sin clip conservan su capa identificable.
       const overlayAction = previewClip && target === action ? 'clip' : action;
@@ -955,13 +996,14 @@ export async function createRealisticCharacter(look = {}, {
       const contact = fists && attack.contact && hipLow < .05 && apoyarPuno(inst.actionPose, attack, speed);
       const onFoot = (!action || action === 'golpear') && !handsBlocked && !hipLow && !ko && !koRising && !bench && !rising && !inst.actionPose.sleep?.weight
         && weights.idle + weights[LOCOMOTION] >= 1 - 1e-7;
-      inst.groundContact?.apply(!detached && (isMixamoProfile(profile.id) || onFoot));
+      inst.groundContact?.apply(!detached && (isMixamoProfile(profile.id) || onFoot), inst.pedestrianPose?.support);
       if (stepSupport) inst.actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
       if (contact) ajustarNudillos(inst.actionPose, attack, contact);
       if (inst.weapon?.object.visible) inst.weaponGrip?.apply();
       inst.conversationGaze?.update(dt, conversationEye, !(ko || rising || running || attack || smoke || pipeAllowed || point || action || handsBlocked), conversationNod);
       inst.face?.update(dt, inst.conversationGaze, glance, action === 'dormir' || stance === 'dormido' || ko > .42,
-        startle, poseHit && (actionProgress ?? 0) < .55, speaking || stance === 'hablar', running, action === 'saludo');
+        startle, poseHit && (actionProgress ?? 0) < .55, speaking || stance === 'hablar', running,
+        action === 'saludo' || !!movement.reply?.smile);
       inst.cigarette?.setGlow(emberGlow(smokeAllowed ? smoke?.puff : null));
       if (pipeAllowed) inst.basucoProps?.update(pipeT);
       inst.accessories?.update();

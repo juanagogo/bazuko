@@ -240,6 +240,7 @@ export class AudioSystem {
     this._removeUnlock = () => { eventTarget?.removeEventListener('click', unlock); eventTarget?.removeEventListener('keydown', unlock); };
     this._visibilityChanged = () => {
       if (globalThis.document?.hidden) {
+        this._activeTransit?.stop(true);
         this.vocesMundo.cerrarJibaro();
         this.setPaused(true);
       }
@@ -295,13 +296,16 @@ export class AudioSystem {
   _voiceActive() { return this.vehicles.externalVoiceActive() || this.vehicles.remarkPlaying(); }
 
   _syncRoad() {
-    this.vehicles.setRoadEnabled(!this.muted && this.volume > 0 && this.mix.traffic > 0);
+    const enabled = !this.muted && this.volume > 0 && this.mix.traffic > 0;
+    if (!enabled) this._activeTransit?.stop(true);
+    this.vehicles.setRoadEnabled(enabled);
   }
 
   /** Ajusta los bucles que no se recalculan cada cuadro (ambiente y lluvia). */
   _applyLevels(force = false) {
     this.vehicles.levels.traffic = this._level('traffic');
     this.vehicles.levels.voices = this._level('voices');
+    if (this._transitBus && force) this._transitBus.gain.value = this._paused ? this.vehicles.levels.traffic : 0;
     if (this._trafficBus && this._trafficLevel !== this.vehicles.levels.traffic) {
       this._trafficLevel = this.vehicles.levels.traffic;
       this._trafficBus.gain.value = this._paused ? 0 : this._trafficLevel;
@@ -314,7 +318,7 @@ export class AudioSystem {
     if (!force && Math.abs(ambient - (this._appliedAmbient ?? -1)) < .002) return;
     this._appliedAmbient = ambient;
     if (this._ambientId !== undefined) this.sounds.ambient.volume(this._baseVolume.get(this.sounds.ambient) * ambient, this._ambientId);
-    if (this._rainId !== undefined) this.sounds.rain.volume(this._baseVolume.get(this.sounds.rain) * ambient, this._rainId);
+    this._applyRainLevel(ambient);
   }
   _applySettings(guardar = true) {
     this.howler.volume(this.muted ? 0 : this.volume);
@@ -395,6 +399,16 @@ export class AudioSystem {
       return this._doorAudio.play(fx, car, action, this._listenerPosition, this.vehicles?.camera);
     } catch { return false; } // Un dispositivo sin audio no interrumpe la entrada al carro.
   }
+
+  playCarStart(car) {
+    if (!car?.vehicle?.model || this._paused || !this.vehicles.road?.enabled || globalThis.document?.hidden) return false;
+    try {
+      const fx = this._fx('traffic');
+      return !!fx && this.vehicles.starter.play(fx, car);
+    } catch { return false; }
+  }
+
+  stopCarStart() { this.vehicles.starter?.stop(); }
 
   playCarAlarm(car) {
     const sound = this.sounds.carAlarm;
@@ -537,7 +551,7 @@ export class AudioSystem {
       if (this._rainId !== undefined && sound.playing(this._rainId)) sound.pause(this._rainId);
     } else if (sound.state() === 'loaded' && (this._rainId === undefined || !sound.playing(this._rainId))) {
       this._rainId = sound.play(this._rainId);
-      sound.volume(this._baseVolume.get(sound) * this._level('ambient'), this._rainId);
+      this._applyRainLevel(this._level('ambient'));
     }
   }
 
@@ -553,6 +567,11 @@ export class AudioSystem {
   setPaused(paused) {
     if (this._paused === paused) return;
     this._paused = paused;
+    if (!paused) {
+      this._activeTransit?.stop(true);
+      const bus = this._transitBus;
+      if (bus && !(this._transitReleaseAt > bus.context.currentTime)) bus.gain.value = 0;
+    }
     if (this._effectsBus) this._effectsBus.gain.value = paused ? 0 : this._level('effects');
     if (this._trafficBus) this._trafficBus.gain.value = paused ? 0 : this._level('traffic');
     this._syncRain();
@@ -622,6 +641,9 @@ export class AudioSystem {
   }
 
   dispose() {
+    this._activeTransit?.stop(true);
+    this._transitBus?.disconnect();
+    this._transitBus = null;
     this._feet.dispose();
     this._doorAudio?.stop();
     this._doorAudio = null;
@@ -648,11 +670,21 @@ export class AudioSystem {
   /** ===== Efectos Procedurales (Web Audio) ===== */
 
   /** Contexto activo para efectos sintetizados; pasan por el volumen maestro y callan en pausa. */
-  _fx(category = 'effects') {
-    if (this._paused || this.muted || typeof window === 'undefined') return null;
+  _fx(category = 'effects', scene = null) {
+    // Solo la ventanilla usa Tráfico en pausa. Su canal independiente deja
+    // en cero los motores y las colas de efectos de la calle.
+    const transit = scene === 'transit' && category === 'traffic';
+    if ((transit ? !this._paused : this._paused) || this.muted || typeof window === 'undefined') return null;
+    if (transit && (!this.volume || !this.mix.traffic || globalThis.document?.hidden)) return null;
     const ctx = this.howler.ctx;
     if (!ctx || ctx.state !== 'running' || !this.howler.masterGain) return null;
-    const channel = category === 'traffic' ? '_trafficBus' : '_effectsBus';
+    // Entre el salto de la ventanilla y el primer cuadro de calle puede haber
+    // menos de 24 ms. La rodadura de calle espera el final del fundido.
+    if (transit) {
+      this._transitBus?.gain.cancelScheduledValues?.(ctx.currentTime);
+      this._transitReleaseAt = 0;
+    } else if (category === 'traffic' && this._transitReleaseAt > ctx.currentTime) return null;
+    const channel = transit ? '_transitBus' : category === 'traffic' ? '_trafficBus' : '_effectsBus';
     if (!this[channel] || this[channel].context !== ctx) {
       this[channel] = ctx.createGain();
       this[channel].connect(this.howler.masterGain);
@@ -1080,14 +1112,17 @@ export class AudioSystem {
   /** Volumen del bucle de lluvia según la intensidad del clima (llovizna suave, tormenta fuerte). */
   setRainLevel(level = 0, wetness = level) {
     if (this.vehicles?.road) this.vehicles.road.wetness = Math.max(0, Math.min(1, wetness));
+    const scale = .4 + .6 * Math.max(0, Math.min(1, level));
+    if (scale === this._rainScale || (scale > .4 && scale < 1 && Math.abs(scale - this._rainScale) < .01)) return;
+    this._rainScale = scale;
+    this._applyRainLevel(this._level('ambient'));
+  }
+
+  // La intensidad del clima se conserva aunque cambie la mezcla durante una voz.
+  _applyRainLevel(ambient) {
+    if (this._rainId === undefined) return;
     const sound = this.sounds.rain;
-    if (this._rainId === undefined || !sound?.volume) return;
-    const mix = typeof this._level === 'function' ? this._level('ambient') : 1;
-    const volume = (this._baseVolume?.get(sound) ?? .45) * (.4 + .6 * Math.max(0, Math.min(1, level))) * mix;
-    if (this._rainVolumeId === this._rainId && Math.abs(volume - this._rainVolume) < .01) return;
-    this._rainVolumeId = this._rainId;
-    this._rainVolume = volume;
-    sound.volume(volume, this._rainId);
+    sound.volume(this._baseVolume.get(sound) * (this._rainScale ?? 1) * ambient, this._rainId);
   }
 
   /**

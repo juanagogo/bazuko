@@ -6,16 +6,19 @@ import { tramoSinVecinos } from './DefensaPeaton.js';
 // Si se cierra el paso, el brazo recoge el gesto en la cara próxima del obstáculo.
 // Se usa el mismo segmento que valida el contacto, incluidos los objetos orientados.
 const prueba = new Vector3();
-function frenarPuno(attack, actor, collisions) {
+function frenarPuno(attack, actor, collisions, recogido) {
   if (!collisions && !actor.mind?.system?.grid) return null;
-  const from = actor.position, yaw = actor.root.rotation.y, rumbo = attack.previsto;
+  // La mano suele quedar por delante del pecho, por eso se conserva además el
+  // segmento entre los dos apoyos. En una rampa esa diferencia cambia la altura del cruce.
+  const from = actor.position, yaw = actor.root.rotation.y, rumbo = recogido ? attack.contact : attack.apoyoPrevisto;
   const dx = rumbo ? rumbo.x - from.x : Math.sin(yaw);
+  const dy = recogido ? 0 : rumbo ? rumbo.y - from.y : attack.pendiente ?? 0;
   const dz = rumbo ? rumbo.z - from.z : Math.cos(yaw);
   const d = Math.hypot(dx, dz);
-  const libre = k => hasClearCombatLine({ from, to: prueba.set(from.x + dx * k, from.y, from.z + dz * k),
+  const libre = k => hasClearCombatLine({ from, to: prueba.set(from.x + dx * k, from.y + dy * k, from.z + dz * k),
     collisions, physicalContact: true });
   if (d < .01) return null;
-  prueba.set(from.x + dx, from.y, from.z + dz);
+  prueba.set(from.x + dx, from.y + dy, from.z + dz);
   const limite = tramoSinVecinos(actor, actor._counter?.attacker, from, prueba);
   const pared = !libre(limite);
   if (limite === 1 && !pared) return null;
@@ -30,7 +33,8 @@ function frenarPuno(attack, actor, collisions) {
     }
   }
   const k = Math.max(0, cerca - .07 / d);
-  attack.contact = (attack.tope ??= new Vector3()).set(from.x + k * dx, rumbo?.y ?? from.y + 1.18, from.z + k * dz);
+  const altura = rumbo || dy ? from.y + 1.05 + k * dy : from.y + 1.18;
+  attack.contact = (attack.tope ??= new Vector3()).set(from.x + k * dx, altura, from.z + k * dz);
   return pared ? 'pared' : 'interrumpido';
 }
 
@@ -45,6 +49,7 @@ export function enRecorrido(attack, dx, dz) {
 export function prepararPuno(attack, actor, target, collisions, progreso = attack.progress) {
   attack.contact = attack.previsto ?? null;
   if (target) {
+    (attack.apoyoPrevisto ??= new Vector3()).copy(target.position);
     if (!attack.eje && progreso >= .55) {
       const dx = target.position.x - actor.position.x, dz = target.position.z - actor.position.z;
       const d = Math.hypot(dx, dz);
@@ -52,7 +57,23 @@ export function prepararPuno(attack, actor, target, collisions, progreso = attac
     }
     apuntarPuno(attack, actor.position, target);
     if (attack.contact) attack.previsto = attack.contact;
-  } else return frenarPuno(attack, actor, collisions);
+    return;
+  }
+  // Con el rival ya fuera, el paso del atacante puede rebasar el punto que
+  // había previsto. Recoge la mano en el mismo lado, sin volver a perseguirlo.
+  let recogido = false;
+  if (attack.previsto) {
+    const yaw = actor.root.rotation.y, x = Math.sin(yaw), z = Math.cos(yaw);
+    const dx = attack.previsto.x - actor.position.x, dz = attack.previsto.z - actor.position.z;
+    const fondo = dx * x + dz * z;
+    if (fondo < .19) {
+      const lado = Math.max(-.24, Math.min(.24, dx * z - dz * x));
+      attack.contact = (attack.tope ??= new Vector3()).set(actor.position.x + .19 * x + lado * z,
+        attack.previsto.y, actor.position.z + .19 * z - lado * x);
+      recogido = true;
+    }
+  }
+  return frenarPuno(attack, actor, collisions, recogido);
 }
 
 export function resolverPuno(attack, actor, target, resultado, collisions) {

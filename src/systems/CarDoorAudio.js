@@ -42,12 +42,14 @@ function doorBuffer(ctx, closing) {
 export class CarDoorAudio {
   play({ ctx, out }, car, action, listener, camera) {
     if (this.current?.car === car && this.current.action === action) return false;
-    const point = car.driverDoorHandle?.() ?? car.position;
+    // Si el conductor cruzó al otro asiento, la hoja activa lleva la manija opuesta.
+    const passenger = car.puerta && car.puerta.lado !== car.vehicle?.driverDoor?.side;
+    const point = passenger ? car.puerta.tirador(car.position.clone()) : car.driverDoorHandle?.() ?? car.position;
     const distance = point && listener ? Math.hypot(point.x - listener.x, (point.y ?? 0) - (listener.y ?? 0), point.z - listener.z) : 0;
     if (!(distance < 16)) return false;
     const closing = action === 'close';
     const size = Math.min(1, Math.max(0, ((car.length ?? 4.25) - 3.4) / 1.8));
-    const buffer = closing ? this.close ??= doorBuffer(ctx, true) : this.open ??= doorBuffer(ctx, false);
+    const buffer = this[action] ??= doorBuffer(ctx, closing);
     const source = ctx.createBufferSource(), gain = ctx.createGain(), pan = ctx.createStereoPanner?.();
     source.buffer = buffer;
     // La puerta de un carro grande responde más grave y tarda más en apagarse.
@@ -68,7 +70,8 @@ export class CarDoorAudio {
       if (this.current?.source === source) this.current = null;
     };
     this.current = { car, action, source };
-    source.start(ctx.currentTime);
+    try { source.start(ctx.currentTime); }
+    catch { source.onended(); return false; }
     return true;
   }
 

@@ -1215,6 +1215,62 @@ test('al volante, cambiar ropa o modelo, bajarse y reiniciar dejan un solo cuerp
   player.dispose();
 });
 
+test('al subir se agacha, pasa un pie tras el otro y al salir por la derecha cruza desde su silla', async t => {
+  const scene = new THREE.Scene(), input = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () => false };
+  const player = new Player(scene, input);
+  t.after(() => player.dispose());
+  await player.setModel('realista');
+  for (const [model, yaw, salidaDerecha] of [['citadino', .77, false], ['pickup', -2.1, true]]) {
+    const car = new Car(scene, new THREE.Vector3(6, 0, -4), yaw, { kind: 'carro', model, variant: 3 });
+    t.after(() => car.dispose());
+    const system = new CarjackSystem({ player, cars: [car], world: { active: { getMovementGroundHeight: () => 0 } } });
+    const avatar = player.character.group.children[0];
+    const joints = ['Hips', 'Head', 'LeftFoot', 'RightFoot', 'LeftLeg', 'RightLeg', 'LeftHand', 'RightHand'].map(name => joint(avatar, name));
+    const sample = () => joints.map(bone => car.group.worldToLocal(bone.getWorldPosition(new THREE.Vector3())));
+    const move = () => { system.update(1 / 60, input); car.update(1 / 60, player.position); };
+    const step = (last, next) => {
+      // Atrapar un cambio de silla instantáneo o una rodilla que invierte su flexión.
+      if (last) next.forEach((p, i) => {
+        const d = p.distanceTo(last[i]);
+        const limite = i === 0 ? .095 : i === 1 ? .145 : .235;
+        assert.ok(d < limite, model + ' ' + joints[i].name + ' desplazamiento ' + d);
+      });
+      return next;
+    };
+    player.position.copy(car.driverDoor()); player.root.position.copy(player.position);
+    system.enter({ car });
+    let cabeza = Infinity, inicio, intermedio = false, anterior;
+    for (let i = 0; i < 180 && system.transition; i++) {
+      move();
+      if (!car.puerta || system.transition?.phase === 'grab') continue;
+      anterior = step(anterior, sample());
+      const [, head, left, right] = anterior;
+      inicio ??= head.y;
+      cabeza = Math.min(cabeza, head.y);
+      if (left.z < -car.width / 2 && right.z > -car.width / 2) intermedio = true;
+    }
+    assert.ok(cabeza < inicio - .16, model);
+    assert.ok(intermedio && system.driving && !car.puerta, model);
+    if (salidaDerecha) {
+      // Pared continua al lado del conductor, alineada con el carro en el mundo.
+      system._pointBlocked = (x, z) => car.group.worldToLocal(new THREE.Vector3(x, 0, z)).z < -car.width / 2;
+    }
+    anterior = sample();
+    assert.ok(system.exit());
+    assert.equal(car.puerta.lado, salidaDerecha ? 1 : -1);
+    anterior = step(anterior, sample());
+    let cruce = false;
+    for (let i = 0; i < 120 && system.transition; i++) {
+      move();
+      anterior = step(anterior, sample());
+      if (Math.abs(anterior[0].z) < .05 && car.puerta?.pivote.rotation.y === 0) cruce = true;
+    }
+    assert.equal(cruce, salidaDerecha);
+    assert.equal(car.puerta, null);
+    assert.ok(anterior[0].z * (salidaDerecha ? 1 : -1) > car.width / 2);
+  }
+});
+
 test('la postura, las muñecas y la frenada responden igual a 30, 60 y 120 Hz', async () => {
   const scene = new THREE.Scene(), player = new Player(scene, { axis: { x: 0, z: 0 } });
   player.setLook({ v: 2, real: { sexo: 'mujer', edad: 'joven', pelo: 'cola' } });
@@ -1246,4 +1302,93 @@ test('la postura, las muñecas y la frenada responden igual a 30, 60 y 120 Hz', 
   }
   car.dispose();
   player.dispose();
+});
+
+test('cruce de cabina en ambos sentidos bajo techo y tras el vidrio, incluso con talla extrema', async t => {
+  const input = { axis: { x: 0, z: 0 }, consumePress: () => false, isDown: () => false };
+  for (const [model, sexo, alto, ancho, light] of [
+    ['citadino', 'hombre', 1.06, 1.1], ['citadino', 'mujer', .94, .94],
+    ['furgon', 'hombre', 1.06, 1.1], ['citadino', 'mujer', 1.06, 1.1, true]
+  ]) {
+    const scene = new THREE.Scene(), player = new Player(scene, input);
+    const car = new Car(scene, new THREE.Vector3(), 0, { model, kind: 'carro', variant: 3 });
+    const system = new CarjackSystem({ player, cars: [car], world: { active: { getMovementGroundHeight: () => 0 } } },
+      { tablero: false, fisica: false });
+    t.after(() => { system.dispose(); car.dispose(); player.dispose(); });
+    await player.setLook({ v: 2, estatura: alto, cabeza: 'sombrero', real: { sexo, edad: 'adulto', ropa: 'chaqueta', barba: 'descuidada',
+      pelo: sexo === 'mujer' ? 'crespo' : 'desordenado', talla: { alto, ancho } } });
+    if (!light) await player.setModel('realista');
+    const home = player.character.group, root = home.children[0], scale = root.scale.clone();
+    const shape = new CarBody(CAR_MODELS[model]), cabin = car.vehicle.bodyVisual, { wheel, interior } = car.driverCabin;
+    const label = [model, sexo, alto, light ? 'ligero' : 'real'].join(' ');
+    const layers = new Map(), meshes = [], point = new THREE.Vector3();
+    root.traverseVisible(mesh => {
+      if (!mesh.isMesh) return;
+      if (mesh.material.transparent) layers.set(mesh, mesh.renderOrder);
+      if (!light && !mesh.isSkinnedMesh) return;
+      const legs = mesh.skeleton?.bones.map(b => /Leg$/.test(b.name));
+      const { skinIndex, position } = mesh.geometry.attributes;
+      const vertices = new Set(mesh.geometry.index?.array ?? Array.from({ length: position.count }, (_, i) => i));
+      meshes.push({ mesh, vertices, isLeg: i => legs?.[skinIndex.getX(i)] });
+    });
+    assert.ok(meshes.length && (light || layers.size));
+    const measure = () => {
+      scene.updateMatrixWorld(true);
+      const inverse = cabin.matrixWorld.clone().invert();
+      let roof = Infinity, side = Infinity, rim = Infinity;
+      for (const { mesh, vertices, isLeg } of meshes) {
+        mesh.skeleton?.update();
+        const local = new THREE.Matrix4().multiplyMatrices(inverse, mesh.matrixWorld);
+        for (const i of vertices) {
+          const { x, y, z } = mesh.getVertexPosition(i, point).applyMatrix4(local);
+          if (y >= interior.belt - .04) {
+            roof = Math.min(roof, shape.topY(x, z) - y);
+            side = Math.min(side, shape.sideZ(x, y) - Math.abs(z));
+          }
+          if (!isLeg(i)) continue;
+          const dx = x - wheel.x, dy = y - wheel.y, c = Math.cos(wheel.tilt), s = Math.sin(wheel.tilt);
+          const radius = Math.hypot(dy * c - dx * s, z - wheel.z);
+          rim = Math.min(rim, Math.hypot(dx * c + dy * s, radius - wheel.radius));
+        }
+      }
+      assert.ok(roof > .035 && side > .025, label + ' techo ' + roof + ' vidrio ' + side);
+      assert.ok(light || Number.isFinite(rim) && rim > .016, label + ' distancia de la pierna al aro ' + rim);
+    };
+    system._pointBlocked = (x, z) => z < -car.width / 2;
+    player.position.copy(car.driverDoor(undefined, 1));
+    player.root.position.copy(player.position);
+    const move = () => { system.update(1 / 60, input); car.update(1 / 60, player.position); };
+    const cross = abort => {
+      let checked = false;
+      for (let i = 0; i < 200 && system.transition; i++) {
+        move();
+        if (light && system.transition?.phase === 'grab' && system.transition.contact.weight > .999) {
+          const hand = player.character.anclaGolpe('L').getWorldPosition(point);
+          assert.ok(hand.distanceTo(car.driverDoorHandle(new THREE.Vector3(), 1)) < .02, 'al retirar el sombrero conserva el agarre');
+        }
+        const c = system.transition?.cruce;
+        if (!(c > 0 && c < 1)) continue;
+        for (const mesh of layers.keys()) assert.ok(mesh.renderOrder < 0, label + ' tintado de mechones y barba');
+        if (!checked && Math.abs(c - .5) < .035) {
+          measure();
+          checked = true;
+          if (abort) { system.reset(); break; }
+        }
+      }
+      assert.ok(checked && !system.transition, label + ' cruce por el centro');
+    };
+    system.enter({ car });
+    cross(false);
+    assert.ok(system.driving);
+    if (!light) measure();
+    const sample = () => ['Head', 'LeftHand', 'RightHand', 'LeftLeg', 'RightLeg'].map(name =>
+      joint(root, name).getWorldPosition(new THREE.Vector3()));
+    const before = !light && sample();
+    assert.ok(system.exit());
+    if (!light) sample().forEach((p, i) => assert.ok(p.distanceTo(before[i]) < .012, label + ' salto de postura al soltar el volante ' + i));
+    cross(model === 'furgon');
+    assert.equal(root.parent, home);
+    assert.ok(root.scale.equals(scale), label + ' restaura la escala original');
+    for (const [mesh, order] of layers) assert.equal(mesh.renderOrder, order);
+  }
 });

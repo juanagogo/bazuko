@@ -7,6 +7,7 @@ import { dressPaving } from '../src/world/bogota/GroundDressing.js';
 import { finishRoadPaint } from '../src/world/bogota/RoadPaintFinish.js';
 import { PORTAL_LANES, TERMINAL } from '../src/world/bogota/TransitTerminal.js';
 import { wetFloorEnvironment } from '../src/world/bogota/StreetPuddles.js';
+import { plazaFlagstones, forgetZoneTextures } from '../src/world/bogota/ZoneTextures.js';
 
 const compile = material => {
   const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
@@ -37,21 +38,78 @@ test('el asfalto lleva grava y poros en los mismos texeles del color, altura y r
 test('la grava se filtra a distancia y el salto entre repeticiones es como el de dos muestras vecinas', () => {
   const size = 251, maps = asphalt(22, size);
   for (const texture of Object.values(maps)) {
-    assert.equal(texture.wrapS, THREE.RepeatWrapping);
-    assert.equal(texture.wrapT, THREE.RepeatWrapping);
-    assert.equal(texture.minFilter, THREE.LinearMipmapLinearFilter);
-    assert.equal(texture.generateMipmaps, true);
-    const data = texture.image.data, channels = data.length / (size * size);
-    const at = (x, y) => data[(y * size + x) * channels + (channels === 4 ? 1 : 0)];
-    let across = 0, down = 0, interior = 0;
-    for (let i = 0; i < size; i++) {
-      across += Math.abs(at(i, 0) - at(i, size - 1));
-      down += Math.abs(at(0, i) - at(size - 1, i));
-      for (let j = 1; j < size; j++) interior += Math.abs(at(i, j) - at(i, j - 1));
-    }
-    assert.ok(Math.max(across, down) < 1.35 * interior / (size - 1), 'sin costura visible');
+    checkSeams(texture);
     texture.dispose();
   }
+});
+
+function checkSeams(texture, channel = texture.format === THREE.RGBAFormat ? 1 : 0) {
+  assert.equal(texture.wrapS, THREE.RepeatWrapping);
+  assert.equal(texture.wrapT, THREE.RepeatWrapping);
+  assert.equal(texture.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(texture.generateMipmaps, true);
+  const { width: size, data } = texture.image, channels = data.length / (size * size);
+  const at = (x, y) => data[(y * size + x) * channels + channel];
+  let across = 0, down = 0, interior = 0;
+  for (let i = 0; i < size; i++) {
+    across += Math.abs(at(i, 0) - at(i, size - 1));
+    down += Math.abs(at(0, i) - at(size - 1, i));
+    for (let j = 1; j < size; j++) interior += Math.abs(at(i, j) - at(i, j - 1));
+  }
+  assert.ok(Math.max(across, down) < 1.35 * interior / (size - 1), 'sin costura visible');
+}
+
+test('las hiladas de la plaza cambian de ancho y el mortero absorbente queda bajo la piedra pulida', () => {
+  const maps = plazaFlagstones();
+  assert.equal(plazaFlagstones(), maps);
+  assert.equal(maps.metersPerTile, 6);
+  const { map, bumpMap, roughnessMap } = maps;
+  const { width: size, data: relief } = bumpMap.image;
+  const color = map.image.data, finish = roughnessMap.image.data;
+  const pixels = size * size;
+  assert.equal(color.byteLength + relief.byteLength + finish.byteLength, pixels * 7);
+  const cuts = new Set();
+  for (let row = 0; row < 9; row++) {
+    const start = Math.floor((row + .5) * size / 9) * size;
+    let joints = 0;
+    for (let i = start + 1; i < start + size; i++) if (relief[i] < 115 && relief[i - 1] >= 115) joints++;
+    cuts.add(joints);
+  }
+  assert.ok(cuts.size >= 3, 'al menos tres repartos de piedra en las nueve hiladas');
+  let mortar = 0, polished = 0, coarse = 0;
+  for (let i = 0; i < pixels; i++) {
+    const wet = finish[i * 2], rough = finish[i * 2 + 1];
+    if (wet > 225 && rough > 229 && relief[i] < 119 && color[4 * i + 1] < 132) mortar++;
+    if (wet < 150 && rough < 171 && relief[i] > 119) polished++;
+    if (wet < 120 && rough > 186 && relief[i] > 119) coarse++;
+  }
+  assert.ok(mortar > pixels * .025 && mortar < pixels * .07, 'junta fina y mate');
+  assert.ok(polished > pixels * .15 && coarse > pixels * .2, 'la cara alterna trozos pulidos y ásperos');
+  checkSeams(roughnessMap, 1);
+  for (const texture of [map, bumpMap, roughnessMap]) {
+    checkSeams(texture);
+    texture.dispose();
+  }
+  forgetZoneTextures();
+});
+
+test('la película de agua se limita a la piedra de la plaza y aprovecha la lectura de rugosidad', () => {
+  const map = [['plaza', 'sidewalk']];
+  const materials = ['plaza_candelaria', 'sidewalk_candelaria', 'plaza_parque', 'plaza'].map(key => {
+    const material = dressPaving(new THREE.MeshStandardMaterial(), { map, key });
+    return wetFloorEnvironment(material);
+  });
+  const shaders = materials.map(compile);
+  assert.equal(new Set(materials.map(material => material.customProgramCacheKey())).size, 1);
+  assert.equal(new Set(shaders.map(shader => shader.fragmentShader)).size, 1);
+  assert.deepEqual(shaders.map(shader => shader.uniforms.uPlazaStone.value), [1, 0, 0, 0]);
+  const glsl = shaders[0].fragmentShader;
+  assert.match(glsl, /stoneJoint = smoothstep\( .*texelRoughness\.r/);
+  assert.match(glsl, /stoneFilm = stonePolish .*stoneWater.*stoneRain/);
+  assert.match(glsl, /roughnessFactor = mix\( roughnessFactor, .*stoneFilm/);
+  assert.doesNotMatch(glsl, /texture2D\(\s*roughnessMap/);
+  assert.match(glsl, /reflectedLight.indirectSpecular \*= uWetFloorEnv/);
+  for (const material of materials) material.dispose();
 });
 
 test('la troncal, la calzada y el empedrado comparten máscara y programa de iluminación', () => {

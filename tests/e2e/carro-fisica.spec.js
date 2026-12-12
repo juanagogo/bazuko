@@ -325,12 +325,39 @@ test('la sala prueba cuatro choques, vuelve al modelo limpio y usa audio de impa
     return car.danos?.ultimo ?? null;
   });
   const fragmentos = () => page.evaluate(() => !!window.__sala.scene.getObjectByName('Fragmentos del choque')?.visible);
+  await boton('Pausar').click();
+  await page.evaluate(() => {
+    const car = window.__flota.cars.find(c => c.id === 'sedanNoventero').car;
+    const chapa = () => car.vehicle.bodyVisual.geometry.attributes.position.array;
+    const inicio = chapa().slice();
+    window.__pliegue = () => {
+      const puntos = chapa();
+      let fondo = 0;
+      for (let i = 0; i < puntos.length; i += 3) fondo = Math.max(fondo, inicio[i] - puntos[i]);
+      return fondo;
+    };
+  });
+  const pliegue = () => page.evaluate(() => window.__pliegue());
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await boton('Choque frontal').click();
   expect(await revision()).toBe('frente');
+  const asentado = await pliegue();
+  expect(asentado).toBeGreaterThan(.18);
   expect(await fragmentos()).toBe(false);
   await boton('Reparar').click();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.keyboard.press('1');
+  await expect.poll(revision).toBe('frente');
+  expect(await pliegue()).toBeLessThan(.001);
+  await boton('Un fotograma').click();
+  await expect.poll(pliegue).toBeGreaterThan(.01);
+  expect(await pliegue()).toBeLessThan(asentado * .65);
+  await page.keyboard.press('n');
+  await expect.poll(revision).toBe(null);
+  await boton('Un fotograma').click();
+  expect(await pliegue()).toBe(0);
+  expect(await fragmentos()).toBe(false);
+  await boton('Continuar').click();
   for (const [texto, zona] of [['Poste en la esquina', 'frente'], ['Golpe de lado', 'derecha'],
     ['Golpe atrás', 'atras'], ['Choque frontal', 'frente']]) {
     await boton(texto).click();

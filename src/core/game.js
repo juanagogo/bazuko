@@ -4,6 +4,9 @@ import { Renderer } from './Renderer.js';
 import { SceneManager } from './Scene.js';
 import { CameraRig } from './Camera.js';
 import { hasCabin } from './DriverCamera.js';
+import { CounterCamera } from './CounterCamera.js';
+import { SideMirrors } from './SideMirrors.js';
+import { TransitRide } from './TransitRide.js';
 import { TouchControls } from './TouchControls.js';
 import { Clock, DAY_CYCLE_SECONDS } from './Clock.js';
 import { Input } from './Input.js';
@@ -36,6 +39,8 @@ import { DailyMissionSystem } from '../systems/DailyMissionSystem.js';
 import { PlazaFavor, PLAZA_DELIVERY_NAME } from '../systems/PlazaFavor.js';
 import { Car } from '../entities/Car.js';
 import { AntenasJugador } from '../world/bogota/antenaCarro.js';
+import { GotasCabina } from '../world/bogota/GotasCabina.js';
+import { DetalleCabina } from '../world/bogota/DetalleCabina.js';
 import { parkCar } from '../world/bogota/parkedCars.js';
 import { DrugDealer } from '../entities/DrugDealer.js';
 import { CraftingStation } from '../entities/CraftingStation.js';
@@ -144,6 +149,7 @@ export class Game {
     this.collisions = new CollisionSystem();
     this.inventory = new InventorySystem();
     this.audio = new AudioSystem();
+    this.transitRide = new TransitRide(this);
     this.stats = new StatsSystem();
     this.time = new TimeSystem();
     this.save = new SaveSystem();
@@ -184,6 +190,9 @@ export class Game {
     // Conductores que se bajan con una varilla al robarles el retrovisor
     this.roadRage = new RoadRageSystem(this.sceneMgr.scene, { player: this.player, stats: this.stats, audio: this.audio });
     this.carjack = new CarjackSystem(this, { fisica: carroFisico });
+    this.gotasCabina = new GotasCabina();
+    this.detalleCabina = new DetalleCabina();
+    this.retrovisor = new SideMirrors();
     this.roadRage.onPlayerHurt = () => { if (this.stats.salud <= 0) this._deathCause = 'golpiza'; };
     window.addEventListener('mirror-stolen', (e) => this.roadRage?.trigger(e.detail?.car));
     // De noche, a veces, llega la camioneta negra de la «limpieza social»
@@ -211,6 +220,7 @@ export class Game {
       this.diseases, this.talents, this.crafting
     );
     this.interaction.getTraffic = () => this.traffic;
+    this.interaction.isOwnCar = car => this.carjack._isOwn(car);
     this.interaction.jornada = this.jornada;
     this.plazaFavor = new PlazaFavor(this);
     this.interaction.plazaFavor = this.plazaFavor;
@@ -566,11 +576,12 @@ export class Game {
     return null;
   }
 
-  /** GPS a pie, plano del radar y haz del destino; solo para distritos con grilla de navegación. */
+  /** GPS a pie y en carro, plano del radar y haz del destino en distritos con red de navegación. */
   _setupGps() {
     const district = this.world.active;
     if (!district?.createGpsNavigation) return;
     this.gps = district.createGpsNavigation();
+    this.gps.setVehicleSource?.(district, () => this.carjack?.car ?? null, () => this.cars ?? []);
     this.mapPlan = cityMapPlan(district);
     this.minimap?.setRaster(this.mapPlan);
     this.gpsBeacon = new WaypointBeacon(this.sceneMgr.scene);
@@ -600,7 +611,8 @@ export class Game {
     if (!silent) {
       const { name } = this.gps.waypoint ?? waypoint;
       window.dispatchEvent(new CustomEvent('toast', { detail: {
-        text: ok ? `Ruta marcada: ${nombreALaVista(name ?? 'destino')}` : 'Destino marcado, pero no hay ruta a pie', type: 'info'
+        text: ok ? `Ruta marcada: ${nombreALaVista(name ?? 'destino')}` :
+          this.gps.driving ? 'Destino marcado, pero no hay ruta en carro' : 'Destino marcado, pero no hay ruta a pie', type: 'info'
       } }));
     }
     return ok;
@@ -618,8 +630,10 @@ export class Game {
   }
 
   _syncGpsBeacon() {
-    const wp = this.showGpsBeacon !== false ? this.gps?.waypoint : null;
-    this.gpsBeacon?.set(wp, wp ? this.world.active?.getGroundHeight?.(wp.x, wp.z) ?? 0 : 0);
+    // Al volante la siguiente parada es la bajada. El mostrador se indica al llegar a pie.
+    const gps = this.gps;
+    const wp = this.showGpsBeacon === false ? null : gps?.driving ? gps.dropOff : gps?.waypoint;
+    this.gpsBeacon?.set(wp, wp ? this.world.active?.getGroundHeight?.(wp.x, wp.z) ?? 0 : 0, this.player?.position);
   }
 
   /** Yaw de la cámara a partir de su matriz real; sirve en vista isométrica y de tercera persona. */
@@ -669,7 +683,7 @@ export class Game {
 
   /** El mundo se congela mientras hay un menú o el creador abierto */
   get paused() {
-    return this._loading || this._traveling || this._deathPending || this._arrestPending || !!this.photoMode?.active || this.menu.isOpen || this.creator.isOpen || !!this.inventoryUI?.isOpen || !!this.hud?._talentOpen || !!this.hud?._craftOpen || !!this.hud?._dealerOpen;
+    return this._loading || this._traveling || this.transitRide?.active || this._deathPending || this._arrestPending || !!this.photoMode?.active || this.menu.isOpen || this.creator.isOpen || !!this.inventoryUI?.isOpen || !!this.hud?._talentOpen || !!this.hud?._craftOpen || !!this.hud?._dealerOpen;
   }
 
   _spawnEntities() {
@@ -683,6 +697,9 @@ export class Game {
     this.traffic = null;
     this.pickups.forEach((p) => p.dispose());
     this.pickups = [];
+    this.gotasCabina?.dispose();
+    this.detalleCabina?.dispose();
+    this.retrovisor?.dispose();
     this.cars.forEach((c) => c.dispose());
     this.cars = [];
     this.bicycles.forEach((b) => b.dispose());
@@ -937,7 +954,8 @@ export class Game {
       new THREE.Vector3(
         district.reserved?.shop?.x ?? 24, 0,
         district.reserved?.shop?.z ?? 28
-      )
+      ),
+      district.npcs
     );
     this.interaction.register(this.shop);
 
@@ -999,7 +1017,7 @@ export class Game {
    * Lleva al jugador a otro sitio de la ciudad (el transporte): fundido a negro, reloj adelantado y El Chato
    * detrás, salvo que se haya quedado cuidando el cambuche. `to` trae x y z en metros.
    */
-  relocatePlayer(to, { minutes = 0, fade = true } = {}) {
+  relocatePlayer(to, { minutes = 0, fade = true, trip = null } = {}) {
     const district = this.world.active;
     this.player.melee?.terminarPausaImpacto();
     this.player.polvoGolpes?.limpiar();
@@ -1027,6 +1045,14 @@ export class Game {
       if (this.gps?.waypoint) this.setGpsWaypoint(this.gps.waypoint, { silent: true });
     };
     const veil = fade && typeof document !== 'undefined' ? document.getElementById('viaje-fundido') : null;
+    if (trip) {
+      // El pasaje y la llegada se aplican juntos. Omitir el trayecto o cerrar
+      // la ventana durante la animación no cobra dos veces ni deshace el viaje.
+      mover();
+      if (veil && this.transitRide) this.transitRide.begin(trip, veil);
+      else trip.onArrival();
+      return;
+    }
     if (!veil) { mover(); return; }
     veil.hidden = false;
     // Un cuadro después: de oculto a visible no hay transición.
@@ -1122,11 +1148,15 @@ export class Game {
     const opciones = { signal: this._eventosCombate.signal };
     const guardar = () => this._guardarTrasCombate();
     window.addEventListener('street-fight', ({ detail }) => {
+      const otro = detail?.hits?.[0] ?? detail?.results?.[0]?.target;
+      if (otro) this.dog?.watchFight?.(detail.attacker, otro);
       if (detail?.attacker === this.player && detail.results?.some(hit => hit.damage > 0)) guardar();
     }, opciones);
     window.addEventListener('npc-player-hit', ({ detail }) => {
+      if (detail?.attacker) this.dog?.watchFight?.(detail.victim, detail.attacker);
       if (detail?.victim === this.player && detail.damage > 0 && detail.health > 0) guardar();
     }, opciones);
+    window.addEventListener('vehicle-impact', ({ detail }) => this.dog?.watchCrash?.(detail), opciones);
     window.addEventListener('npc-death', ({ detail }) => {
       this.world.active?.recordNpcDeath?.(detail.victim);
       guardar();
@@ -1673,6 +1703,11 @@ export class Game {
       // del monitor. Una pestaña oculta no envía trabajo a la GPU.
       this.performanceHUD.metrics.sample(now, false);
       this.renderer.resolution.resetWindow();
+      if (this.transitRide?.active) {
+        this.transitRide.update(dt);
+        this.input.endFrame();
+        return;
+      }
       // Dormir sí se ve: el cuerpo se acuesta aunque la simulación esté quieta.
       if (this.isSleeping && !globalThis.document?.hidden) this.player.updateSleepPose?.(dt);
       // Detrás de una página entera no hay nada que ver.
@@ -1844,7 +1879,7 @@ export class Game {
 
     this.weather?.update(dt, this.player.position, this.world.active, this.clock);
     this.estelasLlantas?.update(dt, this);
-    this.rastrosChoque?.update(dt, this.world.active);
+    this.rastrosChoque?.update(dt, this.world.active, this.weather?.wind);
     const derrape = this.huellasFrenada?.update(dt, this.carjack) ?? 0;
     this.audio.actualizarDerrape?.(derrape);
     this.world.active?.streetPuddles?.updateFootfalls(this.player, wasOnFoot && !driving);
@@ -1854,7 +1889,9 @@ export class Game {
 
     // 9. Entidades
     this._updatePickups(dt);
-    for (const c of this.cars) c.update(dt, this.player.position);
+    // Los contornos del suelo anuncian acciones a pie. Un choque al volante
+    // no debe encender el aviso de los estacionados alrededor.
+    for (const c of this.cars) c.update(dt, driving || this.carjack._isOwn(c) ? null : this.player.position);
     for (const b of this.bicycles) b.update(dt, this.player, this.audio);
     this.player.updateBicyclePose();
     for (const { car } of this.traffic?.vehicles ?? []) car.update(dt);
@@ -1892,8 +1929,9 @@ export class Game {
     this._renderFrame(now, true);
     this.profiler?.mark('envioRenderLucesCulling');
 
-    if (this.gps?.update(this.player.position, now) === 'arrived') {
-      this._syncGpsBeacon();
+    const routeChange = this.gps?.update(this.player.position, now);
+    if (routeChange === 'replanned' || routeChange === 'arrived') this._syncGpsBeacon();
+    if (routeChange === 'arrived') {
       const { name } = this.gps.lastArrival;
       window.dispatchEvent(new CustomEvent('toast', { detail: { text: `Llegué a ${nombreALaVista(name)}`, type: 'info' } }));
     }
@@ -1978,25 +2016,42 @@ export class Game {
   _dibujarEscena(elapsed, quality, active, foco) {
     const carro = this.carjack?.car ?? this.carjack?.transition?.car;
     (this._antenasJugador ??= new AntenasJugador()).actualizar(carro, this.world.active);
-    this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, this.cameraRig.camera);
+    this.gotasCabina?.update(active ? elapsed : 0, this);
+    this.detalleCabina?.update(this);
+    const mirrors = this.retrovisor?.update(active ? elapsed : 0, this.carjack, this.cameraRig);
+    let camera = this.cameraRig.camera;
+    const counter = this.shop && this.menu?.counter === this.shop;
+    if (counter) {
+      const panel = this.menu.panel?.getBoundingClientRect();
+      const occupied = panel && panel.right / window.innerWidth;
+      if (occupied > 0 && occupied <= .6) {
+        camera = (this._counterCamera ??= new CounterCamera()).shot(this.shop.position, camera.aspect, occupied);
+      }
+    }
+    this.shop?.update?.(elapsed, this.player.position, camera, active, this.menu);
+    this.localLights.update(elapsed, foco, (x, z) => this.world.active?.getGroundHeight?.(x, z) ?? 0, camera);
     if (this.contactShadows) {
       const frame = this._contactShadowFrame;
       frame.npcs = this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [];
       frame.dog = this.dog;
       frame.vehicles = this._contactVehicles;
       frame.quality = quality;
-      frame.camera = this.cameraRig.camera;
+      frame.camera = camera;
       this.contactShadows.update(frame);
     }
-    const showSilhouette = GRAPHICS_PROFILES[quality].silhouette &&
+    // La puerta y el estribo deben tapar las piernas al subir, incluso en la calidad con silueta.
+    const showSilhouette = GRAPHICS_PROFILES[quality].silhouette && !this.carjack?.transition?.puerta &&
       (this.collisions.mayOccludePlayer?.(this.cameraRig.camera.position, foco) ?? true);
     // El efecto de consumo mueve la cámara solo durante este render y captura su estela al terminar.
     this.substanceEffects?.beforeRender(this.cameraRig.camera, { quality, paused: !active });
     // De espaldas a una pared la cámara queda dentro del cuerpo y lo único que se vería es su interior.
-    const insideBody = this.cameraRig.insideBody && this.player.root.visible;
+    const insideBody = (camera !== this.cameraRig.camera || this.cameraRig.insideBody) && this.player.root.visible;
     if (insideBody) this.player.root.visible = false;
-    this.renderer.render(this.sceneMgr.scene, this.cameraRig.camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody);
-    if (insideBody) this.player.root.visible = true;
+    try {
+      this.renderer.render(this.sceneMgr.scene, camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody, mirrors);
+    } finally {
+      if (insideBody) this.player.root.visible = true;
+    }
   }
 
   _getPOIs(now = performance.now()) {
@@ -2128,7 +2183,11 @@ export class Game {
     if (this._stopped) return;
     this._stopped = true;
     this._running = false;
+    this.transitRide?.end(false);
     this._antenasJugador?.liberar();
+    this.gotasCabina?.dispose();
+    this.detalleCabina?.dispose();
+    this.retrovisor?.dispose();
     this._eventosCombate?.abort();
     if (this._guardadoCombatePendiente) {
       this._guardadoCombatePendiente = false;

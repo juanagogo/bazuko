@@ -102,7 +102,8 @@ export function makeKit(body, b, spec, kind) {
       const under = color === 'paint' ? [.5, .5, .5] : color === 'chrome' ? [.42, .44, .46] : COLOR.dark;
       const metal = color === 'chrome' ? 1 : 0;
       const driverX = spec.driver.door?.x ?? spec.driver.x;
-      if (!body.driverHandle || Math.abs(x - driverX) < Math.abs(body.driverHandle.x - driverX)) {
+      const principal = !body.driverHandle || Math.abs(x - driverX) < Math.abs(body.driverHandle.x - driverX);
+      if (principal) {
         const side = spec.driver.door?.side ?? -1;
         body.driverHandle = new THREE.Vector3(x, y, side * (body.sideZ(x, y) + .024));
       }
@@ -114,6 +115,12 @@ export function makeKit(body, b, spec, kind) {
         return [px, py, body.sideZ(px, py) + o];
       };
       addGrid(target, 4, 2, fn, { color: (u, v) => v > .4 ? top : under, metal, out: [0, 0, 1], uv: target === b.paint ? () => [.0005, .0005] : null });
+      // El último bloque de 5 × 3 es el izquierdo. El centro sigue cualquier abolladura.
+      if (principal) body.handleVertex = {
+        paint: target === b.paint,
+        index: target.count - (body.driverHandle.z < 0 ? 8 : 23),
+        opposite: target.count - (body.driverHandle.z < 0 ? 23 : 8)
+      };
     },
     repeater(x, y) {
       patchSide(b.lamp, body, { x0: x - .04, x1: x + .04, bot: y - .012, top: y + .012, rect: RECT.amber, lamp: signal, off: .004, cols: 1, rows: 1, color: [1, 1, 1] });
@@ -145,15 +152,20 @@ export function makeKit(body, b, spec, kind) {
       // La buseta ya trae su piso, tarimas y pasillo en BusetaInterior.
       if (spec.id !== 'buseta') cabinFloor(b.trim, body, x0, x1, floor);
       const spans = [x0, it.seat - .45, it.dash + .04, x1];
+      const inicio = b.trim.I.length, sideStart = b.trim.count;
       addGrid(b.trim, 3, 1, (i, j) => {
         const x = spans[i], y = j ? body.belt(x) + .005 : floor;
         return [x, y, Math.max(.2, body.sideZ(x, y) - .03)];
       }, { color: [1, 1, 1], out: [0, 0, -1], uv: (u, v) => rectUv(RECT.doorCard, u > .5 ? 1 : 0, 1 - v) });
+      b.trim.forro = [inicio, b.trim.I.length];
+      const sideEnd = b.trim.count;
       cabinRoof(b.trim, body, x0);
       const rearTop = spec.backlight ? body.belt(x0) + .02 : body.topY(x0, 0) - .03;
       const rearWidth = body.hw(x0) * .93;
+      const rearStart = b.trim.count;
       addGrid(b.trim, 1, 1, (i, j) => [x0, j ? rearTop : floor, i ? rearWidth : -rearWidth],
         { color: COLOR.dash, mirror: false, out: [1, 0, 0] });
+      if (spec.gaps?.hatch) b.trim.hatchLiner = { start: rearStart, end: b.trim.count, sideStart, sideEnd };
       cabinFirewall(b.trim, body, x1, floor);
     },
     spoiler(x0, x1, zHalf, y, drop = .05) {
@@ -501,7 +513,7 @@ export const CAR_MODELS = {
       k.tail({ a0: -.27, a1: .27, top: .905, bot: .884, off: .012, bulge: .008, color: COLOR.pocket, rows: 2 });
       bumper(k, 'tail', { span: .92, bot: .348, top: .420, depth: .021, taper: .025, rows: 2 });
       k.reflex(.654, .855, .467, .502);
-      k.handle(-.125, .902); k.handle(-1.05, .936);
+      k.handle(.115, .902); k.handle(-1.05, .936);
       k.repeater(1.14, .811);
       k.skirt(-.98, .98, .068);
       k.exhaust(-2.09, .286, -.48); k.antenna(-.65, 1.507, 0, .213);
@@ -591,7 +603,7 @@ export const CAR_MODELS = {
       k.reflex(.66, .84, .49, .515);
       k.spoiler(-2.08, -2.16, .54, 1.085, .016);
       k.exhaust(-2.15, .33, -.56); k.exhaust(-2.15, .33, .56);
-      k.handle(-.03, .845); k.handle(-.90, .88);
+      k.handle(.043, .845); k.handle(-.90, .88);
       k.repeater(1.20, .78);
       k.skirt(-1.0, .96, .07);
       k.antenna(-.75, 1.39, 0, .14);
@@ -806,7 +818,7 @@ export const CAR_MODELS = {
       k.plateRear(.635, .155, .32);
       // Bocel negro lateral de los 90.
       patchSide(k.b.trim, k.body, { x0: k.spec.axleR + k.spec.archR + .02, x1: k.spec.axleF - k.spec.archR - .02, bot: .54, top: .585, off: .01, cols: 6, rows: 1, color: COLOR.plastic });
-      k.handle(-.02, .85, 'trim'); k.handle(-.78, .87, 'trim');
+      k.handle(.122, .85, 'trim'); k.handle(-.78, .87, 'trim');
       k.exhaust(-2.04, .28, -.46); k.antenna(.98, .96, -.72, .4);
     },
   }),
@@ -851,7 +863,7 @@ export const CAR_MODELS = {
       k.tail({ a0: .02, a1: .17, top: 1.09, bot: 1.04, off: .008, color: COLOR.plastic, rows: 1 });
       // Riel de la puerta corrediza.
       patchSide(b.trim, body, { x0: -1.30, x1: -.20, bot: 1.06, top: 1.085, off: .006, cols: 4, rows: 1, color: COLOR.plastic });
-      k.handle(.28, 1.02, 'trim'); k.handle(1.46, 1.0, 'trim'); k.handle(-.72, 1.0, 'trim');
+      k.handle(.505, 1.02, 'trim'); k.handle(-.72, 1.0, 'trim');
       k.skirt(-.95, 1.0, .06);
       k.bocel(-.95, 1.0, .62, .04);
       k.repeater(1.65, .95);

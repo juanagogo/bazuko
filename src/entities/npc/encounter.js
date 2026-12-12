@@ -20,7 +20,7 @@ function free(mind, warning = false, allowCrossing = false) {
   return !n._disposed && !n.isDead && !n.talk && !n.witnessing && !n.koState && !n.action && !n._counter && !n._standingUp && !n._riseLeft &&
     !(n.panicTimer > 0 || n.fleeTimer > 0 || n._noseTimer > 0) &&
     (!LOW_STANCES.has(n.stance) || n.stance === 'banca' || n.stance === 'sentado') &&
-    !mind.busy(allowCrossing) && !mind.asideLeft && !mind.crossing.approach &&
+    !mind.busy(allowCrossing) && !mind.carAlert && !mind.asideLeft && !mind.crossing.approach &&
     mind.aware.level < (warning ? 3 : 1) && mind.system.time >= mind.aware.gazeUntil;
 }
 
@@ -83,6 +83,7 @@ export class Encounter {
     if (this.line) this.mind.npc.callar?.(this.line);
     this.line = null;
     this.other = null;
+    if (this.mind.system?.addressingPlayer === this) this.mind.system.addressingPlayer = null;
   }
 
   speak(phrase, seconds) {
@@ -97,6 +98,9 @@ export class Encounter {
   }
 
   _look(other, kind, now, seconds, nodDelay = Infinity) {
+    // Un contacto directo tiene prioridad sobre las miradas de quienes pasan.
+    if (other?.isPlayer && kind !== 'vistazo') this.mind.system.addressingPlayer = this;
+    else if (this.mind.system.addressingPlayer === this) this.mind.system.addressingPlayer = null;
     this.other = other;
     this.kind = kind;
     this.since = now;

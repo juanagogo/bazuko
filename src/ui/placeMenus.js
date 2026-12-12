@@ -92,6 +92,7 @@ export function openShop(game, target = null) {
             if (s.upgrade) game.costal = true;
             else inventory.add(it, qty);
             game.audio.play('pickup');
+            if (!chaza) target?.entregar?.();
             // Lo fiado no cuenta como comprarles: la fama sube cuando lo pago (`pagarFiado`).
             if (fama && !fiado) for (const cambio of fama.apply('comprarChaza')) toast(avisoDeFama(cambio), 'rare');
             toast(fiado ? `Me fiaron ${s.label ?? it.name}. Debo ${cop(fama.deuda)}: lo pago la próxima vez que compre.` : `Compré ${s.label ?? it.name}`);
@@ -108,7 +109,7 @@ export function openShop(game, target = null) {
   };
   game.menu.open(chaza
     ? { title: target.title, sub: 'Venta ambulante: lo justo para el día. A los conocidos les fían.', ic: 'bag', render }
-    : { title: 'Tienda La Esquinita', sub: 'Doña Rosa fía, pero solo a los conocidos.', ic: 'store', render });
+    : { title: 'Tienda La Esquinita', sub: 'Doña Rosa fía, pero solo a los conocidos.', ic: 'store', counter: target, render });
 }
 
 /** Texto corto con los efectos de un objeto consumible */

@@ -1,5 +1,7 @@
 // Un mismo contacto para la respuesta de la carrocería, las piezas sueltas, el sonido y los testigos.
 // +X local es el frente, +Z el lado del pasajero. La normal apunta del obstáculo al carro.
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
+
 const limitar = (n, max) => Math.max(-max, Math.min(max, n));
 export const MIN_ABOLLADURA = 1.8; // m/s de entrada normal. Apoyarse contra una pared no cuenta.
 export const UMBRAL_FRENADA = 4;
@@ -82,6 +84,27 @@ export function frenarTrafico(sistema, punto, rapidez) {
   }
 }
 
+// Solo hay trabajo mientras vibra un panel. Cada partida conserva su propio
+// conjunto y la carrocería se retira al asentarse, repararse o descargarse.
+export function actualizarCompresion(sistema, dt) {
+  if (!(dt > 0) || !sistema._panelesActivos?.size) return;
+  for (const chapa of sistema._panelesActivos) chapa.animar(dt, true);
+}
+
+/** La sala de choques y la calle comparten los dos paneles y su reloj. */
+export function comprimirPaneles(sistema, car, punto, rapidez, severity) {
+  const { otro } = punto;
+  const compresion = { activas: sistema._panelesActivos ??= new Set(), recorrido: 0, rebote: .36 + .18 * severity };
+  const vecino = otro && otro !== car && !otro._disposed;
+  const opuesto = vecino && otro.recibirChoque ? { ...(punto.opuesto ?? inverso(otro, punto)), compresion } : null;
+  car?.recibirChoque?.({ ...punto, opuesto, compresion }, severity);
+  if (opuesto) otro.recibirChoque(opuesto, severity);
+  // Frenada normal hasta cero sobre la suma de lo que cedieron las dos chapas.
+  // Ambos lados llegan a la compresión máxima en el mismo instante.
+  compresion.duracion = Math.min(.095, Math.max(.065, 2 * compresion.recorrido / rapidez));
+  if (prefiereMovimientoReducido()) actualizarCompresion(sistema, Infinity);
+}
+
 /** Reparte un solo choque aunque la esquina tenga dos caras. No hay daño nuevo por cada paso del motor. */
 export function registrarImpacto(sistema, punto, rapidez) {
   if (!punto || rapidez < MIN_ABOLLADURA || !Number.isFinite(rapidez)) return;
@@ -90,11 +113,8 @@ export function registrarImpacto(sistema, punto, rapidez) {
   // La vista rebota una vez junto con la carrocería. Guardar la normal del
   // mundo permite mirar el golpe desde atrás, de lado o de frente.
   sistema.impulsoVista = { nx, nz, t: 0, fuerza: severity * severity };
-  car?.recibirChoque?.(punto, severity);
-  if (otro && otro !== car && !otro._disposed) {
-    otro.recibirChoque?.(punto.opuesto ?? inverso(otro, punto), severity);
-    frenarTrafico(sistema, punto, rapidez);
-  }
+  comprimirPaneles(sistema, car, punto, rapidez, severity);
+  frenarTrafico(sistema, punto, rapidez);
   game.rastrosChoque?.emitir(car, punto, severity);
   game.audio?.playCarImpact?.(severity, !!otro);
   sistema._emit('vehicle-impact', { x, y, z, nx, nz, severity, speed: rapidez, car, other: otro });

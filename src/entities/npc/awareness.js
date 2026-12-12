@@ -100,6 +100,13 @@ const EXITS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const BACK_TURNS = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
 const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
+// Parte recorrida del paso atrás. La integral deja el mismo espacio al terminar a cualquier FPS.
+function retreatProgress(seconds) {
+  const u = Math.max(0, Math.min(1, seconds / REACT.back));
+  // El impulso llega pronto. La parte lenta del paso sirve para cargar el pie de atrás.
+  return 1 - (1 - u) ** 4 * (1 + 4 * u);
+}
+
 export class Awareness {
   constructor(mind) {
     this.mind = mind;
@@ -270,6 +277,7 @@ export class Awareness {
       this.threatAt = now; this.threatKind = kind;
       // La cabeza no voltea en el mismo instante: un poco después de que pasó (si ya estaba mirando, sigue).
       if (now >= this.gazeUntil) this.noticeAt = Math.max(now, born + REACT.notice[0] + this.mind.random() * (REACT.notice[1] - REACT.notice[0]));
+      if (kind === 'choque' && best > .32) this.noticeAt = Math.min(this.noticeAt, born + .14);
       this.lookAt(bx, bz, REACT.look[0] + this.mind.random() * (REACT.look[1] - REACT.look[0]));
       // Lo malo que le vio hacer al jugador, con la fuerza con que lo percibió y lo que le importa (su temperamento).
       if (STIMULI[kind]?.bad && origin === sys._playerAgent && best >= .1) this.memory.remember(kind, Math.min(1, best * 1.5 * this.mind.temper.gain), now);
@@ -943,7 +951,9 @@ export class Awareness {
     }
     if (this.reaction === BACK) {
       // Retrocede unos pasos de cara al peligro, sin darle la espalda, por donde cupo; después sale corriendo.
-      const dx = this.backX * REACT.backSpeed * dt, dz = this.backZ * REACT.backSpeed * dt;
+      const t = now - this.reactionAt;
+      const step = REACT.backSpeed * REACT.back * (retreatProgress(t) - retreatProgress(t - dt));
+      const dx = this.backX * step, dz = this.backZ * step;
       if ((dx || dz) && this.mind._moveAside(dx, dz)) npc.moving = true;
       this._face(this.threatX - npc.position.x, this.threatZ - npc.position.z, dt);
       if (now >= this.reactionUntil) {
@@ -1023,6 +1033,7 @@ export class Awareness {
   busy() { return !!this.watching || this.reaction !== NONE || this._exiting || this.system.time < this.restUntil; }
 
   get backing() { return this.reaction === BACK && this.system.time >= this.reactionAt; }
+  get launching() { return this._fleeStart >= 0 && this.system.time - this._fleeStart < REACT.fleeRamp; }
 
   /** ¿`target` es su puesto en el corrillo y ya lo tiene a menos de `lastLeg`? Ese último trecho lo va derecho. */
   arriving(target) {
@@ -1053,14 +1064,19 @@ export class Awareness {
   gaze(stance) {
     const npc = this.npc, sys = this.system, now = sys.time;
     let want = null;
-    if (npc.fleeTimer > 0 && now < this.lookBackUntil && !npc.koState) {
+    if (this.launching && npc.fleeTimer > 0 && npc.target && !npc.koState) {
+      // Al arrancar localiza el hueco por donde puede salir. Más adelante volverá a mirar atrás.
+      const angle = wrap(Math.atan2(npc.target.x - npc.position.x, npc.target.z - npc.position.z) - npc.root.rotation.y);
+      want = Math.max(-REACT.gazeMax, Math.min(REACT.gazeMax, angle));
+    } else if (npc.fleeTimer > 0 && now < this.lookBackUntil && !npc.koState) {
       // Huyendo mira atrás por encima del hombro: hasta donde da el cuello, del lado por donde viene el peligro.
       const angle = wrap(Math.atan2(this.threatX - npc.position.x, this.threatZ - npc.position.z) - (npc.root?.rotation.y ?? 0));
       want = Math.sign(angle || 1) * Math.min(REACT.gazeMax, Math.abs(angle));
     } else if (!(npc.koState || npc.fleeTimer > 0 || npc.action) && !NO_GAZE.has(stance)) {
       let tx = 0, tz = 0, has = true;
       const noticed = now >= this.noticeAt;
-      if (this.watching && noticed) { tx = this.watching.x; tz = this.watching.z; }
+      if (this.mind.carAlert) { tx = sys.driven.x; tz = sys.driven.z; }
+      else if (this.watching && noticed) { tx = this.watching.x; tz = this.watching.z; }
       else if (this.reaction !== NONE) { tx = this.threatX; tz = this.threatZ; }
       else if (!npc.talk && !this.mind.escapeSide && (this.mind.crossing.approach || this.mind.waiting)) {
         const turn = wrap(streetLook(this.mind.crossing, npc.position, this.mind.id) - (npc.root?.rotation.y ?? 0));
@@ -1075,7 +1091,8 @@ export class Awareness {
       else has = false;
       if (has) {
         const angle = wrap(Math.atan2(tx - npc.position.x, tz - npc.position.z) - (npc.root?.rotation.y ?? 0));
-        want = Math.abs(angle) > REACT.gazeBehind ? 0 : Math.max(-REACT.gazeMax, Math.min(REACT.gazeMax, angle));
+        const sudden = this.mind.carAlert || this.threatKind === 'choque' && now - this.threatAt < 1.25;
+        want = !sudden && Math.abs(angle) > REACT.gazeBehind ? 0 : Math.max(-REACT.gazeMax, Math.min(REACT.gazeMax, angle));
       }
     }
     // Desde quieta, o tras una pausa larga (no se animaba), arranca de a poco en vez de recuperar el tiempo de un salto.

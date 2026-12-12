@@ -23,6 +23,25 @@ body.tactil .cierre { padding: 0; }
   #menu:not([data-momento]) .sign--menu:not(.sign--wide) .menu__title { font-size: 26px; }
 }
 
+/* La carta de precios deja el mostrador a la vista. En ventanas más
+   angostas conserva todo el ancho disponible para leer y comprar. */
+@media (min-width: 960px) and (min-height: 521px) {
+  #menu[data-mostrador] {
+    justify-items: start;
+    padding-left: clamp(18px, 3vw, 72px);
+    background: linear-gradient(90deg, rgba(20, 17, 12, .68), rgba(20, 17, 12, .15) 52%, transparent 70%);
+  }
+  #menu[data-mostrador] .sign--menu { width: min(640px, 48vw); }
+  #app:has(#menu[data-mostrador]) > :not(#menu, #game-canvas) {
+    visibility: hidden;
+  }
+  body:has(#menu[data-mostrador]) :is(#inventory-open, #craft-open, #quickbar, #panel-dock) { visibility: hidden; }
+  body:has(#menu[data-mostrador]) .loot-toast {
+    left: auto; right: clamp(18px, 3vw, 72px);
+    top: auto !important; bottom: calc(4vh + var(--pila, 0px));
+  }
+}
+
 /* ---------- paneles sobre el mundo ---------- */
 #talent-panel, #dealer-panel {
   position: fixed; left: 50%; top: 50%; z-index: 200; transform: translate(-50%, -50%);

@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 export class Menu {
   constructor() {
     this.root = $('menu');
+    this.counter = null;
+    this.panel = null;
     this.iconEl = $('menu-icon');
     this.titleEl = $('menu-title');
     this.subEl = $('menu-sub');
@@ -48,12 +50,16 @@ export class Menu {
    * `momento` ('plana', 'muerte' o 'recorte') lo viste `momentos.css`.
    * `onLeave` corre al salir por cualquier lado: al cerrar, y también si otra ventana la reemplaza. `onClose`, solo al cerrar.
    */
-  open({ title, sub = '', ic = 'box', render, onClose = null, onLeave = null, dismissible = true, wide = false, momento = null }) {
+  open({ title, sub = '', ic = 'box', render, onClose = null, onLeave = null, dismissible = true, wide = false, momento = null, counter = null }) {
     window.__game?.cameraRig?.releaseControls?.();
     const saliendo = this._onLeave;
     this._onLeave = onLeave;
     saliendo?.();
-    this.root.querySelector('.sign--menu')?.classList.toggle('sign--wide', wide);
+    this.panel ??= this.root.querySelector('.sign--menu');
+    this.panel?.classList.toggle('sign--wide', wide);
+    this.counter = counter;
+    if (counter) this.root.setAttribute?.('data-mostrador', '');
+    else this.root.removeAttribute?.('data-mostrador');
     this._ancho = wide;
     this._dismissible = dismissible;
     this._momento = momento;
@@ -98,6 +104,8 @@ export class Menu {
   close() {
     if (!this.isOpen) return;
     this.root.hidden = true;
+    this.counter = null;
+    this.root.removeAttribute?.('data-mostrador');
     this._render = null;
     const cb = this._onClose;
     this._onClose = null;

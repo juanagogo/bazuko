@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Box3, Scene, Vector3 } from 'three';
 import { Game } from '../src/core/game.js';
 import { Player } from '../src/entities/Player.js';
+import { slidePastPlayer } from '../src/entities/npc/bodyContact.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 
 const radius = .4, touch = .67;
@@ -37,6 +38,52 @@ test('andando o corriendo, puede parar frente a la vecina y rodearla a 10 y 60 c
   }
 });
 
+test('al tropezar recoge el hombro de contacto y comparte solo la velocidad que perdió hacia la persona', () => {
+  for (const hz of [20, 60, 120]) for (const side of [-1, 1]) {
+    const input = { axis: { x: 0, z: 1 }, isRunning: true, consumePress: () => false };
+    const player = new Player(new Scene(), input), space = new CollisionSystem();
+    player.position.set(0, 0, 0);
+    const person = resident(side * .28, 0, 2.7), speeds = [];
+    person.mind = { playerContact: speed => speeds.push(speed) };
+    const step = () => player.update(1 / hz, null, space, () => 0, [person]);
+    for (let i = 0; i < hz && !speeds.length; i++) step();
+    const stride = player.movement.stride;
+    assert.ok(stride.shoulder > 0);
+    assert.equal(stride.side, side);
+    assert.equal(stride.brace, 0);
+    assert.equal(stride.contact.resident, null);
+    const normal = Math.sqrt(1 - (.28 / touch) ** 2);
+    assert.ok(Math.abs(speeds[0] - 6 * normal) < .1, 'descontó la componente de deslizamiento');
+    input.axis.z = 0;
+    for (let i = 0; i < hz; i++) step();
+    assert.equal(stride.shoulder, 0);
+    assert.equal(stride.contact.resident, null);
+    player.dispose();
+  }
+});
+
+test('al rozar una manga o chocar primero con el muro no aparece el gesto de hombro', () => {
+  for (const wall of [false, true]) {
+    const input = { axis: { x: 0, z: 1 }, isRunning: true, consumePress: () => false };
+    const player = new Player(new Scene(), input), space = new CollisionSystem();
+    player.position.set(0, 0, 0);
+    const person = resident(wall ? 0 : .668, 0, 2.7), speeds = [];
+    person.mind = { playerContact: speed => speeds.push(speed) };
+    if (wall) space.colliders.push({ box: new Box3(new Vector3(-1, 0, 2), new Vector3(1, 3, 2.3)) });
+    let support = 0;
+    for (let i = 0; i < 70; i++) {
+      player.update(1 / 60, null, space, () => 0, [person]);
+      const stride = player.movement.stride;
+      assert.equal(stride.shoulder, 0);
+      support = Math.max(support, stride.brace);
+    }
+    assert.equal(support > 0, wall);
+    assert.equal(speeds.length === 0, wall);
+    assert.ok(speeds.every(speed => speed < 1));
+    player.dispose();
+  }
+});
+
 test('un paso de varios metros encuentra al primero, deja salir de un solape y respeta a quienes están en otro piso', () => {
   const ground = resident(0, 0, 0), further = resident(1, 0, 0);
   const collisions = new CollisionSystem();
@@ -54,6 +101,24 @@ test('un paso de varios metros encuentra al primero, deja salir de un solape y r
   assert.ok(Math.abs(sweep(-4, 4, 1.2, [ground]) + touch) < 1e-8);
   assert.equal(sweep(-4, 4, 0, [{ position: ground.position }, { ...ground, koState: 'down' },
     { ...ground, _disposed: true }]), 4);
+});
+
+test('la persona que anda hacia su destino bordea al jugador y puede salir de un solape anterior', () => {
+  const player = new Vector3(), npc = resident(0, 0, touch + .02);
+  const step = (x, z) => {
+    const next = npc.position.clone().add(new Vector3(x, 0, z));
+    slidePastPlayer(npc, player, next);
+    return next;
+  };
+  const grazing = step(.05, -.09);
+  assert.equal(grazing.x, .05);
+  assert.ok(Math.abs(grazing.z - touch) < 1e-8);
+  assert.ok(grazing.distanceTo(player) > touch);
+  npc.position.z = .42;
+  assert.ok(Math.abs(step(0, -.01).z - .42) < 1e-8);
+  assert.equal(step(0, .12).z, .54);
+  player.y = 2.2;
+  assert.equal(step(0, -.12).z, .3);
 });
 
 test('al bordear un hombro contra una pared o una segunda persona conserva el espacio de ambos', () => {

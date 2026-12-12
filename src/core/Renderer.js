@@ -461,7 +461,7 @@ export class Renderer {
     return sun.position.distanceTo(this._shadowSun) > SHADOW_SKIP_SPEED * seconds;
   }
 
-  render(scene, camera, playerRoot = null, shadowLights = [], showSilhouette = true) {
+  render(scene, camera, playerRoot = null, shadowLights = [], showSilhouette = true, mirrors = null) {
     this.instance.info.reset();
     // Pasar la ventana a otro monitor no siempre cambia sus medidas CSS ni dispara resize.
     this._syncScreenDensity();
@@ -510,6 +510,8 @@ export class Renderer {
         for (const root of this.dynamicWorldRoots) root.updateMatrixWorld();
         scene.matrixWorldAutoUpdate = false;
       }
+      sunFieldUniforms.uSunFieldOn.value = 1;
+      mirrors?.paint(this.instance, this.culling, scene, camera, this.effectiveQuality);
       // Sin pasada de sombra el mapa es el de la imagen anterior y se lee con la matriz con que se pintó:
       // el descarte la acerca al jugador y, sin devolverla, hasta la sombra de lo quieto temblaría al andar.
       const skipped = spaced && !shadowMap.needsUpdate, kept = skipped ? sunShadow : null;
@@ -522,7 +524,6 @@ export class Renderer {
       // Lo que hay que compilar si cambian las sombras. El objeto se reutiliza: se escribe en cada cuadro.
       const frame = this._lastFrame ??= {};
       frame.scene = scene; frame.camera = camera; frame.shadowLights = shadowLights;
-      sunFieldUniforms.uSunFieldOn.value = 1;
       this.instance.render(scene, camera);
       if (playerRoot && showSilhouette && GRAPHICS_PROFILES[this.effectiveQuality].silhouette) {
         this.silhouette.render(this.instance, scene, camera, playerRoot, this.overlayLights);

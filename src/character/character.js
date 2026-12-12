@@ -4,6 +4,8 @@ import { animationDamping } from './SecondaryMotion.js';
 import { ActionPose } from './ActionPose.js';
 import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { BicyclePose } from './bicyclePose.js';
+import { fitBoarding } from './BoardingPose.js';
+import { fitDogPet } from './dogPetPose.js';
 import { airborneStride, hardLanding } from './jumpMotion.js';
 import { criticalSpring, spring } from './springs.js';
 import { createWeapon } from './props.js';
@@ -398,6 +400,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     hands[side] = hand;
   }
   const bicyclePose = new BicyclePose(actionPose, { hands });
+  bicyclePose.wideBrim = look.cabeza === 'sombrero';
   let weapon = null, weaponId = null, disposed = false;
   function setWeapon(id) {
     if (weaponId === id) return;
@@ -657,6 +660,14 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       basucoProps.lighter.setFlame(lit, pipeT ?? 0);
       basucoProps.pipe.setGlow(lit ? 0.6 + 0.4 * Math.sin((pipeT ?? 0) * 9) ** 2 : Math.max(0, 1 - ((pipeT ?? 0) - BASUCO.bend - BASUCO.light)));
     }
+    const reply = movement.reply;
+    if (reply && !action && !attack && !handsBlocked && !combatGuard) {
+      target.headX = reply.pitch + reply.nod;
+      target.headY = reply.yaw;
+      target.armRx = lerp(target.armRx, -1.13, reply.hand);
+      target.armRz = lerp(target.armRz, -.45 + reply.wrist * .11, reply.hand);
+      target.elbR = lerp(target.elbR, -1.62, reply.hand);
+    }
     const k = animationDamping(dt, 12);
     for (const key of Object.keys(pose)) pose[key] = lerp(pose[key], target[key], k);
 
@@ -724,6 +735,8 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       if (weapon) weapon.object.visible = false;
     },
     carryGripCenter(target) { return bicyclePose.carryGripCenter(target); },
+    fitBoarding(transition, progress) { fitBoarding(bicyclePose, transition, progress); },
+    fitDogPet(contact) { fitDogPet(bicyclePose, contact); },
     clearHandContact() { if (bicyclePose.handContact) bicyclePose.restore(); },
     fitHandContact(contact) {
       bicyclePose.fitHandContact(contact);
@@ -739,6 +752,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     get jumpHipDrop() { return actionPose.jumpHipDrop; },
     setLook(l) {
       look = normalizeLook(l);
+      bicyclePose.wideBrim = look.cabeza === 'sombrero';
       build();
     },
     setSmoking,

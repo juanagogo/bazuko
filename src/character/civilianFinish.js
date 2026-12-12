@@ -6,6 +6,7 @@ const LONA = [.91, .040, .35];
 const JEAN = [.86, .052, 1];
 const FORRO = [.75, .025, 0];
 
+export const KNIT_FINISH = { lana: LANA, punto: PUNTO };
 export const CIVIL_TEXTILES = {
   chaqueta: [FORRO, JEAN],
   rayas: [ALGODON, JEAN],
@@ -21,12 +22,14 @@ export const CIVIL_TEXTILES = {
 };
 
 // Canto de la suela en fracción de la estatura, aspereza del empeine y color de goma.
-// Los tenis nuevos llevan una goma más clara. En botas y zapatos pesa más el canto oscuro.
+// En los atlas que admiten tinte, dye indica la luminancia del empeine y la
+// fuerza del tinte. atlas distingue la lengüeta de cada modelo en el shader.
+// El cuero usa su propio tratamiento, también en el editor.
 export const CIVIL_SHOE_PROFILES = {
-  tenis: { height: .010, roughness: .87, rubber: '#9a9384' },
-  'tenis-rotos': { height: .010, roughness: .88, rubber: '#645c50' },
+  tenis: { height: .010, roughness: .87, rubber: '#9a9384', dye: [.044, .90], atlas: 1 },
+  'tenis-rotos': { height: .010, roughness: .88, rubber: '#645c50', dye: [.094, .79], atlas: 2 },
   zapatos: { height: .013, roughness: .65, rubber: '#302a25' },
-  botas: { height: .018, roughness: .78, rubber: '#383532' }
+  botas: { height: .018, roughness: .78, rubber: '#383532', dye: [.024, .86], atlas: 3 }
 };
 
 export const CIVIL_SKIN = /* glsl */ `
@@ -51,7 +54,7 @@ export const CIVIL_FABRIC_SHADE = /* glsl */ `
 
 export const CIVIL_FABRIC = /* glsl */ `
     if (uStreetCivil > .5) {
-      vec3 textile = mix(uStreetUpperCloth, uStreetLowerCloth, step(.5, vStreetZone));
+      vec3 textile = mix(uStreetUpperCloth.xyz, uStreetLowerCloth, step(.5, vStreetZone));
       float lower = step(.5, vStreetZone);
       float bathed = max(0., vStreetRelief);
       float tucked = max(0., -vStreetRelief);
@@ -144,6 +147,54 @@ export const CIVIL_SHOES = /* glsl */ `
             float polish = (1. - smoothstep(-.024, .0, edge)) * vamp * (1. - use * .65);
             streetRoughness += .19 * lace - .21 * brass - .18 * polish;
             streetHeight = .0018 * lace + .0008 * brass - .0012 * seam + .0006 * stitch;
+          }
+        } else if (uStreetShoeFinish.z > .5) {
+          // Lengüeta de los tres atlas. En las botas va girada. Usar el
+          // mismo relieve en ambos pies, incluso mientras se doblan al andar.
+          vec2 uv = vMapUv;
+          float px = max(length(dFdx(uv)), length(dFdy(uv)));
+          float closeUp = 1. - smoothstep(.010, .032, px);
+          if (closeUp > 0. && uv.y > .42) {
+            bool boot = uStreetShoeFinish.z > 2.5;
+            bool worn = !boot && uStreetShoeFinish.z > 1.5;
+            float blur = clamp(px * .6, .0007, .012);
+            vec2 q = boot ? vec2(uv.y - .746 + .446 * uv.x, .403 - uv.x)
+              : uv - (worn ? vec2(.495, .549) : vec2(.5, .573));
+            float pitch = boot ? .044 : (worn ? .0345 : .048);
+            float last = pitch * (worn || boot ? 5. : 4.);
+            float width = boot ? .044 : (worn ? .063 - q.y * .149 : .093 - q.y * .067);
+            float leg = abs(q.x) - width;
+            float end = abs(q.y - .5 * last) - .5 * last;
+            float tongue = closeUp * (1. - smoothstep(.002, .009 + blur, max(leg, end)));
+            if (max(leg, end) < .032) {
+              float row = q.y / pitch;
+              float hole = length(vec2(leg, pitch * (fract(row + .5) - .5)));
+              float metal = closeUp * (1. - smoothstep(.0008, .0025 + blur, abs(hole - (boot ? .0068 : .0085))))
+                * (1. - smoothstep(.01, .014, end));
+              vec2 line = pitch * abs(fract(row + vec2(-.5, .5) * q.x / width) - .5);
+              float crossLace = min(min(line.x, line.y), abs(q.y - last));
+              float lace = tongue * (1. - smoothstep(.0025, .006 + blur, crossLace));
+              float shade = tongue * (1. - smoothstep(.006, .011 + blur, crossLace));
+              vec3 cord = boot ? vec3(.026, .019, .014)
+                : mix(uStreetTop * .35, uStreetRubber, worn ? .27 : .51);
+              float over = 1. - smoothstep(.002, .006 + blur, line.x);
+              cord *= .93 + .17 * over - .25 * smoothstep(.001, .005 + blur, crossLace);
+              diffuseColor.rgb *= 1. - tongue * .25 - shade * .48;
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.21, .166, .113), metal * (boot ? .71 : .35));
+              diffuseColor.rgb = mix(diffuseColor.rgb, cord * (.78 + .44 * surfaceNoise), .92 * lace);
+              streetHeight = lace * (.0014 + .0005 * over) + metal * .0006;
+              streetRoughness = mix(streetRoughness, .53, metal);
+            }
+            if (boot) {
+              // Se compensa la expansión del UV en los flancos de la puntera.
+              float side = uv.y - .69;
+              float cap = uv.x - .151 + 3.1 * side * side;
+              float seam = closeUp * (1. - smoothstep(.001, .004 + blur, abs(cap)));
+              float stitch = closeUp * (1. - smoothstep(.0008, .002 + blur, abs(cap - .006)));
+              diffuseColor.rgb *= 1. - seam * .65 - .19 * (1. - smoothstep(-blur, blur, cap));
+              diffuseColor.rgb += vec3(.08, .051, .029) * stitch * (1. - .54 * use);
+              streetHeight += .0006 * stitch - .001 * seam;
+            }
           }
         }
       #endif

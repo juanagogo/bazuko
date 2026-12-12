@@ -201,7 +201,7 @@ export class FacialMotion {
     this.rest = lerp(this.rest, sleeping ? 1 : 0, -Math.expm1(-17 * dt));
     if (this.rest < .002) this.rest = 0;
     if (this.rest > .998) this.rest = 1;
-    const close = Math.max(this.rest, blinkWeight(t - this.nextBlink), hurt ? .9 : 0);
+    const close = Math.max(this.rest, blinkWeight(t - this.nextBlink), hurt ? .9 : 0, gaze?.blink ?? 0);
     const speaking = talking && !sleeping && !hurt;
     this.speech = speaking ? this.speech + dt : 0;
     // Ritmo de sílabas con pausas breves. Al callar se cierra la boca con
@@ -212,7 +212,7 @@ export class FacialMotion {
     const opening = speaking ? .09 + .91 * vowel : running && !sleeping ? .28 : 0;
     const jaw = lerp(this.jaw, opening, -Math.expm1(-32 * dt));
     const brow = lerp(this.brows, hurt ? -.66 : sleeping ? 0
-      : Math.max(startle, speaking ? .16 + .18 * Math.sin(phrase * 8) : 0), -Math.expm1(-18 * dt));
+      : gaze?.brow ?? Math.max(startle, speaking ? .16 + .18 * Math.sin(phrase * 8) : 0), -Math.expm1(-18 * dt));
     const friendly = greeting && !hurt && !sleeping && !startle;
     const smile = lerp(this.smile, friendly ? 1 : 0, -Math.expm1(-(friendly ? 12 : hurt || startle ? 42 : 9) * dt));
     this.pose(close, Math.abs(brow) < .001 ? 0 : brow, Math.abs(jaw - opening) < .001 ? opening : jaw,

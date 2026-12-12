@@ -49,13 +49,18 @@ test('un peatón pide su postura y su estilo a su modelo, y puede cambiarlos en 
   npc.dispose();
 });
 
-test('el paso del peatón recibe la distancia real desde la última pose, incluso en el último tramo', async t => {
-  const npc = await npcFixture({ look: undefined, arquetipo: 'oficinista', facing: 0, speed: 1, wander: 4 });
+async function measureVisibleStep(t, initialIdle) {
+  const npc = await npcFixture({ look: undefined, arquetipo: 'oficinista', facing: 0, speed: 1, wander: 4,
+    idleRandom: () => initialIdle });
   t.after(() => npc.dispose());
+  // Con espera cero el cuadro de preparación ya lo gira hacia su primer destino.
+  t.mock.method(npc, '_pickTarget', () => npc.position.clone().add(new THREE.Vector3(-2, 0, 0)));
   const samples = [];
   t.mock.method(npc.character, 'update', (_dt, { pedestrianMotion }) => samples.push({ ...pedestrianMotion }));
   const ctx = { animationBudget: 3 };
   npc.update(.05, ctx);
+  const initialYaw = npc.root.rotation.y;
+  assert.equal(initialYaw === 0, initialIdle > 0);
   samples.length = 0;
   npc.target = npc.position.clone().add(new THREE.Vector3(.018, 0, .006));
   npc.update(.025, ctx);
@@ -64,7 +69,7 @@ test('el paso del peatón recibe la distancia real desde la última pose, inclus
   assert.equal(samples.length, 1);
   assert.ok(Math.abs(samples[0].distance - Math.hypot(.018, .006)) < 1e-9, 'la ruta terminó a media zancada');
   assert.equal(samples[0].elapsed, .05);
-  assert.ok(Math.abs(samples[0].angle - npc.root.rotation.y) < 1e-9, 'el giro se midió con los mismos cuadros');
+  assert.ok(Math.abs(samples[0].angle - (npc.root.rotation.y - initialYaw)) < 1e-9, 'el giro se midió con los mismos cuadros');
 
   npc.target = npc.position.clone().add(new THREE.Vector3(0, 0, 3));
   const hidden = { ...ctx, frustum: { intersectsSphere: () => false } };
@@ -74,7 +79,10 @@ test('el paso del peatón recibe la distancia real desde la última pose, inclus
   assert.equal(samples.length, 2);
   assert.ok(samples[1].reset && samples[1].elapsed === .04);
   assert.ok(Math.abs(samples[1].distance - .04) < 1e-9, 'al reaparecer mide solo lo visible');
-});
+}
+
+test('el paso del peatón recibe la distancia real desde la última pose, incluso en el último tramo', t => measureVisibleStep(t, .5));
+test('si arranca sin esperar mide el giro desde la última pose, aunque ya viniera girando', t => measureVisibleStep(t, 0));
 
 test('`poseParams` manda sobre la postura fija del peatón', async () => {
   const npc = await npcFixture({ stance: 'bolsillos' });

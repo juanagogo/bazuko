@@ -54,7 +54,24 @@ function uniones(geo, cantidad) {
   return grupos;
 }
 
-function publicar(geo, original, cantidad) {
+// El rebote puede llevar una esquina de la placa fuera de la caja de reposo.
+// Cubrir el recorrido una sola vez, también al separar las ruedas en pleno pulso.
+function limites(geo, pulso) {
+  geo.computeBoundingBox();
+  if (!pulso) { geo.computeBoundingSphere(); return; }
+  const { min, max } = geo.boundingBox;
+  for (let i = 0; i < pulso.length; i += 7) {
+    const x = pulso[i + 1], y = pulso[i + 2], z = pulso[i + 3];
+    const a = pulso[i + 4], b = pulso[i + 5], c = pulso[i + 6];
+    min.x = Math.min(min.x, x - a, x + .1 * a); max.x = Math.max(max.x, x - a, x + .1 * a);
+    min.y = Math.min(min.y, y - b, y + .2 * b); max.y = Math.max(max.y, y - b, y + .2 * b);
+    min.z = Math.min(min.z, z - c, z + .16 * c); max.z = Math.max(max.z, z - c, z + .16 * c);
+  }
+  if (!geo.boundingSphere) geo.computeBoundingSphere();
+  geo.boundingBox.getBoundingSphere(geo.boundingSphere);
+}
+
+function publicar(geo, original, cantidad, pulso) {
   const { position, color, normal } = geo.attributes;
   position.needsUpdate = true;
   if (color) color.needsUpdate = true;
@@ -75,8 +92,39 @@ function publicar(geo, original, cantidad) {
       m[i] = n[i]; m[i + 1] = n[i + 1]; m[i + 2] = n[i + 2];
     }
   }
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
+  limites(geo, pulso);
+}
+
+// Igual que las posiciones, las dos muestras del acabado usan siete valores
+// por vértice tocado. Se descartan al llegar al pliegue, antes del rebote.
+function muestra(parte, i) {
+  const { normal, color, roce } = parte.propia.attributes;
+  if (!normal || !color) return;
+  (parte.acabado ??= []).push(normal.getX(i), normal.getY(i), normal.getZ(i),
+    color.getX(i), color.getY(i), color.getZ(i), roce?.getW(i) ?? 0);
+}
+
+function plegarAcabado(parte, pendiente) {
+  const { acabado: tonos, pulso } = parte;
+  const { normal, color, roce } = parte.propia.attributes;
+  for (let j = 0; j < pulso.length; j += 7) {
+    const i = pulso[j] / 3, k = j + pulso.length;
+    const x = lerp(tonos[k], tonos[j], pendiente), y = lerp(tonos[k + 1], tonos[j + 1], pendiente);
+    const z = lerp(tonos[k + 2], tonos[j + 2], pendiente);
+    const l = x * x + y * y + z * z;
+    if (l < 1e-8) normal.setXYZ(i, tonos[k], tonos[k + 1], tonos[k + 2]);
+    else {
+      const escala = pendiente > 0 && pendiente < 1 ? 1 / Math.sqrt(l) : 1;
+      normal.setXYZ(i, x * escala, y * escala, z * escala);
+    }
+    color.setXYZ(i, lerp(tonos[k + 3], tonos[j + 3], pendiente), lerp(tonos[k + 4], tonos[j + 4], pendiente),
+      lerp(tonos[k + 5], tonos[j + 5], pendiente));
+    if (roce) roce.setW(i, lerp(tonos[k + 6], tonos[j + 6], pendiente));
+  }
+  normal.needsUpdate = color.needsUpdate = true;
+  if (roce) roce.needsUpdate = true;
+  if (parte.aro) tramoCompleto(normal);
+  if (!pendiente) parte.acabado = null;
 }
 
 // El contacto cubre todo el tramo que tocó la pared. Si fue un poste,
@@ -97,14 +145,31 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
   const alzada = Math.min(.25, largo * .23);
   const porton = carroceria.belt(-Math.sign(a) * spec.L / 2);
   const cantidad = limite ?? origen.count;
+  const { aro, pasos, forro } = parte;
+  // En la buseta el piso viaja en el lote de las ópticas por su luz interior.
+  const iluminacion = spec.id === 'buseta' && base.attributes.lamp;
+  const centroLibre = spec.W / 2 - spec.wheel.width;
+  // La pestaña de chapa bajo la defensa une el guardabarros al piso.
+  // Su arista interior necesita la misma holgura que la cara que se ve.
+  const topeEje = eje => Math.min(centroLibre, carroceria.hw(eje) - spec.wheel.width - .085);
+  const delante = topeEje(spec.axleF), detras = topeEje(spec.axleR);
   let marcaMaxima = 0, cambio = false;
+  parte.recorrido = 0;
   for (let i = 0; i < cantidad; i++) {
-    if (parte.aro && i >= parte.aro.start && i < parte.aro.end + 4) continue;
+    if (pasos && i >= pasos.start && i < pasos.end) continue;
+    if (aro && i >= aro.start && i < aro.end + 4) continue;
+    if (iluminacion && iluminacion.getX(i) === LAMP.SIGN) continue;
     const x = origen.getX(i), y = origen.getY(i), z = origen.getZ(i);
     if (y < .12 || y > spec.r * 2 + .69) continue;
+    const portonInterior = forro && i >= forro.start && i < forro.end;
+    const tapaInterior = a > .5 && portonInterior;
+    // En la esquina posterior se encuentran dos forros. Sus cantos se
+    // recogen juntos, por detrás del stop y del labio del guardabarros.
+    const esquinaInterior = !tapaInterior && costado > .5 && forro && (portonInterior ||
+      (i >= forro.sideStart && i < forro.sideEnd && x === origen.getX(forro.start)));
     const dx = x - u, dz = z - v;
     const lateral = dx * b - dz * a, adentro = dx * a + dz * b;
-    if (adentro >= fondo || Math.abs(lateral) >= radio + .2) continue;
+    if (adentro >= fondo || (!tapaInterior && Math.abs(lateral) >= radio + .2)) continue;
     const perfil = 1 - smoothstep(adentro, -.035, fondo);
     const desdeBorde = spec.L / 2 + Math.sign(a) * x;
     const tapa = largo ? frontal * (1 - smoothstep(desdeBorde, largo * .59, largo * .9)) : 0;
@@ -115,25 +180,42 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
     const soporte = frontal > .9 && desdeBorde < .22 && Math.abs(z) < .37
       ? (1 - smoothstep(Math.abs(z), .20, .37)) * (1 - smoothstep(desdeBorde, .1, .22)) : 0;
     let borde = 1 - smoothstep(Math.abs(lateral), tramo, radio);
+    if (tapaInterior) {
+      // El forro plano recibe también el empuje del centro del portón. Si se
+      // frena en los dos arcos, queda atravesando la defensa tras un alcance.
+      borde = Math.max(borde, 1 - smoothstep(Math.abs(lateral + z * a), tramo, radio));
+      altura = Math.max(.34, altura);
+    }
     if (soporte) {
       const centroPlaca = lateral + z * a;
       const izq = 1 - smoothstep(Math.abs(centroPlaca + .2 * a), tramo, radio);
       const der = 1 - smoothstep(Math.abs(centroPlaca - .2 * a), tramo, radio);
       borde = lerp(borde, lerp(izq, der, clamp(.5 + z / .4, 0, 1)), soporte);
-      // La placa de un portón alto acompaña la inclinación del paño
-      // vertical que la sujeta, sin estirarse sobre el parachoques.
-      if (!largo) altura = lerp(altura, clamp((porton - y) / Math.max(.5, porton - .36), 0, 1), soporte);
     }
+    // Las costuras del alojamiento de la placa y el portón que la sostiene
+    // comparten una misma inclinación hasta doblar hacia los guardabarros.
+    if (!largo && !tapaInterior) {
+      const paño = a > 0 && spec.gaps?.hatch
+        ? frontal * (1 - smoothstep(desdeBorde, .14, .43)) * (1 - smoothstep(Math.abs(z), .35, spec.W * .52)) : 0;
+      altura = lerp(altura, clamp((porton - y) / Math.max(.5, porton - .36), 0, 1), Math.max(paño, soporte));
+    }
+    if (esquinaInterior) altura = Math.max(.5, altura);
     const marca = energia * borde * altura;
     if (!marca) continue;
 
     // El límite de la lámina depende de la distancia al neumático. También
     // restringe golpes sucesivos para que no acaben tapando el arco.
-    const eje = Math.min(Math.abs(x - spec.axleF), Math.abs(x - spec.axleR));
-    const hueco = Math.hypot(eje, Math.max(0, y - spec.r)) - spec.r - .02;
-    const centro = 1 - smoothstep(Math.abs(z), spec.W / 2 - spec.wheel.width - .2, spec.W / 2 - spec.wheel.width);
-    const libre = Math.max(centro, clamp(hueco / .56, 0, 1));
-    const paso = Math.max(centro, clamp(hueco / .29, 0, 1));
+    const df = Math.abs(x - spec.axleF), dr = Math.abs(x - spec.axleR);
+    const eje = Math.min(df, dr);
+    // Bajo el eje la cuerda de la pestaña es recta. Reservar dos centímetros
+    // más para su punto medio y para el rebote de la carrocería sobre la rueda.
+    const margen = .02 + .024 * (1 - smoothstep(y - spec.r, .20, .32));
+    const hueco = Math.hypot(eje, Math.max(0, y - spec.r)) - spec.r - margen;
+    const porEje = df < dr ? delante : detras;
+    const cerca = 1 - smoothstep(hueco, .22, .44);
+    const centro = 1 - smoothstep(Math.abs(z), lerp(centroLibre - .2, porEje - .13, cerca), lerp(centroLibre, porEje, cerca));
+    const libre = tapaInterior ? 1 : Math.max(centro, clamp(hueco / .56, 0, 1));
+    const paso = esquinaInterior ? 1 : Math.max(centro, clamp(hueco / .29, 0, 1));
     const chapa = smoothstep(y, cintura - .2, cintura - .025);
     // En un furgón el espacio hasta el parabrisas es mucho más corto que
     // en un sedán. La defensa puede hundirse más que el borde del capó.
@@ -144,7 +226,7 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
     const altoGolpe = .31 + spec.r + lateral * .16;
     const surco = 1 - smoothstep(Math.abs(y - altoGolpe), 0, .26);
     const peso = marca * perfil;
-    const hundir = peso * (.23 + .25 * frontal - costado * .073 * (1 - surco) + arruga);
+    const hundir = peso * (esquinaInterior ? .25 : .23 + .25 * frontal - costado * .073 * (1 - surco) + arruga);
     let levantar = 0;
     if (tapa && chapa) {
       // Dos nervios oblicuos se encuentran sobre el larguero. El lomo
@@ -158,7 +240,7 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
       levantar = marca * tapa * chapa * (relieve * fuerza + arruga * perfil);
     }
     const bajar = peso * (1 - chapa) * (.044 + (1 - soporte) * .022 * Math.sin(11 * lateral + 2));
-    const empujeY = levantar - bajar * libre;
+    const empujeY = tapaInterior ? peso * .06 : levantar - bajar * libre;
     if (!(a * avance) && !(b * paso) && !empujeY) continue;
 
     // Un golpe en una puerta no necesita copiar el vidrio ni los faros intactos.
@@ -166,15 +248,25 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
     cambio = true;
     const ox = position.getX(i) - x, oy = position.getY(i) - y, oz = position.getZ(i) - z;
     const fx = clamp(ox + a * hundir * Math.max(0, avance - Math.abs(ox) / .56), -.56, .56);
-    const fz = clamp(oz + b * hundir * Math.max(0, paso - Math.abs(oz) / .27), -.27 * paso, .27 * paso);
+    let fz = clamp(oz + b * hundir * Math.max(0, paso - Math.abs(oz) / .27), -.27 * paso, .27 * paso);
     const fy = clamp(oy + empujeY * (1 - Math.abs(oy) / .3), -.12 * libre, largo ? alzada + .03 : .28);
+    if (tapaInterior && y < spec.r * 2) {
+      // La parte baja se pliega entre los guardabarros al acercarse al eje.
+      const huecoInicial = Math.max(.08, dr - spec.r - .03);
+      const plegado = smoothstep(fx, Math.max(0, huecoInicial - .20), huecoInicial);
+      const anchoLibre = lerp(Math.abs(z), detras - .10, plegado);
+      fz = clamp(z + fz, -anchoLibre, anchoLibre) - z;
+    }
     position.setXYZ(i, x + fx, y + fy, z + fz);
     // Solo vibra el incremento de este impacto. Conservar el reposo exacto
     // evita que el rebote se sume a una abolladura posterior.
-    const ax = (fx - ox) * .10, ay = (fy - oy) * .2, az = (fz - oz) * .16;
-    if (Math.abs(ax) + Math.abs(ay) + Math.abs(az) > .001) {
+    const ax = position.getX(i) - (x + ox), ay = position.getY(i) - (y + oy), az = position.getZ(i) - (z + oz);
+    if (golpe.compresion ? ax || ay || az : .10 * Math.abs(ax) + .2 * Math.abs(ay) + .16 * Math.abs(az) > .001) {
       (parte.pulso ??= []).push(i * 3, position.getX(i), position.getY(i), position.getZ(i), ax, ay, az);
+      if (golpe.compresion) muestra(parte, i);
     }
+    if (tapaInterior || esquinaInterior) continue;
+    parte.recorrido = Math.max(parte.recorrido, ax * a + az * b);
     if (marca > .001) marcaMaxima = Math.max(marcaMaxima, fx * a + fz * b);
     if (color) {
       const magnitud = Math.sqrt(fx * fx + fy * fy + fz * fz);
@@ -198,7 +290,11 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
     }
     malla.geometry = parte.propia;
     if (parte.propia.attributes.roce) parte.propia.attributes.roce.needsUpdate = true;
-    publicar(parte.propia, base, cantidad);
+    publicar(parte.propia, base, cantidad, parte.pulso);
+    if (parte.acabado) {
+      for (let j = 0; j < parte.pulso.length; j += 7) muestra(parte, parte.pulso[j] / 3);
+      parte.acabado = new Float32Array(parte.acabado);
+    }
   }
   return marcaMaxima;
 }
@@ -264,6 +360,8 @@ export class Abolladuras {
     this.fisuras = new Map();
     this.danos = { frente: 0, atras: 0, izquierda: 0, derecha: 0, ultimo: null, revision: 0 };
     this.molduras = pieza(molduras, baseMolduras);
+    this.molduras.pasos = geo.batches.trim.wheelWells;
+    this.molduras.forro = geo.batches.trim.hatchLiner;
     this.molduras.aro = geo.batches.trim.wheel;
     this.giro = 0;
     this.kmh = 0;
@@ -274,6 +372,7 @@ export class Abolladuras {
     this.cristal = pieza(vidrios);
     this.piezas = [this.chapa, this.opticas, this.halo, this.cristal, this.molduras];
     this.vibrando = false;
+    this.compresion = null;
   }
 
   recibir(punto, fuerza) {
@@ -310,6 +409,14 @@ export class Abolladuras {
       this.danos.ultimo = zona;
       this.danos.revision++;
     }
+    // El estado mecánico y las ópticas ya son definitivos. Solo los vértices
+    // del último golpe vuelven al contacto para recorrer la compresión.
+    if (this.vibrando && punto.compresion) {
+      this.compresion = punto.compresion;
+      this.compresion.recorrido += Math.max(this.chapa.recorrido, this.molduras.recorrido);
+      this.compresion.activas.add(this);
+      this._vibrar(0, 1);
+    }
     return this.danos;
   }
 
@@ -333,29 +440,49 @@ export class Abolladuras {
     turnWheel(pieza.aro, pieza.base, pieza.propia, this.giro, kmh, soloAguja);
   }
 
-  animar(dt) {
-    if (!this.vibrando || !(dt > 0)) return;
+  animar(dt, desdeChoque = false) {
+    // El contacto común usa un único reloj, aunque ambos carros se actualicen
+    // antes o después que el sistema. Las abolladuras directas usan el del carro.
+    if (!this.vibrando || !(dt > 0) || desdeChoque !== !!this.compresion) return;
     this.tiempo += dt;
     const t = this.tiempo;
+    if (this.compresion) {
+      const { duracion, rebote } = this.compresion;
+      if (t < duracion) {
+        const u = t / duracion;
+        this._vibrar(rebote * u * u * (3 - 2 * u), (1 - u) * (1 - u));
+      } else {
+        const resto = t - duracion;
+        this._vibrar(t < .6 ? rebote * Math.cos(this.frecuencia * resto) * Math.exp(-10 * resto) : 0);
+      }
+      return;
+    }
     this._vibrar(t < .6 ? Math.sin(this.frecuencia * t) * Math.exp(-9 * t) : 0);
   }
 
-  _vibrar(factor) {
+  _vibrar(factor, pendiente = 0) {
+    const fx = .1 * factor - pendiente, fy = .2 * factor - pendiente, fz = .16 * factor - pendiente;
+    const fin = !factor && !pendiente;
     for (const pieza of this.piezas) {
       const datos = pieza.pulso;
       if (!datos) continue;
       const pos = pieza.propia.attributes.position;
       for (let j = 0; j < datos.length; j += 7) {
         const i = datos[j];
-        pos.array[i] = datos[j + 1] + datos[j + 4] * factor;
-        pos.array[i + 1] = datos[j + 2] + datos[j + 5] * factor;
-        pos.array[i + 2] = datos[j + 3] + datos[j + 6] * factor;
+        pos.array[i] = datos[j + 1] + datos[j + 4] * fx;
+        pos.array[i + 1] = datos[j + 2] + datos[j + 5] * fy;
+        pos.array[i + 2] = datos[j + 3] + datos[j + 6] * fz;
       }
       pos.needsUpdate = true;
       if (pieza.aro) tramoCompleto(pos);
-      if (!factor) pieza.pulso = null;
+      if (pieza.acabado) plegarAcabado(pieza, pendiente);
+      if (fin) pieza.pulso = null;
     }
-    if (!factor) this.vibrando = false;
+    if (fin) {
+      this.vibrando = false;
+      this.compresion?.activas.delete(this);
+      this.compresion = null;
+    }
   }
 
   // Las ruedas y las plumillas se anexan al final al estacionar. Trasladar solo
@@ -371,12 +498,13 @@ export class Abolladuras {
       siguiente.propia.attributes[nombre].array.set(atributo.array.subarray(0, this.cantidad * atributo.itemSize));
     }
     if (propia.attributes.roce) rocesDe(siguiente.propia).array.set(propia.attributes.roce.array.subarray(0, 4 * this.cantidad));
-    siguiente.propia.computeBoundingBox();
-    siguiente.propia.computeBoundingSphere();
+    limites(siguiente.propia, siguiente.pulso);
     propia.dispose();
   }
 
   dispose() {
+    this.compresion?.activas.delete(this);
+    this.compresion = null;
     for (const fisura of this.fisuras.values()) fisura.dispose();
     for (const { malla, base, propia } of this.piezas) {
       if (!propia) continue;

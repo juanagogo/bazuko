@@ -43,6 +43,68 @@ test('la mano derecha alcanza las manijas de ambos taxis con rumbo e inclinació
   }
 });
 
+test('cuando un muro impide usar la puerta izquierda, toma la derecha con la zurda y cruza la consola antes de arrancar', () => {
+  for (const model of ['citadino', 'sedanPopular']) for (const hz of [30, 60, 120]) {
+    const { scene, input, p } = fixture(), collisions = new CollisionSystem();
+    const car = new Car(scene, new Vector3(), 0, { kind: 'taxi', model, variant: 3 });
+    const wall = new Group();
+    wall.position.set(0, .9, -car.width / 2 - .20);
+    collisions.add(wall, new Vector3(car.length, 1.8, .29));
+    collisions.setVehicles([car]);
+    const sounds = [];
+    const audio = { playCarDoor: (c, kind) => sounds.push([kind, c.puerta.lado]), playCarStart: () => sounds.push(['motor']) };
+    const sistema = new CarjackSystem({ player: p, cars: [car], audio, collisions,
+      world: { active: { getMovementGroundHeight: () => 0 } } });
+    sistema._owned.add(car);
+    p.position.copy(car.driverDoor(new Vector3(), 1)); p.root.position.copy(p.position);
+    sistema.update(1 / hz, input);
+    assert.match(sistema.prompt, /pasajero/);
+    sistema.enter({ car });
+    assert.equal(sistema.transition.lado, 1);
+    let conManija = 0, cruce = 1, pasos = 0;
+    for (let i = 0; i < hz * 3 && sistema.transition; i++) {
+      sistema.update(1 / hz, input);
+      const tr = sistema.transition;
+      if (!tr) break;
+      if (tr.phase === 'grab' && tr.contact.weight > .999) {
+        assert.ok(hand(p, 'L').distanceTo(car.driverDoorHandle(new Vector3(), 1)) < .02, model);
+        conManija++;
+      }
+      if (tr.cruce < 1) {
+        assert.ok(tr.cruce < cruce && p.root.visible);
+        assert.ok(Math.abs(car.puerta.pivote.rotation.y) < 1e-6);
+        assert.equal(sounds.length, 2);
+        cruce = tr.cruce;
+        pasos++;
+      }
+    }
+    assert.ok(conManija >= 4 && pasos > hz * .4 && cruce < .06);
+    assert.deepEqual(sounds, [['open', 1], ['close', 1], ['motor']]);
+    assert.equal(sistema.transition, null); assert.equal(car.puerta, null);
+    assert.equal(p.root.visible, false);
+    sistema.reset(); p.dispose(); car.dispose();
+  }
+});
+
+test('dos costados ocupados no prometen una puerta disponible ni cobran el robo', () => {
+  const { scene, input, p } = fixture(), collisions = new CollisionSystem();
+  const car = new Car(scene, new Vector3(), 0, { kind: 'carro', model: 'citadino' });
+  const steal = { buscado: 0 };
+  for (const lado of [1, -1]) {
+    const wall = new Group();
+    wall.position.set(0, .8, lado * (car.width / 2 + .2));
+    collisions.add(wall, new Vector3(car.length, 1.6, .27));
+  }
+  const sistema = new CarjackSystem({ player: p, cars: [car], collisions, steal });
+  p.position.set(car.length * .5 + .5, 0, 0); p.root.position.copy(p.position);
+  sistema.update(1 / 60, input);
+  assert.match(sistema.prompt, /No hay paso/);
+  assert.equal(sistema.enter({ car }), false);
+  assert.equal(sistema.car, null); assert.equal(steal.buscado, 0);
+  assert.equal(p.root.visible, true); assert.ok(!car.puerta);
+  p.dispose(); car.dispose();
+});
+
 test('desde el pasajero elige el extremo libre del taxi y sólo cuenta el robo al llegar a la puerta', () => {
   for (const blocked of [[1], [-1], [-1, 1]]) {
     const { scene, input, p } = fixture(), collisions = new CollisionSystem();

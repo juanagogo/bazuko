@@ -471,3 +471,29 @@ export function rutaRoja(ctx, puntos, k) {
   ctx.stroke();
   ctx.restore();
 }
+
+/** Un círculo une el último punto en carro con la línea punteada hasta el destino a pie. */
+export function tramoAPie(ctx, gps, k) {
+  if (!gps?.driving || !gps.dropOff || !gps.walkingRoute?.length) return;
+  if (gps.walkingDistance < 2) return;
+  const { x, z } = gps.dropOff;
+  ctx.save();
+  ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.setLineDash([1 / k, 5 / k]);
+  ctx.beginPath();
+  ctx.moveTo(x, z);
+  for (const punto of gps.walkingRoute) ctx.lineTo(punto.x, punto.z);
+  ctx.strokeStyle = CINTA;
+  ctx.lineWidth = 4.8 / k;
+  ctx.stroke();
+  ctx.strokeStyle = ROJO;
+  ctx.lineWidth = 2.55 / k;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = CINTA;
+  ctx.beginPath();
+  ctx.arc(x, z, 4.2 / k, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}

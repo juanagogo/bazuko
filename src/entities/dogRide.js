@@ -92,6 +92,7 @@ export class DogRide {
 
   board() {
     const { dog, car } = this;
+    dog._alarm = null;
     const pedestrians = dog.navigation?.district?.trafficPedestrians;
     const index = pedestrians?.indexOf(dog) ?? -1;
     if (index >= 0) {
@@ -117,6 +118,7 @@ export class DogRide {
   pose(dt) {
     const { dog, car } = this;
     const alert = dog._posture.ears;
+    const flinch = dog._alarm?.flinch ?? 0;
     const tuck = 1 - smoothstep(this.elapsed, 0, .45);
     let aim = -.58 + .24 * Math.sin(this.elapsed * 1.9) + .86 * Math.max(0, Math.sin(this.elapsed * .85)) ** 8;
     if (dog._lookAt) {
@@ -135,9 +137,9 @@ export class DogRide {
       dog._turn('mano_' + side, -.185);
     }
     dog._turn('cuello', .2 + .14 * tuck - this.lift, this.gaze * .31);
-    dog._turn('cabeza', .29 - .08 * alert + .13 * tuck, this.gaze * .69, .06 * Math.sin(this.elapsed * 2.3));
-    dog._turn('oreja_R', .10 - .12 * alert, 0, .6 - .10 * alert);
-    dog._turn('oreja_L', -.24 * alert, 0, .08 * alert);
+    dog._turn('cabeza', .29 - .08 * alert + .13 * tuck + .18 * flinch, this.gaze * .69, .06 * Math.sin(this.elapsed * 2.3));
+    dog._turn('oreja_R', .10 - .12 * alert, -.28 * flinch, .6 - .10 * alert + .27 * flinch);
+    dog._turn('oreja_L', -.24 * alert, .31 * flinch, .08 * alert - .29 * flinch);
     // La cola se dobla por el costado, sin atravesar el respaldo.
     dog._turn('cola_1', 2.35, -2.4, .94);
     dog._turn('cola_2', 0, -.58);
@@ -196,8 +198,13 @@ export class DogRide {
     };
     const candidates = [];
     let fallback = null;
-    for (const side of [1, -1]) for (const x of [center, center - .96, center + .72]) {
-      candidates.push([x, side * hz, 0, side]);
+    for (const side of [1, -1]) {
+      // Al bajarse el conductor da un paso hacia atrás para cerrar. Dejar otro
+      // hueco a la altura de la rueda trasera antes de probar el parachoques.
+      const trasera = Math.max(-hx + .18, center - 1.5);
+      for (const x of [center, center - .96, trasera, center + .72]) {
+        candidates.push([x, side * hz, 0, side]);
+      }
     }
     for (const sign of [-1, 1]) for (const z of [.55, -.55]) candidates.push([sign * hx, z, sign, 0]);
     for (const [x, z, dx, dz] of candidates) {
@@ -236,7 +243,7 @@ export class DogRide {
 
   // No lo hace perseguir un carro que ya arrancó. Si estaba en su línea
   // de marcha, sale por el costado más corto que tenga paso.
-  wait(dt, driver, traffic) {
+  wait(dt, driver, traffic, npcs) {
     const { dog, car } = this;
     this.route = null;
     const h = car.group.rotation.y, c = Math.cos(h), s = Math.sin(h);
@@ -252,12 +259,20 @@ export class DogRide {
         const goal = beside(car, ahead, i ? -preferred : preferred, this.escape);
         if (this.ground(goal.x, goal.z, dog.position.y) === null ||
             dog.navigation?.clearLine?.(dog.position, goal) === false) continue;
+        // Para salir de la línea de las ruedas corre hacia delante, aunque
+        // el ruido del choque lo hubiera hecho empezar a retroceder.
+        if (dog._alarm) dog._alarm.moving = false;
         dog.state = 'follow';
         dog._still = 0;
         dog.speed = dog._trail.advance(dog, dt, goal, 5.4, Infinity, traffic);
         dog._groundAndPlace();
         return;
       }
+    }
+    if (dog._alarm) {
+      dog._alarm.walk(dog, dt, null, npcs, traffic, driver);
+      dog._groundAndPlace();
+      return;
     }
     dog.state = 'idle';
     dog.speed = 0;
@@ -341,13 +356,16 @@ export class DogRide {
     }
     if (this.launch || (stopped && this.route)) {
       if (this.walk(dt, traffic)) return true;
-      if (!this.route) { this.wait(dt, driver, traffic); return true; }
+      if (!this.route) { this.wait(dt, driver, traffic, npcs); return true; }
       dog.speed = dog._still = 0;
       dog._lookAt = car.position;
       dog.state = 'board';
       const angle = Math.atan2(car.position.x - dog.position.x, car.position.z - dog.position.z) - dog.group.rotation.y;
       dog.group.rotation.y += Math.atan2(Math.sin(angle), Math.cos(angle)) * -Math.expm1(-14 * dt);
-      if (driver.transition?.kind === 'enter' && driver.transition.phase !== 'slip') return true;
+      // Si el conductor tuvo que subir por este lado, le deja libre el asiento
+      // hasta que cierre y se deslice detrás del volante.
+      const tr = driver.transition;
+      if (tr?.kind === 'enter' && (tr.lado === 1 || tr.phase !== 'slip')) return true;
       this.launch ??= dog.position.clone();
       this.elapsed += dt;
       const k = smoothstep(this.elapsed, 0, JUMP);
@@ -358,7 +376,7 @@ export class DogRide {
       if (this.elapsed >= JUMP || !stopped) this.board();
       return true;
     }
-    this.wait(dt, driver, traffic);
+    this.wait(dt, driver, traffic, npcs);
     return true;
   }
 }

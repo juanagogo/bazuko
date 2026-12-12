@@ -33,6 +33,42 @@ function paseo({ model = 'citadino', x = 0, z = -2.85, yaw = 0 } = {}) {
   return { car, dog, district, collisions, player, options, carjack, tick };
 }
 
+test('espera a que el conductor deje libre el asiento al subir por la puerta del pasajero', () => {
+  const { dog, car, carjack, tick } = paseo({ z: 2.45 });
+  carjack.transition = { kind: 'enter', lado: 1, phase: 'slip' };
+  tick(90);
+  assert.equal(dog.state, 'board');
+  dog.watchCrash({ ...car.position, severity: 1 });
+  assert.equal(dog._alarm, null);
+  assert.ok(!dog.riding);
+  carjack.transition.phase = 'close';
+  tick(42);
+  assert.ok(!dog.riding);
+  carjack.transition = null;
+  tick(36);
+  assert.equal(dog.riding, car);
+  dog.destroy(); car.dispose();
+});
+
+test('si quedó afuera cuando chocan deja más espacio y no sale tras el carro', () => {
+  const { dog, car, player, carjack, tick, collisions } = paseo({ z: 2.45 });
+  carjack.speed = 7;
+  tick();
+  dog.watchCrash({ ...car.position, severity: .9 });
+  for (let i = 0; i < 210; i++) {
+    const before = dog.position.clone();
+    car.position.x += carjack.speed / 60;
+    player.copy(car.position);
+    collisions.setVehicles([car]);
+    tick();
+    assert.ok(!dog.riding && dog.position.distanceTo(before) < .05);
+    assert.ok(distanceToCarBody(dog.position, car) > 1.3);
+  }
+  assert.equal(dog._alarm, null);
+  assert.ok(dog.position.z > 13.6 && Math.abs(dog.position.x - 10) < .01);
+  dog.destroy(); car.dispose();
+});
+
 test('con Y se acerca, salta, viaja con la suspensión, avisa y baja por el lado libre', () => {
   const { car, dog, district, collisions, player, options, tick } = paseo();
   const group = dog.group;
@@ -58,6 +94,17 @@ test('con Y se acerca, salta, viaja con la suspensión, avisa y baja por el lado
   }
   assert.deepEqual([...states], ['follow', 'board', 'ride']);
   assert.ok(dog.group === group && dog.riding === car && group.parent === car.vehicle.bodyVisual);
+  // El Chato llega antes de que el conductor cierre la puerta. Medir los 85 pasos
+  // de aceleración desde el momento en que el jugador recupera el volante.
+  const origen = car.position.clone();
+  input.axis.z = -1;
+  for (let i = 0; driver.transition && i < 60; i++) {
+    step();
+    assert.ok(dog.riding === car);
+    assert.ok(origen.distanceTo(car.position) < .001);
+  }
+  assert.equal(driver.transition, null);
+  assert.equal(car.puerta, null);
   assert.ok(group.position.z > 0 && dog._posture.sit === 1);
   assert.equal(district.trafficPedestrians.length, 0);
   const local = group.position.clone();
@@ -65,7 +112,6 @@ test('con Y se acerca, salta, viaja con la suspensión, avisa y baja por el lado
   window.addEventListener('dog-alert', () => alerts++);
   options.patrols.push({ police: true, car: { position: at(21, 20) } });
   options.wanted = 1;
-  input.axis.z = -1;
   for (let i = 0; i < 85; i++) {
     step();
     assert.ok(dog.position.distanceTo(car.vehicle.bodyVisual.localToWorld(local.clone())) < 1e-6);

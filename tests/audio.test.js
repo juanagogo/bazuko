@@ -718,6 +718,24 @@ test('la lluvia mantiene un único bucle, respeta pausa y se detiene al despejar
   audio.dispose();assert.equal(rain.unloaded,true);
 });
 
+test('la intensidad de la llovizna se conserva al tocar otra categoría y al hablar sobre ella', () => {
+  const { audio } = fixture();
+  audio.setRainLevel(.3);
+  audio.setRaining(true);
+  audio.setRainLevel(.3);
+  const rain = audio.sounds.rain, voz = rain.voices.get(audio._rainId);
+  const llovizna = .45 * (.4 + .6 * .3);
+  assert.equal(voz.volume, llovizna);
+  audio.setMix('voices', .6);
+  audio.setRainLevel(.3);
+  assert.equal(voz.volume, llovizna);
+  audio._voiceActive = () => true;
+  audio.updateWorld(.05, origin, null, []);
+  assert.ok(Math.abs(voz.volume - llovizna * audio._duck) < 1e-6);
+  assert.equal(rain.starts, 1);
+  audio.dispose();
+});
+
 test('una lluvia que todavía carga no acumula reproducciones pendientes', () => {
   const {audio}=fixture(),rain=audio.sounds.rain;rain.loaded=false;
   for(let i=0;i<60;i++)audio.setRaining(true);

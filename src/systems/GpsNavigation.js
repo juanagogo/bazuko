@@ -1,6 +1,9 @@
 // src/systems/GpsNavigation.js
-// GPS a pie: A* sobre la grilla de tiles con preferencia por andenes y cruces.
+// A pie usa A* con preferencia por andenes y cruces. En carro se enlaza
+// la red vial con la misma ruta peatonal desde la calle del destino.
 // La grilla incluye filas con Z negativa para la extensión del Portal del Centro.
+import { DrivingNavigation } from './DrivingNavigation.js';
+import { walkFromDoor } from './WalkingDeparture.js';
 
 const SQRT2 = Math.SQRT2;
 const NEIGHBORS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
@@ -45,6 +48,24 @@ export class GpsNavigation {
     this._suffix = [];
     this._progress = 0;
     this._lastPlan = -Infinity;
+    this.driving = false;
+    this._resetWalk();
+  }
+
+  /** Las dos funciones se consultan bajo demanda. Sin destino no se prepara la red vial. */
+  setVehicleSource(district, currentCar, parkedCars = null) {
+    this._district = district;
+    this._currentCar = currentCar;
+    this._parkedCars = parkedCars;
+    this._plannedCar = null;
+    this._roads = null;
+    this._roadOrigin = null;
+  }
+
+  _resetWalk() {
+    this.dropOff = null;
+    this.walkingRoute = [];
+    this.walkingDistance = 0;
   }
 
   _index(tx, tz) {
@@ -229,7 +250,7 @@ export class GpsNavigation {
 
   /**
    * Fija un destino y calcula la ruta desde `from`.
-   * @returns {boolean} true si existe ruta a pie.
+   * @returns {boolean} true si hay ruta en el modo actual.
    */
   setWaypoint(waypoint, from, now = performance.now()) {
     if (!waypoint || !Number.isFinite(waypoint.x) || !Number.isFinite(waypoint.z)) return false;
@@ -249,20 +270,55 @@ export class GpsNavigation {
     this.routeLength = 0;
     this._suffix = [];
     this._progress = 0;
+    this.driving = false;
+    this._plannedCar = null;
+    this._resetWalk();
   }
 
-  _plan(from, now) {
+  _plan(from, now, occupancyUpdated = false) {
     this._lastPlan = now;
-    const path = from ? this.findPath(from, this.waypoint) : null;
+    this._roadOrigin = null;
+    this._resetWalk();
+    const car = this._currentCar?.();
+    const leftCar = !car && this.driving ? this._plannedCar?.deref() : null;
+    this.driving = !!car;
+    this._plannedCar = car ? new WeakRef(car) : null;
+    let path = null;
+    if (this.driving && from) {
+      if (this._district?.tileTypeAt && !this._roads?.fits(car)) this._roads = new DrivingNavigation(this._district, this, car);
+      if (!occupancyUpdated && this._parkedCars) this._roads?.parking.refresh(this._parkedCars(), car);
+      this._nextParkingCheck = now + REPLAN_INTERVAL;
+      this._roadOrigin = this._roads?.origin(from);
+      const plan = this._roads?.plan(from, this.waypoint, this._roadOrigin);
+      if (plan) {
+        path = plan.road;
+        this.dropOff = plan.stop;
+        this.walkingRoute = plan.walk;
+        this.walkingDistance = plan.meters;
+      }
+    } else if (from) {
+      path = this.findPath(from, this.waypoint);
+      if (leftCar && path && this._roads) {
+        const { parking, collisions } = this._roads;
+        const barrier = this.destinationBarrier?.(this.waypoint, from);
+        path = walkFromDoor(leftCar, from, path, (x, z, y) => {
+          const point = { x, z };
+          const ground = this._district.getMovementGroundHeight?.(x, z, y) ?? y;
+          return Math.abs(ground - y) <= .35 && !this._blocked(point, point, barrier) &&
+            parking.clear(point, point, true, collisions, ground) ? ground : null;
+        });
+      }
+    }
     if (!path) {
       this.route = [];
       this.routeLength = 0;
       this._suffix = [];
+      this._progress = 0;
       return false;
     }
     // Conserva la coordenada exacta cuando el destino está dentro de un tile transitable.
     const end = path[path.length - 1];
-    if (Math.hypot(end.x - this.waypoint.x, end.z - this.waypoint.z) > .5 && this.isRoutable(this.waypoint.x, this.waypoint.z)) {
+    if (!this.driving && Math.hypot(end.x - this.waypoint.x, end.z - this.waypoint.z) > .5 && this.isRoutable(this.waypoint.x, this.waypoint.z)) {
       path.push({ x: this.waypoint.x, z: this.waypoint.z });
     }
     this.route = path;
@@ -278,6 +334,10 @@ export class GpsNavigation {
   /** Distancia del jugador a la ruta y avance del tramo actual. */
   _track(pos) {
     const route = this.route;
+    if (this.dropOff && (pos.x - this.dropOff.x) ** 2 + (pos.z - this.dropOff.z) ** 2 <= 1) {
+      this._progress = route.length - 2;
+      return 0;
+    }
     let best = Infinity, bestSeg = this._progress;
     // Solo se busca hacia adelante para no retroceder en rutas que se cruzan.
     for (let i = this._progress; i < route.length - 1 && i < this._progress + 12; i++) {
@@ -296,14 +356,43 @@ export class GpsNavigation {
    */
   update(pos, now = performance.now()) {
     if (!this.waypoint || !pos) return null;
-    if (Math.hypot(pos.x - this.waypoint.x, pos.z - this.waypoint.z) < (this.waypoint.arrivalDistance ?? GPS_ARRIVAL_DISTANCE)
+    const car = this._currentCar?.() ?? null;
+    if (!car && Math.hypot(pos.x - this.waypoint.x, pos.z - this.waypoint.z) < (this.waypoint.arrivalDistance ?? GPS_ARRIVAL_DISTANCE)
       && this._acceptsArrival(this.waypoint, pos)) {
       const reached = this.waypoint;
       this.clear();
       this.lastArrival = reached;
       return 'arrived';
     }
-    const off = this.route.length > 1 ? this._track(pos) : Infinity;
+    if (!!car !== this.driving || (car && (this._plannedCar?.deref() !== car || (this._roads && !this._roads.fits(car))))) {
+      this._plan(pos, now);
+      return 'replanned';
+    }
+    // Una salida de la red o un cambio de piso no deben dejar una flecha
+    // que lleve por la acera. En el mismo lugar sin salida, no reintentamos.
+    if (this.driving) {
+      // Un carro que se movió en otra cuadra no obliga a recalcular. Si antes
+      // no había paso, una calle despejada sí permite volver a intentarlo.
+      if (this._roads && this._parkedCars && now >= this._nextParkingCheck) {
+        this._nextParkingCheck = now + REPLAN_INTERVAL;
+        if (this._roads.parking.refresh(this._parkedCars(), car) &&
+            (!this.route.length || !this._roads.stillClear(pos, this.route, this._progress, this.walkingRoute))) {
+          this._plan(pos, now, true);
+          return 'replanned';
+        }
+      }
+      const origin = this._roads?.origin(pos);
+      if (!this.route.length && origin === this._roadOrigin) return null;
+      if (origin < 0 || !this.route.length) {
+        if (origin < 0 || now - this._lastPlan >= REPLAN_INTERVAL) {
+          this._plan(pos, now);
+          return 'replanned';
+        }
+        return null;
+      }
+    }
+    const off = this.route.length > 1 ? this._track(pos) : this.dropOff
+      ? Math.hypot(pos.x - this.dropOff.x, pos.z - this.dropOff.z) : Infinity;
     if (off > GPS_OFF_ROUTE_DISTANCE && now - this._lastPlan >= REPLAN_INTERVAL) {
       this._plan(pos, now);
       return 'replanned';
@@ -323,8 +412,10 @@ export class GpsNavigation {
 
   remainingDistance(pos) {
     if (!this.waypoint) return 0;
+    if (this.driving && !this.dropOff) return null;
     const next = this.route[this._progress + 1];
-    if (!next) return Math.hypot(this.waypoint.x - pos.x, this.waypoint.z - pos.z);
+    const target = this.dropOff ?? this.waypoint;
+    if (!next) return Math.hypot(target.x - pos.x, target.z - pos.z);
     return Math.hypot(next.x - pos.x, next.z - pos.z) + this._suffix[this._progress + 1];
   }
 
@@ -349,9 +440,10 @@ export class GpsNavigation {
 
   /** Punto de la ruta a `ahead` metros del jugador, para indicar el giro siguiente. */
   lookAhead(pos, ahead = 10) {
-    if (!this.waypoint) return null;
+    if (!this.waypoint || (this.driving && !this.dropOff)) return null;
     const route = this.remainingRoute(pos);
-    if (route.length < 2) return { x: this.waypoint.x, z: this.waypoint.z };
+    const target = this.dropOff ?? this.waypoint;
+    if (route.length < 2) return { x: target.x, z: target.z };
     let left = ahead;
     for (let i = 0; i < route.length - 1; i++) {
       const a = route[i], b = route[i + 1];

@@ -6,6 +6,8 @@ import { INTERACT_RANGE } from '../utils/constants.js';
 import { addComedorCounter, BASKET_SHELF } from './comedorMostrador.js';
 
 export const COMEDOR_NAME = 'Comedor Comunitario';
+// A 1,65 m del centro quedan 15 cm hasta la colisión y otros 15 hasta perder la E.
+const COUNTER_RADII = Object.freeze({ x: .54, z: .12 });
 
 export class ComedorComunitario {
   constructor(scene, position) {
@@ -82,7 +84,7 @@ export class ComedorComunitario {
   /** El mostrador mira a +Z y se atiende desde el borde libre de la plataforma. */
   get gpsWaypoint() {
     const { x, z } = this.position;
-    return { x, z: z + 1.65, access: { x, z: z + 2 }, arrivalDistance: 1.2 };
+    return { x, z: z + 1.65, access: { x, z: z + 2 }, arrivalDistance: 1.2, beaconRadii: COUNTER_RADII };
   }
 
   acceptsGpsArrival(position, interactionTarget) {

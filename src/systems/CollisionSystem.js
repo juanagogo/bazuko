@@ -147,8 +147,9 @@ export class CollisionSystem {
   }
 
   /** Desplaza el círculo de los pies y conserva la componente tangencial al rozar un sólido. */
-  resolveMove(currentPos, delta, radius = PLAYER_RADIUS, result = new THREE.Vector3(), people = null) {
+  resolveMove(currentPos, delta, radius = PLAYER_RADIUS, result = new THREE.Vector3(), people = null, contact = null) {
     const pos = result.copy(currentPos);
+    if (contact) contact.resident = null;
     const dx = delta.x, dz = delta.z;
     for (const entry of this.dynamicColliders) {
       const hit = this._footContact;
@@ -157,11 +158,11 @@ export class CollisionSystem {
       // si una pared impide salir por ese lado, podrá caminar a lo largo de ella hasta quedar libre.
       this._slide(pos, hit.nx * hit.depth, hit.nz * hit.depth, radius, entry, people);
     }
-    this._slide(pos, dx, dz, radius, null, people);
+    this._slide(pos, dx, dz, radius, null, people, contact);
     return pos;
   }
 
-  _slide(pos, dx, dz, radius, ignore, people) {
+  _slide(pos, dx, dz, radius, ignore, people, contact) {
     // En dos dimensiones dos normales distintas pueden cerrar una esquina. El tercer contacto
     // cubre el paso desde una esquina redonda hasta la cara del objeto contiguo.
     for (let i = 0; i < 3 && Math.abs(dx) + Math.abs(dz) > 1e-10; i++) {
@@ -185,8 +186,15 @@ export class CollisionSystem {
       for (const entry of this.dynamicColliders) {
         if (entry !== ignore) this._contactBefore(first, pos, dx, dz, radius, entry);
       }
-      if (people) firstResidentContact(pos, dx, dz, radius, people, first);
+      const neighbor = people && firstResidentContact(pos, dx, dz, radius, people, first);
       if (first.time === Infinity) { pos.x += dx; pos.z += dz; return; }
+      // Distinguir el primer obstáculo que frenó al caminante del que tocó
+      // al seguir por la tangente. Un empuje de vehículo queda fuera de aquí.
+      if (contact && !i && neighbor) {
+        contact.resident = neighbor;
+        contact.nx = -first.nx;
+        contact.nz = -first.nz;
+      }
       pos.x += dx * first.time;
       pos.z += dz * first.time;
       if (first.entry && !first.entry.obb && !first.entry.contactRadius && first.time > 0) {

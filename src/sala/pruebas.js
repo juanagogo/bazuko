@@ -14,6 +14,7 @@ import { SMOKABLES } from '../character/smoking.js';
 import { LimpiezaSocialSystem, straightRoute } from '../systems/LimpiezaSocialSystem.js';
 import { PolvoGolpes } from '../systems/PolvoGolpes.js';
 import { RastrosChoque } from '../systems/RastrosChoque.js';
+import { actualizarCompresion, comprimirPaneles } from '../systems/impactoCarro.js';
 import { practicaGuardia } from './practicaGuardia.js';
 import { SangreGolpes } from '../systems/SangreGolpes.js';
 import { createRealisticCharacter } from '../character/RealisticCharacter.js';
@@ -367,7 +368,7 @@ export const PRUEBAS = [
     sinPersonaje: true,
     sonidos: [],
     nombre: 'Flota',
-    descripcion: 'Elija un carro y pruebe un choque. De noche se ve qué faro quedó encendido. Reparar devuelve el modelo a su estado inicial.',
+    descripcion: 'Flechas para elegir carro. Prueba los golpes con 1 a 4 y repara con N. A 0,25× puedes ver cómo se hunde el capó. De noche se nota qué faro sigue encendido.',
     async montar(sala, params) {
       const { crearMT09 } = await import('../world/bogota/mt09.js');
       const filas = [...CAR_MODEL_IDS.map(id => ({ id, kind: id === 'buseta' ? 'buseta' : 'carro' })), { id: 'citadino', kind: 'taxi' }, { id: 'sedanPopular', kind: 'taxi' }, { id: 'sedanPopular', kind: 'police' }, { id: 'todoterrenoPatrulla', kind: 'police' }];
@@ -422,7 +423,10 @@ export const PRUEBAS = [
       let lluvia = false, actual = 0, vista = 'frente';
       const mostrar = () => ver(actual, vista);
       const rastros = new RastrosChoque(sala.scene);
-      sala.updaters.add(dt => rastros.update(dt));
+      sala.updaters.add(dt => {
+        actualizarCompresion(sala, dt);
+        rastros.update(dt);
+      });
       const pruebaChoque = (zona, fuerza) => {
         const car = cars[actual]?.car;
         if (!car) return toast('Elija un carro para probar el choque.');
@@ -436,7 +440,7 @@ export const PRUEBAS = [
         const a = -Math.sign(u), b = lado ? -1 : 0;
         const punto = { u, v, a, b, ancho: esquina ? .12 : lado ? .58 : car.width,
           x: car.position.x + u, y: car.position.y, z: car.position.z + v, nx: a, nz: b };
-        car.recibirChoque(punto, fuerza);
+        comprimirPaneles(sala, car, punto, 13 * fuerza, fuerza);
         rastros.emitir(car, punto, fuerza);
         sala.audio?.playCarImpact?.(fuerza);
         vista = esquina ? 'frente' : zona;

@@ -357,8 +357,9 @@ export class ActionPose {
       && !movement.stunned && !this._settle && !this.swimWeight && hipLow < .05 && movement.stride;
     this._stairBend = stride && footSupport;
     const transfer = stride && (stride.drive + stride.brake + Math.abs(stride.bank) + Math.abs(stride.slope)
-      + Math.abs(stride.step) + stride.brace + stride.exertion > .002);
-    const gestures = transfer || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
+      + Math.abs(stride.step) + stride.brace + stride.exertion + (stride.shoulder ?? 0) > .002);
+    const reply = !this.procedural && !action && !attack && !combatGuard && movement.reply;
+    const gestures = transfer || reply?.hand || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
     // El LOD mantiene animación barata salvo una reacción de combate visible.
     if (this.lod && !punch && !hit && !gestures && !this.greetWeight && !this.warmWeight && !footSupport) return;
     const swimTarget = swim ? Math.min(3, Math.max(0, finite(speed))) : 0;
@@ -428,6 +429,13 @@ export class ActionPose {
     }
     if (hit) this._hit(clamp(finite(actionProgress)), clamp(finite(hipLow)), troncoDirigido, clipHit);
     if (this.greetWeight) this._greet(this.greetWeight);
+    if (reply?.hand) {
+      // Contestación breve a la altura del hombro, con la palma abierta.
+      this._rotate('spine', 0, .05 * reply.yaw, 0, reply.hand);
+      this._aim('rightArm', -.53, -.55, .43, reply.hand);
+      this._aim('rightForeArm', .17 + .11 * reply.wrist, .87, .37, reply.hand);
+      this._rotate('rightHand', -.12, .11, reply.wrist * .17, reply.hand);
+    }
     if (this.warmWeight) this._warm(this.warmWeight);
     if (this.rebusqueWeight) aplicarMalabares(this, this.rebusqueWeight, this.rebusqueTime);
     return footSupport;
@@ -463,19 +471,30 @@ export class ActionPose {
   }
 
   /** El empuje nace en el pie. Los hombros compensan el giro y los brazos se separan para equilibrar. */
-  _weightTransfer({ drive, brake, bank, slope, step, bump, brace, side, breath, exertion }) {
+  _weightTransfer({ drive, brake, bank, slope, step, bump, brace, side, breath, exertion, shoulder = 0 }) {
     const turn = Math.abs(bank), shift = drive * .11 - brake * .13 + slope * .13;
     const twist = brace * side;
     const pitch = shift - .05 * brace + .028 * exertion + .026 * breath;
     this._rotate('spine', pitch + .135 * bump, .095 * bank + .18 * twist, -.06 * bank - .08 * twist);
     this._rotate('head', -.62 * pitch + .09 * bump, .11 * bank - .13 * twist, .09 * bank + .06 * twist);
+    if (shoulder) {
+      // Gira el hombro alcanzado hacia atrás y se recoge para dejar pasar
+      // al otro. La mirada se queda en él mientras se endereza.
+      const turnAway = shoulder * side;
+      this._rotate('spine', .035 * shoulder, .40 * turnAway, .12 * turnAway);
+      this._rotate('head', -.08 * shoulder, -.46 * turnAway, -.085 * turnAway);
+    }
     const open = .24 * turn + .26 * brake + .06 * drive;
-    if (open > .001 || brace) {
+    if (open > .001 || brace || shoulder) {
       for (const leg of this._legs) {
         const outer = Math.max(0, -leg.side * bank);
         this._rotate(leg.arm, .09 * drive - .22 * brake - .12 * outer, 0, leg.side * (open + .18 * outer));
         // Al chocar recoge los hombros antes de doblar los codos para proteger la cara.
-        if (brace) {
+        if (shoulder) {
+          const near = leg.side === side;
+          this._aim(leg.arm, leg.side * (near ? .20 : .61), -.88, near ? -.34 : -.13, shoulder);
+          this._aim(leg.foreArm, -leg.side * .12, near ? -.34 : -.73, near ? .73 : .32, shoulder);
+        } else if (brace) {
           const first = leg.side === side;
           this._aim(leg.arm, leg.side * .46, -.85, first ? .25 : .13, brace);
           this._aim(leg.foreArm, -leg.side * .16, .91, first ? .28 : .42, brace ** 3);
@@ -486,8 +505,10 @@ export class ActionPose {
     if (Math.abs(step) + bend < .001 || !this.joints.hips) return;
     this._forward.set(0, 0, 1).applyQuaternion(this._frameQ);
     for (const leg of this._legs) leg.foot?.getWorldPosition(leg.clip);
-    const back = .045 * brake + .11 * brace;
-    this._shiftHips(-this._forward.x * back, step - bend, -this._forward.z * back);
+    const back = .045 * brake + .11 * brace + .035 * shoulder;
+    const across = .055 * side * shoulder;
+    this._shiftHips(-this._forward.x * back - this._forward.z * across, step - bend,
+      -this._forward.z * back + this._forward.x * across);
     const weight = smooth(0, .014, Math.abs(step) + bend);
     for (const leg of this._legs) {
       if (!leg.foot) continue;

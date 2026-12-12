@@ -137,11 +137,11 @@ test('las cuatro patas comparten el lote de actores, cada par en su piso, y se a
   const shadows = new ContactShadows(new THREE.Scene(), { capacity: 1 });
   const dog = person(0, .12);
   const frames = new Set();
-  let lift = 0;
+  let lift = 0, rear = -.22;
   dog.samplePawContacts = out => {
     frames.add(out);
     for (let i = 0; i < 4; i++) {
-      out[i].center.set(i % 2 ? -.08 : .08, (i < 2 ? .12 : .06) + (i === 1 ? lift : 0), i < 2 ? .22 : -.22);
+      out[i].center.set(i % 2 ? -.08 : .08, (i < 2 ? .12 : .06) + (i === 1 ? lift : 0), i < 2 ? .22 : rear);
       Object.assign(out[i], { valid: true, width: .08, length: .11, yaw: 0 });
     }
   };
@@ -154,9 +154,19 @@ test('las cuatro patas comparten el lote de actores, cada par en su piso, y se a
   assert.equal(shadows.actors.count, 5);
   assert.equal(shadows.group.children.length, 2);
   assert.ok(alpha(shadows.actors) > upright);
+  assert.ok(Math.abs(matrix(shadows.actors).elements[13] - .063) < 1e-6, 'el plano ancho queda por debajo de la cola en el césped');
   for (let i = 1; i <= 4; i++) {
-    assert.ok(Math.abs(matrix(shadows.actors, i).elements[13] - (i <= 2 ? .126 : .066)) < 1e-6);
+    assert.ok(Math.abs(matrix(shadows.actors, i).elements[13] - (i <= 2 ? .123 : .063)) < 1e-6);
+    assert.ok(alpha(shadows.actors, i) > alpha(shadows.actors), 'se distingue el apoyo dentro de la penumbra');
   }
+  rear = -.08;
+  shadows.update(frame);
+  assert.equal(shadows.actors.count, 5, 'la huella cabe en el pasto si se acorta la penumbra');
+  assert.ok(Math.abs(matrix(shadows.actors, 3).elements[10] - .055) < 1e-6);
+  rear = -.02;
+  shadows.update(frame);
+  assert.equal(shadows.actors.count, 3, 'se omiten apoyos que seguirían atravesando el desnivel');
+  rear = -.22;
   dog.sleeping = false;
   lift = .2;
   shadows.update(frame);

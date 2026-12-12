@@ -345,6 +345,33 @@ test('si ya va cruzando y se le viene un carro, apura el paso', async () => {
   assert.equal(npc.mind.crossing.hurry, false, 'del otro lado vuelve a su paso');
 });
 
+test('en la cebra trota al ver el carro, gira los hombros sin torcer los pies y afloja al llegar al andén', async () => {
+  for (const hz of [20, 60, 120]) {
+    const npc = await walker([20, 0, 2], street());
+    npc.walkSpeed = 1.4; npc.andar = 'firme'; npc.style = {};
+    across(npc, 20, 2, 20);
+    const s = scene([npc]), traffic = [];
+    let jog = 0, left = 0, pitch = 0;
+    run(s, 16, { dt: 1 / hz, vehicles: traffic, onFrame: () => {
+      const sample = npc._pedestrianMotion;
+      if (!traffic.length) {
+        assert.equal(sample.jog, 0, 'la cebra libre se recorre andando');
+        if (npc.position.z >= 9) traffic.push(car(-15, LANE_Z, 10));
+      }
+      if (npc.mind.crossing.hurry) {
+        jog = Math.max(jog, sample.jog);
+        left = Math.min(left, sample.yaw);
+        pitch = Math.max(pitch, sample.pitch);
+        assert.ok(Math.abs(npc.root.rotation.y) < .01);
+      }
+      return npc.position.z < 19;
+    } });
+    assert.ok(jog > .46 && pitch > .05 && left < -.12, `${hz} Hz, trote ${jog}, inclinación ${pitch}, giro ${left}`);
+    assert.ok(npc.position.z >= 19 && !npc._pedestrianMotion.pose && !npc._pedestrianMotion.jog);
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
 test('con semáforo espera el rojo de los carros aunque la calle esté libre, y cruza con él', async () => {
   const nav = street();
   const npc = await walker([20, 0, 4], nav, 'abuelo');

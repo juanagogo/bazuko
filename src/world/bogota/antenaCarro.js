@@ -4,6 +4,11 @@ import { withVisualRandom } from './VisualRandom.js';
 const pie = new Vector3(), punta = new Vector3(), plano = new Plane();
 const radio = Math.hypot(.0035, .0035); // Media diagonal de la varilla de 7 mm.
 
+// La apertura de una puerta cambia los índices de la carrocería. Al recortarla
+// debe partir de la antena erguida, aunque en pantalla ya esté doblada.
+const molduras = new WeakMap();
+export const molduraSinPlegar = geometria => molduras.get(geometria) ?? geometria;
+
 // Recorta el segmento pie–punta por las cinco caras de un triángulo de losa extruido.
 // Su radio cuenta también al rozar el canto, aunque la punta quede por fuera.
 function tocaLosa({ p, q, r, thickness }, margen) {
@@ -98,6 +103,7 @@ function ajustarAntena(malla, distrito, plegada) {
   if (!giro) return soltarAntena(plegada);
   if (!plegada) {
     const propia = withVisualRandom(() => original.clone());
+    molduras.set(propia, original);
     plegada = { malla, original, propia, pose: new Matrix4(),
       version: original.attributes.position.version, normales: original.attributes.normal.version,
       pintura: original.attributes.color.version };

@@ -8,8 +8,8 @@ import { pasarTexto } from './pictos.js';
 import { streetLabels } from '../world/bogota/CityMapRaster.js';
 import { inTerminal } from '../world/bogota/TransitTerminal.js';
 import { ZONA_NOMBRES, zonaDe } from './ZonaAviso.js';
-import { formatDistance, nombreALaVista } from './Minimap.js';
-import { CARTON, CARTON_MOJADO, MARCADOR, flechaJugador, prepararPlano, rutaRoja, trazarPlano, xRoja } from './planoRadar.js';
+import { formatDistance, nombreALaVista, resumenDeRuta } from './Minimap.js';
+import { CARTON, CARTON_MOJADO, MARCADOR, flechaJugador, prepararPlano, rutaRoja, tramoAPie, trazarPlano, xRoja } from './planoRadar.js';
 import { FILTERS, NEED_COPY, hasTag, noOptionText, placeMeta, rankPlaces, sellFirstPlaces } from './mapServices.js';
 
 const PRESS_KEYS = new Set(['Enter', 'NumpadEnter', 'Space']); // las teclas que pulsan un botón
@@ -374,8 +374,7 @@ export class MapView {
       ? el('div', { class: 'map-view__dest' },
         el('span', { class: 'map-view__dest-label', text: 'Destino' }),
         el('strong', { text: pasarTexto(`${wp.icon} ${nombreALaVista(wp.name)}`) }),
-        el('span', { class: 'map-view__dest-meta', text: gps.route.length && p
-          ? `${formatDistance(gps.remainingDistance(p))} a pie` : 'Sin ruta a pie' }),
+        el('span', { class: 'map-view__dest-meta', text: resumenDeRuta(gps, p) }),
         button('Quitar destino', { onClick: () => this._clear() }))
       : el('div', { class: 'map-view__dest is-empty' },
         el('span', { class: 'map-view__dest-label', text: 'Sin destino' }),
@@ -658,12 +657,13 @@ export class MapView {
 
     const gps = this.game.gps, p = this.game.player?.position;
     const route = gps?.waypoint && p ? gps.remainingRoute(p) : [];
-    if (route.length > 1) {
+    if (route.length > 1 || gps?.dropOff) {
       ctx.save();
       ctx.translate(w / 2, h / 2);
       ctx.scale(this.zoom, this.zoom);
       ctx.translate(-this.centerX, -this.centerZ);
       rutaRoja(ctx, route, this.zoom);
+      tramoAPie(ctx, gps, this.zoom);
       ctx.restore();
     }
 

@@ -1,5 +1,6 @@
 import { setPan, voicePan } from './voiceVariety.js';
 import { PassingTraffic } from './PassingTraffic.js';
+import { CarStartAudio } from './CarStartAudio.js';
 
 const MAX_NEARBY_VEHICLES = 6;
 // Atenuación por volumen, sin panners: pleno hasta NEAR y silencio en FAR.
@@ -51,6 +52,7 @@ export class VehicleAudio {
   constructor(sounds, random = Math.random, driverSounds = [], trafficFx = null) {
     this.sounds = sounds;
     this.road = trafficFx ? new PassingTraffic(trafficFx) : null;
+    this.starter = trafficFx ? new CarStartAudio() : null;
     this.random = random;
     this.driverSounds = driverSounds;
     this.instances = new Map();
@@ -159,6 +161,8 @@ export class VehicleAudio {
   }
 
   clear() {
+    this.starter?.stop();
+    if (this.starter) this.starter.buffer = null;
     this.road?.stop();
     if (this.road) this.road.buffer = null;
     for (const state of this.instances.values()) this._stop(state);
@@ -171,6 +175,7 @@ export class VehicleAudio {
     if (!this.road || this.road.enabled === enabled) return;
     this.road.enabled = enabled;
     if (!enabled) {
+      this.starter?.stop();
       this.road.stop();
       for (const state of this.instances.values()) state.airReady = false;
     }
@@ -190,6 +195,7 @@ export class VehicleAudio {
       if (paused) this._stopRemark(state);
     }
     if (paused) {
+      this.starter?.stop();
       this.road?.stop();
       for (const voice of this._ambientHorns) voice.sound.stop(voice.id);
       this._ambientHorns = [];
@@ -211,6 +217,10 @@ export class VehicleAudio {
 
   /** Mete un vehículo en las voces del cuadro si se alcanza a oír. Devuelve el nuevo tope de la lista. */
   _offer(count, source, car, position, isBus) {
+    if (car.driven) {
+      const start = this.starter?.current;
+      if (start?.car === car && start.ctx.currentTime < start.fireAt) return count;
+    }
     const dx = car.position.x - position.x, dz = car.position.z - position.z;
     const voiceDistance = Math.hypot(dx, (car.position.y ?? 0) - (position.y ?? 0), dz);
     if (voiceDistance > (isBus ? BUS_ENGINE_FAR : CAR_ENGINE_FAR)) return count;

@@ -218,6 +218,49 @@ async function pistaSinRadar(page) {
   await page.evaluate(() => document.activeElement?.blur());
 }
 
+test('las tres acciones del carro caben bajo el personaje con el costal equipado', async ({ page }) => {
+  const errores = [];
+  page.on('pageerror', err => errores.push(err.message));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await readyGame(page, '/?intro=0');
+  const aviso = page.locator('#interaction-prompt');
+  await page.evaluate(() => {
+    const g = window.__game;
+    g._running = false;
+    document.getElementById('quickbar').classList.add('visible');
+    g.hud._pintarPrompt('[E] Robar retrovisor del carro · [Q] Cuidarlo (propina del dueño) · [Y] Forzar la puerta y robarme el carro', g.interaction);
+  });
+  await expect(aviso.locator('.cx__verbo > [aria-hidden]')).toHaveText(['Robar retrovisor', 'Cuidar (propina)', 'Robar carro']);
+  await expect(aviso.locator('.solo-lector')).toHaveText(['Robar retrovisor del carro', 'Cuidarlo (propina del dueño)', 'Forzar la puerta y robarme el carro']);
+  for (const [width, height] of [[900, 600], [1024, 640], [1280, 800], [1440, 900], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => aviso.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const r = el.getBoundingClientRect();
+      const piezas = [...el.querySelectorAll('[data-tecla]')];
+      const controles = document.querySelectorAll('#panel-dock, #camera-toggle, #controls-help-toggle, #hud-dock, #quickbar');
+      return {
+        teclas: piezas.map(p => p.dataset.tecla),
+        cabe: r.top > innerHeight * .77 && r.bottom <= innerHeight && r.height <= (innerWidth < 1280 ? 100 : 60),
+        cruces: [...controles].filter(c => {
+          const b = c.getBoundingClientRect();
+          return piezas.some(p => {
+            const a = p.getBoundingClientRect();
+            return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+          });
+        }).map(c => c.id)
+      };
+    }), { message: `Carro a ${width} × ${height}` })
+      .toEqual({ teclas: ['KeyE', 'KeyQ', 'KeyY'], cabe: true, cruces: [] });
+    const etiqueta = page.locator('#inventory-open .dock-label');
+    if (width < 1640) await page.locator('#inventory-open').hover();
+    await expect(etiqueta).toBeVisible();
+  }
+  await page.evaluate(() => window.__game.hud._pintarPrompt('[Y] Forzar la puerta y robarme el carro'));
+  await expect(aviso.locator('.cx__verbo')).toHaveText('Forzar la puerta y robarme el carro');
+  expect(errores).toEqual([]);
+});
+
 test('la ayuda y el ojo de la cámara quedan enteros a la izquierda de la barra de paneles', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await readyGame(page);

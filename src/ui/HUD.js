@@ -185,11 +185,26 @@ export function piezasParaElDedo(piezas, rebusque = []) {
   return [...piezas.filter((p) => p.tecla).slice(0, 2), ...rebusque].map(corto);
 }
 
-function piezaHTML({ tecla, verbo, sostener }, principal) {
+// Si coinciden varios mandos al pie del carro, el objeto ya está a la vista.
+// Conservar la explicación completa en la lectura de pantalla.
+const EN_GRUPO = new Map([
+  ['Robar retrovisor del carro', 'Robar retrovisor'],
+  ['Robar retrovisor del carro en circulación', 'Robar retrovisor'],
+  ['Cuidarlo (propina del dueño)', 'Cuidar (propina)'],
+  ['Forzar la puerta y robarme el carro', 'Robar carro'],
+  ['Forzar la puerta del pasajero', 'Robar por el lado del pasajero'],
+  ['Hacer malabares frente a los carros', 'Hacer malabares']
+]);
+
+function piezaHTML({ tecla, verbo, sostener }, principal, grupo) {
   if (!tecla) return `<span class="cx cx--nota">${escapar(verbo)}</span>`;
   const barra = sostener ? '<span class="cx__sostener" role="progressbar" aria-label="Manteniendo la tecla" aria-valuemin="0" aria-valuemax="100"><i class="masa"></i></span>' : '';
   const codigo = `Key${tecla[0]}`, dedo = modoEntrada() === 'tactil' ? ' role="button"' : '';
-  return `<span class="cx cinta${principal ? ' cinta--verbo' : ''}" data-tecla="${escapar(codigo)}"${dedo}><kbd>${escapar(teclaVisible(tecla))}</kbd><span class="cx__verbo">${escapar(verbo)}${barra}</span></span>`;
+  const breve = grupo && EN_GRUPO.get(verbo);
+  const rotulo = breve
+    ? `<span aria-hidden="true">${escapar(breve)}</span><span class="solo-lector">${escapar(verbo)}</span>`
+    : escapar(verbo);
+  return `<span class="cx cinta${principal ? ' cinta--verbo' : ''}" data-tecla="${escapar(codigo)}"${dedo}><kbd>${escapar(teclaVisible(tecla))}</kbd><span class="cx__verbo">${rotulo}${barra}</span></span>`;
 }
 
 /** Lo que falta del cambuche, en una línea: sale de sus piezas, de lo armado y de lo que lleva en el costal. */
@@ -929,8 +944,9 @@ export class HUD {
         const piezas = modoEntrada() === 'tactil'
           ? piezasParaElDedo(texto ? piezasDelPrompt(texto) : [], rebusque ? piezasDelPrompt(rebusque) : [])
           : piezasDelPrompt(todo);
+        const grupo = modoEntrada() !== 'tactil' && piezas.filter(p => p.tecla).length > 1;
         const html = piezas.map((p) => {
-          const pieza = piezaHTML(p, principal && !!p.tecla);
+          const pieza = piezaHTML(p, principal && !!p.tecla, grupo);
           if (p.tecla) principal = false;
           return pieza;
         }).join('');

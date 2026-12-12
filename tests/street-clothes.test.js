@@ -7,10 +7,15 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRealisticCharacter, loadCatalog, normalizeReal, optionsFor } from '../src/character/RealisticCharacter.js';
 import { GARMENTS, streetMaterialSeed, streetWetness } from '../src/character/streetMaterials.js';
+import { STREET_CANE_GRIP, STREET_CANE_LENGTH } from '../src/character/streetCane.js';
 import { DEFAULT_LOOK, PALETTES } from '../src/character/look.js';
 import { Player } from '../src/entities/Player.js';
 import { nightEffects } from '../src/systems/Shelter.js';
-import { personLook } from '../src/character/archetypes.js';
+import { ARCHETYPES, personLook } from '../src/character/archetypes.js';
+import { RISE_TIME } from '../src/character/BodyLanguage.js';
+import { createSkinSupport } from '../src/character/mixamoGrounding.js';
+import { BENCH_EXIT, benchPush } from '../src/character/stances.js';
+import { neighborFinish } from '../src/character/neighborFinish.js';
 import { PoliceOfficer } from '../src/entities/PoliceOfficer.js';
 
 // Con los cuerpos y las prendas reales del catálogo: es donde un plano de cintura o un filtro de medias fallaría.
@@ -695,5 +700,370 @@ test('la camisa bajo la chaqueta cubre el fondo del cuello en las tres edades y 
       const ray = new THREE.Raycaster(new THREE.Vector3(.0025, .803, .2), new THREE.Vector3(0, 0, -1), 0, .16);
       assert.ok(ray.intersectObject(shirt).length > 0, edad + ', LOD ' + lod);
     } finally { person.dispose(); }
+  }
+});
+
+test('el gorro, las cejas, la trama y los zapatos del vecino conservan el tinte al alejarse', async () => {
+  for (const [sexo, cabeza, calzado, pelo] of [
+    ['mujer', 'gorro-lana', 'tenis-rotos', 'crespo'],
+    ['hombre', 'boina', 'tenis', 'corto'],
+    ['mujer', 'gorro-lana', 'botas', 'melena']
+  ]) {
+    const real = { sexo, cabeza, calzado, pelo, edad: 'joven', barba: 'ninguna', ropa: 'saco', tonos: TONOS };
+    const acabadoVecino = neighborFinish('vendedor', real, 3, 12313);
+    const person = { piel: 2, peloColor: 3, real };
+    const look = personLook({ ...person, acabadoVecino });
+    const near = await createRealisticCharacter(look);
+    const far = await createRealisticCharacter(look, { lod: true });
+    const player = await createRealisticCharacter(person, { acabadoCivil: true });
+    const shader = (ch, kind) => compiled(meshesOf(ch, kind)[0].material).uniforms;
+    try {
+      const hair = meshesOf(near, 'hair')[0].material.color;
+      const brows = shader(far, 'skin').uStreetBrows.value;
+      assert.deepEqual(brows.toArray().slice(0, 3), hair.toArray());
+      assert.notEqual(hair.getHex(), meshesOf(player, 'hair')[0].material.color.getHex());
+      for (const ch of [near, far]) {
+        for (const part of meshesOf(ch, 'hair')) assert.ok(hair.equals(part.material.color));
+        const hat = meshesOf(ch, 'fabric').find(part => /knitted_hat|newsboy_cap/.test(part.name));
+        assert.equal('#' + hat.material.color.getHexString(), acabadoVecino.gorro);
+        assert.equal(shader(ch, 'fabric').uStreetUpperCloth.value.w, acabadoVecino.escala);
+        const shoe = shader(ch, 'shoes');
+        assert.equal('#' + shoe.uStreetTop.value.getHexString(), acabadoVecino.empeine);
+        assert.equal('#' + shoe.uStreetRubber.value.getHexString(), acabadoVecino.suela);
+        assert.ok(shoe.uStreetLight.value.y > 0);
+        assert.equal(shoe.uStreetTint.value, 0, 'el tinte de cuero sigue desactivado');
+      }
+      const shoes = ch => meshesOf(ch, 'shoes')[0];
+      assert.equal(shoes(near).material.customProgramCacheKey(), shoes(player).material.customProgramCacheKey());
+      assert.strictEqual(shoes(near).geometry, shoes(player).geometry);
+      assert.equal(shader(player, 'shoes').uStreetLight.value.y, 0);
+      assert.equal(shader(player, 'fabric').uStreetUpperCloth.value.w, 1);
+    } finally {
+      near.dispose();
+      far.dispose();
+      player.dispose();
+    }
+  }
+});
+
+// Medir también sobre las aristas que cruzan el canto delantero. Un triángulo
+// largo del pantalón puede atravesar el asiento aunque no lo haga un vértice.
+function seatedContact(model, portal) {
+  const point = new THREE.Vector3(), depth = portal ? .21 : .24;
+  let cloth = Infinity, edge = Infinity;
+  const soles = [Infinity, Infinity];
+  const gap = ({ x, y, z }) => {
+    if (Math.abs(x) > .22 || y < .33 || Math.abs(z) > depth) return Infinity;
+    if (!portal) return y - .469;
+    const offset = x - .36;
+    const rib = Math.abs(offset - Math.round(offset / .125) * .125) <= .025 && Math.abs(z) <= .2;
+    return y - (rib ? .493 : .485);
+  };
+  model.group.updateMatrixWorld(true);
+  for (const mesh of meshesOf(model, 'shoes')) {
+    for (const i of new Set(mesh.geometry.index.array)) {
+      mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld);
+      const side = point.x < 0 ? 0 : 1;
+      soles[side] = Math.min(soles[side], point.y);
+    }
+  }
+  for (const mesh of meshesOf(model, 'fabric')) {
+    const indices = mesh.geometry.index.array;
+    const points = [];
+    for (const i of new Set(indices)) {
+      const v = mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
+      v.z += .1;
+      points[i] = v;
+      cloth = Math.min(cloth, gap(v));
+    }
+    for (let i = 0; i < indices.length; i += 3) for (let j = 0; j < 3; j++) {
+      const a = points[indices[i + j]], b = points[indices[i + (j + 1) % 3]];
+      if ((a.z < depth) === (b.z < depth)) continue;
+      point.lerpVectors(a, b, (depth - a.z) / (b.z - a.z));
+      point.z = depth;
+      edge = Math.min(edge, gap(point));
+    }
+  }
+  return { cloth, edge, soles };
+}
+
+test('la prenda y ambas suelas de cada vecino de banca apoyan sin saltos al cambiar de detalle', async () => {
+  const seen = new Set(), dt = 1 / 60;
+  for (const [id, portal] of [['abuelo', false], ['senora', false], ['senora', true], ['estudiante', false]]) {
+    const spec = ARCHETYPES[id];
+    for (const sexo of spec.mujer === 1 ? ['mujer'] : ['hombre', 'mujer']) for (const edad of Object.keys(spec.edad))
+    for (const ropa of spec.ropa[sexo]) for (const calzado of Object.keys(spec.calzado)) {
+      const key = [sexo, edad, ropa, calzado, portal ? 'Portal' : 'parque'].join('/');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const real = { ...SIMPLE, sexo, edad, ropa, calzado, talla: { alto: 1, ancho: 1 } };
+      const look = personLook({ piel: 2, peloColor: 1, real }, () => .5);
+      const near = await createRealisticCharacter(look, { andar: spec.andar });
+      const far = await createRealisticCharacter(look, { lod: true, andar: spec.andar });
+      try {
+        const models = [near, far], bench = { portal, advance: 0, yaw: 0, rise: null };
+        const hips = models.map(m => meshesOf(m, 'skin')[0].skeleton.bones.find(b => /Hips$/.test(b.name)));
+        const feet = models.map(m => createSkinSupport(m.group, { bones: /(?:Foot|ToeBase)$/ }));
+        near.snapPose();
+        near.update(dt, { stance: 'banca', bench });
+        far.applyMotion(near.motionState());
+        far.update(0, { stance: 'banca', bench });
+        for (const model of models) {
+          const { cloth, edge, soles } = seatedContact(model, portal);
+          assert.ok(Math.abs(cloth) < .008 && edge > -.008, key + ' sobre la banca ' + [cloth, edge]);
+          assert.ok(soles.every(y => Math.abs(y) < .002), key + ' suelas ' + soles);
+        }
+        assert.ok(hips[0].position.distanceTo(hips[1].position) < .001, key + ' salto de cadera al cambiar de detalle');
+        for (let i = 0; i < Math.round(RISE_TIME / dt); i++) {
+          bench.rise = i * dt / RISE_TIME;
+          bench.advance = BENCH_EXIT * benchPush(bench.rise);
+          models.forEach((m, j) => {
+            m.update(dt, { rising: true, bench });
+            const y = feet[j].minimumY() * m.group.scale.y;
+            assert.ok(y > -.018 && y < .032, key + ' al levantarse ' + y);
+            if (i === Math.round(.16 * RISE_TIME / dt)) {
+              const { cloth, edge } = seatedContact(m, portal);
+              assert.ok(Math.min(cloth, edge) > -.008, key + ' penetra al inclinarse ' + [cloth, edge]);
+            }
+          });
+          assert.ok(hips[0].position.distanceTo(hips[1].position) < .001, key + ' salto de cadera');
+        }
+      } finally { near.dispose(); far.dispose(); }
+    }
+  }
+});
+
+// La pretina y el margen de tela se aplican en el shader antes del skinning.
+// Medir la superficie visible a la altura de la mano o del bajo de la camiseta.
+function trouserSurface(model) {
+  const normal = new THREE.Vector3(), rows = new Map(), hem = [];
+  const bin = y => Math.floor(y * 50);
+  model.group.updateMatrixWorld(true);
+  for (const mesh of meshesOf(model, 'fabric')) {
+    const { uStreetMargin, uStreetWaist, uStreetRestMatrix } = compiled(mesh.material).uniforms;
+    const { x, y, z } = uStreetWaist.value;
+    const { position, streetZone, normal: normals } = mesh.geometry.attributes;
+    const indices = mesh.geometry.index.array;
+    const points = [];
+    for (const i of new Set(indices)) {
+      const v = new THREE.Vector3().fromBufferAttribute(position, i);
+      const rest = v.clone().applyMatrix4(uStreetRestMatrix.value);
+      if (rest.y < .25 || rest.y > .64) continue;
+      const lower = streetZone.getX(i) > .5;
+      if (!lower && !(Math.abs(rest.x) < .038 && rest.z < -.04 && rest.y > .52 && rest.y < .565)) continue;
+      v.addScaledVector(normal.fromBufferAttribute(normals, i),
+        uStreetMargin.value - z * THREE.MathUtils.smoothstep(v.y, x - y, x));
+      v.y = Math.min(x, v.y);
+      mesh.applyBoneTransform(i, v).applyMatrix4(mesh.matrixWorld);
+      if (lower) points[i] = v;
+      else hem.push(v);
+    }
+    for (let k = 0; k < indices.length; k += 3) {
+      const a = points[indices[k]], b = points[indices[k + 1]], c = points[indices[k + 2]];
+      if (!a || !b || !c) continue;
+      const triangle = new THREE.Triangle(a, b, c);
+      for (let row = bin(Math.min(a.y, b.y, c.y)); row <= bin(Math.max(a.y, b.y, c.y)); row++) {
+        if (!rows.has(row)) rows.set(row, []);
+        rows.get(row).push(triangle);
+      }
+    }
+  }
+  assert.ok(rows.size > 0);
+  const ray = new THREE.Ray(), hit = new THREE.Vector3();
+  return {
+    hem,
+    // Desde la piel, mirar hacia fuera. Una cara del jean por delante
+    // de la mano revela un cruce aunque el hueso de la muñeca esté libre.
+    covered(point, x, z) {
+      ray.origin.copy(point);
+      ray.direction.set(x, 0, z);
+      for (const { a, b, c } of rows.get(bin(point.y)) ?? []) {
+        if (ray.intersectTriangle(a, b, c, false, hit)) return true;
+      }
+      return false;
+    }
+  };
+}
+
+function handVertices(skin, side = '') {
+  const { skinIndex, skinWeight } = skin.geometry.attributes;
+  const ids = [...new Set(skin.geometry.index.array)].filter(i => {
+    const bone = skin.skeleton.bones[skinIndex.getX(i)];
+    return bone.name.includes(side + 'Hand') && skinWeight.getX(i) > .3;
+  });
+  assert.ok(ids.length > (side ? 100 : 250));
+  return ids;
+}
+
+test('las manos libres quedan fuera del pantalón al descansar, mirar y cargar el peso en una pierna', async () => {
+  const point = new THREE.Vector3();
+  for (const [id, sexo, edad, ropa, alto, ancho] of [
+    ['habitante', 'mujer', 'joven', 'saco', .945, .999],
+    ['vendedor', 'mujer', 'mayor', 'saco', 1.02, .967],
+    ['oficinista', 'mujer', 'adulto', 'blusa', 1.056, .959],
+    ['abuelo', 'hombre', 'mayor', 'camisa', .94, 1.1],
+    ['estudiante', 'hombre', 'joven', 'buzo', 1.06, .94],
+    ['obrero', 'hombre', 'adulto', 'camiseta', .981, 1.021]
+  ]) for (const lod of [true, false]) {
+    const real = { ...SIMPLE, sexo, edad, ropa, talla: { alto, ancho } };
+    const spec = ARCHETYPES[id];
+    const look = personLook({ piel: 2, peloColor: 1, real }, () => .5);
+    const model = await createRealisticCharacter(look, { lod, andar: spec.andar });
+    try {
+      const skin = meshesOf(model, 'skin')[0];
+      const fingers = handVertices(skin);
+      for (const stance of [null, 'mirar-izquierda', 'mirar-derecha', 'cambiar-peso', null]) {
+        model.snapPose();
+        model.update(.18, { stance, style: { stoop: spec.estilo.stoop?.[1] ?? 0 } });
+        const trousers = trouserSurface(model);
+        for (const i of fingers) {
+          skin.getVertexPosition(i, point).applyMatrix4(skin.matrixWorld);
+          assert.ok(!trousers.covered(point, Math.sign(point.x), 0), [id, edad, ropa, lod, stance, i].join('/'));
+        }
+      }
+    } finally { model.dispose(); }
+  }
+});
+
+test('el centro de la pretina del jean se mantiene bajo la camiseta al alternar los muslos', async () => {
+  for (const edad of ['joven', 'adulto', 'mayor']) for (const lod of [false, true]) {
+    const real = { ...SIMPLE, sexo: 'hombre', edad, ropa: 'camiseta' };
+    const model = await createRealisticCharacter(personLook({ piel: 2, peloColor: 0, real }), { lod, andar: 'firme' });
+    try {
+      for (let i = 0; i < 30; i++) model.update(1 / 60, { speed: 1.3 });
+      for (let frame = 0; frame < 8; frame++) {
+        model.update(.125, { speed: 1.3 });
+        const trousers = trouserSurface(model);
+        assert.ok(trousers.hem.length >= 5, 'muestras de camiseta sobre la pretina');
+        for (const p of trousers.hem) {
+          assert.ok(!trousers.covered(p, 0, -1), [edad, lod, frame, p.toArray()].join('/'));
+        }
+      }
+    } finally { model.dispose(); }
+  }
+});
+
+test('el braceo libra los muslos al acelerar y con carga en las cuatro marchas', async () => {
+  const point = new THREE.Vector3();
+  const stride = { drive: 0, brake: 0, bank: 0, slope: 0, step: 0, bump: 0, brace: 0, side: 0, exertion: .9 };
+  for (const [id, sexo, ropa, lod, swing, prop] of [
+    ['oficinista', 'mujer', 'saco', false, 1.05],
+    ['vendedor', 'mujer', 'saco', true, .7],
+    ['habitante', 'hombre', 'saco', false, .3],
+    ['abuelo', 'mujer', 'saco', true, .75],
+    ['vendedor', 'mujer', 'blusa', false, .85, 'bolsa'],
+    ['oficinista', 'hombre', 'camisa', true, 1, 'maletin']
+  ]) {
+    const spec = ARCHETYPES[id], accesorios = prop ? [{ id: prop, color: '#343331' }] : [];
+    const real = { ...SIMPLE, sexo, edad: 'mayor', ropa, accesorios };
+    const look = personLook({ piel: 2, peloColor: 1, real }, () => .5);
+    const style = { swing, stoop: spec.estilo.stoop?.[1] ?? 0, carry: prop ? 'izquierda' : null };
+    const model = await createRealisticCharacter(look, { andar: spec.andar, lod });
+    try {
+      const skin = meshesOf(model, 'skin')[0], fingers = handVertices(skin);
+      const wrist = skin.skeleton.bones.find(bone => bone.name.endsWith('RightHand'));
+      const path = [];
+      model.applyMotion({ ...model.motionState(), phase: .08 });
+      model.snapPose();
+      for (let frame = 0; frame <= 20; frame++) {
+        const speed = prop ? 1.1 : Math.min(4.6, frame * .34);
+        stride.breath = .77 * Math.sin(frame * .45);
+        model.update(.085, { speed, running: speed >= 2.6, style, load: .88, movement: prop ? {} : { stride } });
+        const trousers = trouserSurface(model);
+        path.push(wrist.getWorldPosition(point).z);
+        for (const i of fingers) {
+          skin.getVertexPosition(i, point).applyMatrix4(skin.matrixWorld);
+          assert.ok(!trousers.covered(point, Math.sign(point.x), 0), [id, ropa, frame, i].join('/'));
+        }
+      }
+      assert.ok(Math.max(...path) - Math.min(...path) > .11, id + ' conserva el balanceo');
+    } finally { model.dispose(); }
+  }
+});
+
+test('el bolso queda tras la mano izquierda y la derecha conserva el agarre del paraguas', async () => {
+  const real = { ...SIMPLE, sexo: 'mujer', edad: 'adulto', ropa: 'saco', accesorios: [{ id: 'bolso', color: '#20242c' }] };
+  const look = personLook({ piel: 2, peloColor: 1, real }, () => .5);
+  const near = await createRealisticCharacter(look, { andar: 'normal' });
+  const far = await createRealisticCharacter(look, { andar: 'normal', lod: true });
+  const original = await createRealisticCharacter({ ...look, acabadoCivil: false }, { andar: 'normal', lod: true });
+  try {
+    const bags = [near, far].map(model => model.group.getObjectByName('prop-bolso'));
+    assert.equal(bags[0].geometry, bags[1].geometry);
+    assert.equal(bags[0].material, bags[1].material);
+    const point = new THREE.Vector3();
+    for (const model of [near, far]) {
+      const bag = model.group.getObjectByName('prop-bolso');
+      const skin = meshesOf(model, 'skin')[0];
+      const { skinIndex } = skin.geometry.attributes;
+      const fingers = [...new Set(skin.geometry.index.array)].filter(i =>
+        /LeftHand/.test(skin.skeleton.bones[skinIndex.getX(i)].name));
+      const position = bag.geometry.attributes.position;
+      let front = -Infinity;
+      for (let i = 0; i < position.count; i++) if (position.getY(i) < -.42) front = Math.max(front, position.getZ(i));
+      assert.ok(Number.isFinite(front) && fingers.length > 100);
+      for (let frame = 0; frame < 5; frame++) {
+        model.update(.4, {});
+        model.group.updateMatrixWorld(true);
+        const toBag = new THREE.Matrix4().copy(bag.matrixWorld).invert().multiply(skin.matrixWorld);
+        for (const i of fingers) {
+          skin.getVertexPosition(i, point).applyMatrix4(toBag);
+          if (point.y < -.42) assert.ok(point.z > front, 'el bolso no atraviesa la mano');
+        }
+      }
+    }
+    original.applyMotion(far.motionState());
+    for (const model of [original, far]) {
+      model.snapPose();
+      model.update(1 / 60, { stance: 'paraguas' });
+    }
+    for (const name of ['RightArm', 'RightForeArm', 'RightHand']) {
+      const [a, b] = [original, far].map(model => meshesOf(model, 'skin')[0].skeleton.bones.find(bone => bone.name.endsWith(name)));
+      assert.ok(a.quaternion.angleTo(b.quaternion) < .001, name);
+    }
+  } finally { original.dispose(); far.dispose(); near.dispose(); }
+});
+
+test('el puño con bastón queda fuera del muslo y la contera sigue sobre el andén al mirar y cambiar el peso', async () => {
+  const point = new THREE.Vector3();
+  for (const sexo of ['mujer', 'hombre']) for (const lod of [false, true]) {
+    const real = { ...SIMPLE, sexo, edad: 'mayor', ropa: 'saco', accesorios: [{ id: 'baston-calle', color: '#5f452e' }] };
+    const look = personLook({ piel: 2, peloColor: 0, real }, () => .5);
+    const model = await createRealisticCharacter(look, { lod, andar: 'lento' });
+    try {
+      const cane = model.group.getObjectByName('prop-baston-calle');
+      const skin = meshesOf(model, 'skin')[0];
+      const fingers = handVertices(skin, 'Right');
+      const middle = skin.skeleton.bones.find(bone => bone.name.endsWith('RightHandMiddle1'));
+      const grip = new THREE.Vector3(), knuckle = new THREE.Vector3();
+      const clearance = () => {
+        grip.set(...STREET_CANE_GRIP).applyMatrix4(cane.matrixWorld);
+        assert.ok(grip.distanceTo(middle.getWorldPosition(knuckle)) < .046, 'la curva queda en el puño');
+        return point.set(0, -STREET_CANE_LENGTH, 0).applyMatrix4(cane.matrixWorld).y;
+      };
+      const state = { style: { stoop: .5, swing: .62, carry: 'derecha' }, caneGround: () => 0 };
+      for (const stance of [null, 'mirar-izquierda', 'cambiar-peso', 'mirar-derecha']) {
+        model.snapPose();
+        model.update(.18, { stance, ...state });
+        const trousers = trouserSurface(model);
+        const height = clearance();
+        assert.ok(Math.abs(height - .006) < .002, [sexo, lod, stance, height].join('/'));
+        for (const i of fingers) {
+          skin.getVertexPosition(i, point).applyMatrix4(skin.matrixWorld);
+          assert.ok(!trousers.covered(point, -1, 0), [sexo, lod, stance, i].join('/'));
+        }
+      }
+      let support = 0, lift = 0;
+      for (let i = 0; i < 90; i++) {
+        model.group.position.z += .72 / 30;
+        model.update(1 / 30, { speed: .72, ...state });
+        model.group.updateMatrixWorld(true);
+        const height = clearance();
+        assert.ok(height >= 0, 'el bastón no traspasa el piso');
+        if (height < .018) support++;
+        lift = Math.max(lift, height);
+      }
+      assert.ok(support > 30 && lift > .06, [sexo, lod, support, lift].join('/'));
+    } finally { model.dispose(); }
   }
 });

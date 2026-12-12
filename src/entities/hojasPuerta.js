@@ -2,17 +2,21 @@
 // Las vistas comparten los atributos del modelo. Solo sus índices cambian al abrir un lado o ambos.
 import * as THREE from 'three';
 import { sinGastarAzar } from '../world/bogota/carUso.js';
+import { molduraSinPlegar } from '../world/bogota/antenaCarro.js';
 
 const cache = new WeakMap();
 
-function separar(geometria, body, burlete) {
+function separar(geometria, body, burlete, { molde = geometria, admite, espejo = false } = {}) {
   const [x0, x1] = body.spec.gaps.doors[0];
   const campos = Object.entries(geometria.attributes).map(([nombre, attr]) =>
     ({ nombre, n: attr.itemSize, datos: Array.from(attr.array), tipo: attr.array.constructor, normalizado: attr.normalized }));
-  const xyz = campos.find(c => c.nombre === 'position').datos;
+  // Cortar por las juntas originales, incluso si la puerta ya está hundida. La interpolación
+  // de las esquinas sí se hace sobre la posición abollada, incluido el color de los roces.
+  const xyz = molde.attributes.position.array;
+  const puntos = campos.find(c => c.nombre === 'position').datos;
   const fijos = [], izquierda = [], derecha = [];
   const nuevaEsquina = (a, b, t) => {
-    const indice = xyz.length / 3;
+    const indice = puntos.length / 3;
     for (const { n, datos } of campos) for (let j = 0; j < n; j++) {
       const va = datos[a * n + j];
       datos.push(va + (datos[b * n + j] - va) * t);
@@ -27,13 +31,18 @@ function separar(geometria, body, burlete) {
     // El borde B se inclina al subir del cinturón hacia el techo. El estribo y el larguero superior son fijos.
     const altura = THREE.MathUtils.clamp((y - body.belt(x)) / Math.max(.05, body.edge(x) - body.belt(x)), 0, 1);
     const junta = burlete / 4;
+    // La parte baja delantera recorta el paso de rueda en el furgón y en los capós cortos.
+    const s = body.spec, bajo = admite ? Math.max(body.bottom0(x) + (s.sillCut ?? (s.rocker ?? .085) + .025),
+      body.yBottom(x) + .025) : body.bottom0(x) + .035 + burlete;
     return [x - x0 - junta - (body.pillarSweep?.(x0) ?? 0) * altura, x1 - junta - x,
-      y - body.bottom0(x) - .035 - burlete, body.edge(x) - .008 - .625 * burlete - y, lado * z - body.sideZ(x, y) + .045 + burlete];
+      y - bajo, body.edge(x) - .008 - .625 * burlete - y, lado * z - body.sideZ(x, y) + .045 + burlete];
   };
   const indices = geometria.index.array;
   for (let i = 0; i < indices.length; i += 3) {
     const tri = [indices[i], indices[i + 1], indices[i + 2]];
+    if (admite && !admite(i)) { fijos.push(...tri); continue; }
     const lado = xyz[3 * tri[0] + 2] + xyz[3 * tri[1] + 2] + xyz[3 * tri[2] + 2] < 0 ? -1 : 1;
+    if (espejo) { (lado < 0 ? izquierda : derecha).push(...tri); continue; }
     if (tri.every(v => xyz[3 * v] < x0 - .13) || tri.every(v => xyz[3 * v] > x1)
       || tri.every(v => lado * xyz[3 * v + 2] < .52)) { fijos.push(...tri); continue; }
     let dentro = tri.map(v => ({ v, d: distancias(v, lado) }));
@@ -61,6 +70,8 @@ function separar(geometria, body, burlete) {
     const g = new THREE.BufferGeometry();
     for (const [nombre, attr] of atributos) g.setAttribute(nombre, attr);
     g.setIndex(indices);
+    // El recorte solo añade vértices al final. El rango de la antena no cambia.
+    if (geometria.userData.antena) g.userData.antena = geometria.userData.antena;
     g.boundingSphere = geometria.boundingSphere?.clone() ?? null;
     return g;
   };
@@ -74,4 +85,33 @@ export function hojasDePatrulla(malla, body, burlete) {
   const acabados = cache.get(original);
   if (!acabados.has(burlete)) acabados.set(burlete, separar(original, body, burlete));
   return { malla, ...acabados.get(burlete) };
+}
+
+// En los estacionados las ruedas y las plumillas están al final de la moldura. La base
+// compartida se separa una vez por modelo. Un carro golpeado libera su copia al cerrar.
+const civiles = new WeakMap();
+export function hojasDeCarro(malla, geo, molde, lado, burlete) {
+  const original = molduraSinPlegar(malla.geometry);
+  let hojas = civiles.get(original);
+  const propia = original !== molde;
+  if (!hojas) {
+    const t = geo.batches.trim;
+    const admite = molde === geo.trim || molde === geo.parkedTrim
+      ? i => i < t.habitaculo[0] || (i >= t.habitaculo[1] && i < t.I.length) || (i >= t.forro[0] && i < t.forro[1])
+      : () => true;
+    hojas = separar(original, geo.body, burlete, { molde, admite, espejo: molde === geo.mirror });
+    if (!propia) civiles.set(original, hojas);
+  }
+  const fija = hojas.fija[lado < 0 ? 1 : 2];
+  malla.geometry = fija;
+  return {
+    geometria: hojas.hoja[lado],
+    restaurar() {
+      if (molduraSinPlegar(malla.geometry) === fija) malla.geometry = original;
+      if (propia) {
+        for (const g of hojas.fija.slice(1)) g.dispose();
+        for (const g of Object.values(hojas.hoja)) g.dispose();
+      }
+    },
+  };
 }

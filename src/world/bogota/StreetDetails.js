@@ -8,7 +8,7 @@ import { STATIC_CHUNK_SIZE, createRenderSectors, freezeStaticTransforms } from '
 import { StreetBatch, WireBatch, tint, unit } from './StreetBatch.js';
 import { pedestrianCrossings, streetIntersections } from './StreetCrossings.js';
 import { neighborhoodAt } from './NeighborhoodIdentity.js';
-import { addMobiliarioDenso } from './mobiliarioDenso.js';
+import { addMobiliarioDenso, HUELLA } from './mobiliarioDenso.js';
 import { detailAtlas, glowTexture } from './textures-calle.js';
 import { addStreetPuddles } from './StreetPuddles.js';
 import { NIGHT_ROAD, lightOnAsphalt } from './AsphaltDressing.js';
@@ -700,7 +700,15 @@ export function addStreetDetails(district, collisions = null) {
   }
   addWires(wires, street, poles, map, UV);
   addClutter(street, map, UV, obstacles);
-  addMobiliarioDenso(street, district, UV, obstacles);
+  const { piezas } = addMobiliarioDenso(street, district, UV, obstacles);
+  // La fila de bolsas y la caneca doble ocupan una franja estrecha junto al bordillo.
+  // Reservar su planta para una caída o un paso atrás deja libre el centro de la baldosa.
+  if (collisions?.addFallObstacle) for (const { clase, x, z, dx } of piezas) {
+    if (clase !== 'caneca' && clase !== 'bolsas') continue;
+    const { medio, fondo } = HUELLA[clase];
+    const rx = dx ? fondo : medio, rz = dx ? medio : fondo;
+    collisions.addFallObstacle(x - rx, z - rz, x + rx, z + rz, .12, .12 + (clase === 'caneca' ? 1.08 : .46));
+  }
   addEdgeTufts(street, map, UV);
   addTreeFeet(street, district, UV);
 

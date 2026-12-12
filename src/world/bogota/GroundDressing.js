@@ -81,6 +81,7 @@ uniform sampler2D uPavingBands;
 uniform sampler2D uPavingMarks;
 uniform vec2 uPavingBandsScale;
 uniform float uPavingKind;
+uniform float uPlazaStone;
 uniform sampler2D uGroundWear;
 uniform vec2 uGroundWearScale;
 float pavingHash( vec2 cell ) {
@@ -118,6 +119,7 @@ float pavingPanelHeight = 0.;
 float pavingPanelBlend = 0.;
 float pavingSurfaceBlend = 0.;
 float pavingDamp = 0.;
+float pavingRunoff = 0.;
 {
   vec2 pavingAt = vSunFieldPos.xz;
   vec2 stains = pavingStains(pavingAt);
@@ -125,6 +127,8 @@ float pavingDamp = 0.;
   // Lo que no se pisa (muros, fachadas, agua, pasto) baja el desgaste en línea recta hasta 2,5 m de su borde: con la
   // pendiente se sabe a cuánto queda el borde, sea un muro o un prado.
   float pavingWear = texture2D( uGroundWear, ( pavingAt + ${(TILE_SIZE / 2).toFixed(1)} ) * uGroundWearScale ).r;
+  // Las pendientes suaves de la plaza cruzan muchas losas sin repetir la mancha cada seis metros.
+  pavingRunoff = .35 * pavingStain + .54 * pavingScuff + .11 * pavingWear;
   float pavingWearX = texture2D( uGroundWear, ( pavingAt + vec2( ${(TILE_SIZE / 2 + .5).toFixed(1)}, ${(TILE_SIZE / 2).toFixed(1)} ) ) * uGroundWearScale ).r;
   float pavingWearZ = texture2D( uGroundWear, ( pavingAt + vec2( ${(TILE_SIZE / 2).toFixed(1)}, ${(TILE_SIZE / 2 + .5).toFixed(1)} ) ) * uGroundWearScale ).r;
   float pavingHasWear = step( 1e-6, uGroundWearScale.x );
@@ -276,6 +280,7 @@ export function dressPaving(material, { map, key } = {}) {
   patchFragment(material, 'anden-manchado', PAVING_DECLARATIONS, PAVING_FRAGMENT, {
     uPavingBands: { value: bands }, uPavingMarks: { value: pavingMarksOf(map) }, uPavingBandsScale: { value: new THREE.Vector2(1 / width, 1 / depth) },
     uPavingKind: { value: map ? key === 'dirt' ? DIRT_KIND : PAVING_KINDS[key] ?? 0 : 0 }, ...wearOf(map),
+    uPlazaStone: { value: map && key === 'plaza_candelaria' ? 1 : 0 },
   });
   const compile = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
@@ -285,6 +290,20 @@ export function dressPaving(material, { map, key } = {}) {
 roughnessFactor = mix( roughnessFactor, roughness * .96, pavingSurfaceBlend - pavingPanelBlend );
 roughnessFactor = mix( roughnessFactor, roughness * .92, pavingPanelBlend );
 roughnessFactor *= 1. - .27 * pavingDamp;
+#ifdef USE_ROUGHNESSMAP
+if ( uPlazaStone > .5 ) {
+  // El agua oscurece primero el mortero. En las caras bajas pulidas por el paso se forma
+  // una película lisa. Las juntas siguen mates y los charcos profundos conservan sus ondas.
+  // Bogota.setWetness lleva la rugosidad de la plaza de .85 en seco a .42 bajo la lluvia.
+  float stoneRain = clamp( ( .85 - roughness ) / .43, 0., 1. );
+  float stoneJoint = smoothstep( .53, .9, texelRoughness.r );
+  float stoneWater = .58 * pavingRunoff + .42 * texelRoughness.r;
+  float stonePolish = ( 1. - stoneJoint ) * ( 1. - smoothstep( .65, .79, texelRoughness.g ) );
+  float stoneFilm = stonePolish * smoothstep( .46, .61, stoneWater ) * smoothstep( .36, .94, stoneRain );
+  diffuseColor.rgb *= 1. - stoneRain * ( .52 * stoneWater + .23 * stoneJoint ) - .2 * stoneFilm;
+  roughnessFactor = mix( roughnessFactor, .15, stoneFilm );
+}
+#endif
 #if NUM_POINT_LIGHTS > 0
 // El agregado de la loseta húmeda dispersa el brillo de las vitrinas; el agua encharcada tiene su propio material.
 roughnessFactor = mix( roughnessFactor, max( roughnessFactor, .48 ), uStreetLightLevel * ( 1. - smoothstep( .52, .78, roughness ) ) );

@@ -1,5 +1,6 @@
 import { MathUtils, Vector3 } from 'three';
 import { withVisualRandom } from '../world/bogota/VisualRandom.js';
+import { chainSunField } from '../world/bogota/SunFieldShader.js';
 
 // El GLB separa los vértices que comparten posición en los cambios de tono
 // y de normal. Se conserva la separación y se atenúa el salto al iluminar.
@@ -22,8 +23,17 @@ function finishGeometry(source, coat) {
     if (y < .05) {
       const side = Math.sign(x) * .081, center = z > 0 ? .205 : -.238;
       const sole = y < .01, toe = MathUtils.smoothstep(Math.abs(z - center), .03, .058);
-      position.setXYZ(i, side + (x - side) * (sole ? 1.04 : 1.1), y + (sole ? .011 : .003) * toe,
+      const edge = sole ? (z > center ? .006 : .011) : (z > center ? -.01 : .003);
+      position.setXYZ(i, side + (x - side) * (sole ? 1.08 : 1.1), y + edge * toe,
         center + (z - center) * (sole ? .92 : 1.06));
+    } else if (coat && z > -.13 && z < -.08 && y > .34 && y < .42 && Math.abs(x) < .06) {
+      // Continuidad del vientre entre la cadera y el tórax. La anilla
+      // central quedaba más alta que ambas al plegar los muslos.
+      position.setY(i, y - .047);
+    } else if (coat && y < .22 && z > .11 && z < .18) {
+      // Volumen tras el antebrazo entre el codo y la muñeca.
+      const pad = 1 - MathUtils.smoothstep(z, .145, .18);
+      position.setZ(i, z - pad * (y < .1 ? .011 : .019));
     } else if (!coat && z > .42 && y > .665) {
       const center = Math.sign(x) * .054;
       position.setXYZ(i, center + .86 * (x - center), .695 + .81 * (y - .695), .444 + .79 * (z - .446));
@@ -40,7 +50,11 @@ function finishGeometry(source, coat) {
       n.fromBufferAttribute(normal, i);
       if (n.dot(axis) > .15) n.lerp(axis, .83).normalize();
       const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
-      if (coat && z > .441 && y < .68) {
+      if (y < .05) {
+        const center = z > 0 ? .205 : -.238;
+        curve.set(x - Math.sign(x) * .081, 1.7 * (y - .019), .76 * (z - center)).normalize();
+        n.lerp(curve, .67).normalize();
+      } else if (coat && z > .441 && y < .68) {
         curve.set(x, 1.83 * (y - .623), z - .445).normalize();
         n.lerp(curve, .82).normalize();
       }
@@ -51,7 +65,7 @@ function finishGeometry(source, coat) {
         const shade = Math.min(1, (.05 + .95 * value ** .77) * (.88 + .12 * n.y + .1 * chest));
         color.setXYZ(i, shade, shade * (.96 + .04 * chest), shade * (.94 + .06 * chest));
       } else if (y < .05) {
-        const shade = .61 + .31 * y / .05;
+        const shade = .34 + .51 * MathUtils.smoothstep(y, 0, .04);
         color.setXYZ(i, shade, shade * .92, shade * .8);
       }
     }
@@ -66,6 +80,7 @@ const surface = /* glsl */ `
 varying vec3 vDogPoint;
 uniform bool uDogCoat;
 uniform float uDogBlink;
+uniform float uDogWary;
 float dogHash(vec2 p) {
   vec3 p3 = fract(p.xyx * vec3(.1031,.1030,.0973));
   p3 += dot(p3,p3.yzx + 33.33);
@@ -90,7 +105,7 @@ vec3 dogSurface(vec3 color, vec3 p) {
         1.24 * dogHair(strand * vec2(109., 682.) + 17.));
     }
     if (p.z > .437 && p.y > .55 && p.y < .67) {
-      float lip = abs(p.y - .591 - 5.1*x*x);
+      float lip = abs(p.y - .591 - mix(5.1, .45, uDogWary)*x*x);
       float muzzle = smoothstep(.437, .464, p.z);
       float fleck = min(length(vec2(x-.031,p.y-.638)),length(vec2(x-.043,p.y-.643)));
       float groove = (1.-smoothstep(.0,.0025+pixel,x))*smoothstep(.59,.615,p.y);
@@ -113,36 +128,43 @@ vec3 dogSurface(vec3 color, vec3 p) {
     color *= .67 + .33 * smoothstep(.0, .003, x);
   } else if (p.y < .05) {
     float front = smoothstep(.205,.235, p.z + (p.z < 0. ? .443 : 0.));
-    float crease = abs(abs(x-.081)-.012);
-    color *= 1. - .51 * front * (1.-smoothstep(.004,.035,p.y)) * (1.-smoothstep(.001,.004+pixel,crease));
+    float crease = abs(abs(x-.081)-.014+.16*p.y);
+    float toes = 1.-smoothstep(.001,.005+pixel,crease);
+    color *= 1. - front * (1.-smoothstep(.011,.036,p.y)) * (.62*toes + .18*(1.-smoothstep(.003,.013,crease)));
   }
   return color;
 }
 `;
 
 // Un solo programa para los dos materiales, sin más texturas ni pasadas.
-export function finishDogMesh(mesh, blink) {
+export function finishDogMesh(mesh, blink, wary) {
   const mat = mesh.material;
   const coat = mat.name === 'pelaje';
   mesh.geometry = finishGeometry(mesh.geometry, coat);
   mat.roughness = coat ? .81 : .42;
-  mat.customProgramCacheKey = () => 'chato-pelaje-v1';
+  mat.customProgramCacheKey = () => 'chato-pelaje-v3';
   mat.onBeforeCompile = shader => {
     shader.uniforms.uDogBlink = blink;
+    shader.uniforms.uDogWary = wary;
     shader.uniforms.uDogCoat = { value: coat };
     shader.vertexShader = /* glsl */ `
       varying vec3 vDogPoint;
       uniform bool uDogCoat;
       uniform float uDogBlink;
+      uniform float uDogWary;
     ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
       #include <begin_vertex>
       vDogPoint = position;
       if (!uDogCoat && position.z > .42 && position.y > .665) {
         transformed.y = mix(transformed.y, .695, .92 * uDogBlink);
         transformed.z -= .013 * uDogBlink;
+      } else if (!uDogCoat && position.z > .49 && position.y < .60) {
+        // Al sobresaltarse cierra el hocico y recoge la punta de la lengua.
+        transformed.yz += vec2(.013, -.043) * uDogWary;
       }
     `);
     shader.fragmentShader = surface + shader.fragmentShader.replace('#include <color_fragment>',
       '#include <color_fragment>\ndiffuseColor.rgb = dogSurface(diffuseColor.rgb, vDogPoint);');
   };
+  chainSunField(mat);
 }

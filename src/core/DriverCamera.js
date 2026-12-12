@@ -19,7 +19,7 @@ function worldEye(point, manejo, yaw) {
   point.applyAxisAngle(UP, yaw).add(manejo.posicionVisual ?? car.position);
 }
 
-/** Cámara al volante. Solo cambia el encuadre, sin otro render del retrovisor. */
+/** Cámara al volante. Shift vuelve la mirada por encima del baúl. */
 export class DriverCamera {
   constructor() {
     this.car = null;
@@ -64,7 +64,12 @@ export class DriverCamera {
     body.updateWorldMatrix(true, false);
     const eye = this.eye;
     // Respaldo para el modelo liviano y para los cuadros de carga al cambiar de ropa.
-    if (!car.localDriverEyes?.(eye)) eye.set(driver.x + .09, driver.h - .14, driver.z);
+    if (!car.localDriverEyes?.(eye)) {
+      // El asiento sencillo queda más alto que el real en las cabinas de nariz corta.
+      // Mantener visible la parte superior del volante sin inclinar el horizonte.
+      const altura = Math.min(driver.h - .14, wheel.y + (wheel.x - driver.x - .128) * 1.40);
+      eye.set(driver.x + .09, altura, driver.z);
+    }
     eye.x += .038;
     // Cada cabina tiene su altura y su distancia al volante. El horizonte se
     // mantiene estable cuando el cuerpo se inclina al girar o tras un golpe.

@@ -9,6 +9,7 @@ import {
 import { createCharacter } from '../character/character.js';
 import { advanceStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
 import { HitLean } from '../character/HitLean.js';
+import { StreetResponse } from '../character/StreetResponse.js';
 import { Guardia } from '../systems/Guardia.js';
 import { CollisionSystem } from '../systems/CollisionSystem.js';
 import { BasketHandling } from '../character/BasketHandling.js';
@@ -160,6 +161,7 @@ export class Player {
     this._glanceTimer = 0;
     this._glanceSide = 1;
     this.ridingBike = null;
+    this._response = new StreetResponse();
     this.audio?.voces?.registrarJugador?.(this);
   }
 
@@ -453,6 +455,17 @@ export class Player {
     this._faceYaw = Math.atan2(point.x - this.position.x, point.z - this.position.z);
   }
 
+  canPetDog(walkingAway = false) {
+    const axis = this.input?.axis;
+    return this.isGrounded && !this.inWater && !this.isSwimming && !this.landing && !this.isStunned &&
+      (walkingAway || (!axis?.x && !axis?.z && this.speed < .16)) && !this.action && !this.movement.reply &&
+      !(this.stats?.salud <= 0) && this.paranoia < .05 && Math.abs(this._glance) < .05 &&
+      !this.ridingBike && !this.atWheel && !this.hasCart && !(this.game?.cart?.gripWeight > .002) && !this.sorting &&
+      !this.attack && !this.comboTimer && !this.guardia.active && this.equippedWeapon === DEFAULT_WEAPON &&
+      !this.smoking && !this.basuco && !this._basket?.carrying &&
+      !this._basket?.gesture && !this._basket?.release && !(this.character.sleepWeight > .01);
+  }
+
   setBasketCarry(carrying) {
     if (carrying || this._basket) (this._basket ??= new BasketHandling(this)).setCarry(carrying);
   }
@@ -468,6 +481,7 @@ export class Player {
    * `speed` en m/s mueve las piernas; `action` y `actionProgress` dan el gesto; `yaw` orienta el cuerpo.
    */
   animateScripted(dt, { speed = 0, action = null, actionProgress = 0, yaw = null } = {}) {
+    this.movement.reply = null;
     if (!(dt > 0)) return;
     this._resetStride();
     this.time += dt;
@@ -552,7 +566,7 @@ export class Player {
     this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, 1 - Math.exp(-12 * dt));
     this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, 1 - Math.exp(-10 * dt));
     const rest = this._shelterRest;
-    Object.assign(this.movement, { landing: 0, turnRate: 0, stride: null });
+    Object.assign(this.movement, { landing: 0, turnRate: 0, stride: null, reply: null });
     if (rest) Object.assign(this.movement, {
       grounded: true, swimming: false, airborne: false, footSupport: undefined, restSurface: rest.surface
     });
@@ -902,10 +916,13 @@ export class Player {
 
     const before = this._before.copy(this.position);
     const people = npcs?.length && !this.ridingBike && !this.atWheel && !this.isSwimming && !stunned && (delta.x || delta.z) ? npcs : null;
+    const contact = this._onFoot.contact;
+    contact.resident = null;
+    contact.person = false;
     if (collisions || people) {
       const space = collisions ?? (this._openStreet ??= new CollisionSystem());
       this.position.copy(
-        space.resolveMove(this.position, delta, this.radius, this.position, people)
+        space.resolveMove(this.position, delta, this.radius, this.position, people, people ? contact : null)
       );
     } else {
       this.position.add(delta);
@@ -937,8 +954,21 @@ export class Player {
       this.position.x = surface.allowedX;
       this.position.z = surface.allowedZ;
     }
-    const blockedSpeed = free && this.hasInertia && dt > 0
-      ? stopAtContact(this.velocity, delta, before, this.position, vx, vz, this._onFoot.contact) : 0;
+    let blockedSpeed = free && this.hasInertia && dt > 0
+      ? stopAtContact(this.velocity, delta, before, this.position, vx, vz, contact) : 0;
+    if (contact.resident) {
+      // Tras frenar, la velocidad que ve la multitud ya puede ser cero. Dar
+      // al vecino la que se perdió de frente, sin contar el roce tangencial.
+      const vecino = contact.resident;
+      contact.resident = null;
+      if (free && wasGrounded && this.isGrounded && !cart && !this.inWater) {
+        contact.person = true;
+        contact.x = contact.nx;
+        contact.z = contact.nz;
+        blockedSpeed = Math.max(0, contact.x * vx + contact.z * vz);
+        vecino.mind?.playerContact?.(blockedSpeed);
+      }
+    }
     this.speed = dt > 0 ? before.distanceTo(this.position) / dt : 0;
     const groundY = Number.isFinite(surface?.height) ? surface.height : 0;
     // En una rampa el piso de debajo sube (o baja) mientras avanza: el tiempo hasta el suelo y el golpe lo cuentan.
@@ -1200,8 +1230,11 @@ export class Player {
     }
 
     const riding = !!this.ridingBike;
+    m.reply = walkPose && !(m.stride?.shoulder > .05) && !running && !riding && !stunned && !this.guardia.active && !this.hasCart && !this.smoking &&
+      this.paranoia < .05 && Math.abs(this._glance) < .05
+      ? this._response.update(this, this.game?.world?.active?.minds) : null;
     const reacting = stunned && !this._impactHeavy && this.hitLean.active && this.isGrounded && !this.isSwimming && !riding && !this.atWheel;
-    const stance = this._updateBodyLanguage(dt, riding || moving || this.speed >= .25 || stunned || !this.isGrounded || this.isSwimming
+    const stance = this._updateBodyLanguage(dt, !!m.reply || !!this.game?.dog?._pet || riding || moving || this.speed >= .25 || stunned || !this.isGrounded || this.isSwimming
       || !!this.action || this.sorting || !!this.attack || this.guardia.active || !!this.smoking || !!this.basuco);
     // El impacto se dibuja incluso cuando un cuadro largo alcanza a entrar en la recuperación.
     const ataqueVisible = hit && ataque ? { ...ataque, phase: 'active', t: 0, progress: 0 } : this.attack;
@@ -1223,6 +1256,8 @@ export class Player {
       smoke: !riding && this._holdingCigarette && !this.attack ? this.smoking : null,
       basuco: !riding && this.basuco && !this.basuco.stowed ? this.basuco.t : null,
       look: this._glance,
+      conversationEye: m.reply?.eye,
+      conversationNod: m.reply?.nod,
       t: this.time,
       load: this.load,
       dirt: this.stats ? Math.max(0, (40 - this.stats.higiene) / 40) : 0

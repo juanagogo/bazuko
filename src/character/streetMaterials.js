@@ -8,9 +8,10 @@ import { finishEyes } from './eyeFinish.js';
 import { markSurfaceRelief } from './surfaceRelief.js';
 import { fitShortBeard } from './shortBeard.js';
 import { SKIN_ALBEDO } from './look.js';
-import { CIVIL_FABRIC, CIVIL_FABRIC_SHADE, CIVIL_SHOES } from './civilianFinish.js';
+import { CIVIL_FABRIC, CIVIL_FABRIC_SHADE, CIVIL_SHOES, KNIT_FINISH } from './civilianFinish.js';
 import { SKIN_FINISH, SKIN_LIGHT } from './skinFinish.js';
 import { closeJacketShirt, JACKET_FINISH } from './jacketFinish.js';
+import { fitShirtWaist } from './shirtWaist.js';
 import { BEARD_FINISH, HAIR_FINISH } from './weathering.js';
 import { WORKWEAR } from './workwear.js';
 import { RECYCLER_VEST_CLOTH, RECYCLER_VEST_FIT } from './recyclerVest.js';
@@ -226,6 +227,15 @@ function markHairline(geometry, rest, eyes, scalp) {
   for (let i = 0; i < roots.length; i++) {
     if (islands[i].count < 100) continue;
     local.fromBufferAttribute(position, i).applyMatrix4(rest);
+    // En los cortes bajos el borde de la nuca queda a la vista bajo el
+    // gorro. La curva asciende hacia las orejas. No difuminar las melenas.
+    const bottom = islands[i].minY;
+    if (bottom > eyes.y - .062 && bottom < eyes.y - .023 && local.z < eyes.z - .058 &&
+        local.y < eyes.y - .016 && Math.abs(local.x) < .036) {
+      const height = local.y - bottom - 10 * local.x * local.x;
+      roots[i] = Math.round(207 * THREE.MathUtils.clamp(1 - height / .015, 0, 1));
+      continue;
+    }
     if (local.z < eyes.z - .054 || local.y < eyes.y - .028 || local.y > eyes.y + .052) continue;
     let distance = .0064 ** 2;
     for (const segment of rim) distance = Math.min(distance, segment.closestPointToPoint(local, true, edge).distanceToSquared(local));
@@ -290,9 +300,9 @@ uniform vec3 uStreetBottom;
 uniform vec3 uStreetPatternColor;
 uniform vec2 uStreetLight;
 uniform float uStreetCivil;
-uniform vec3 uStreetUpperCloth;
+uniform vec4 uStreetUpperCloth;
 uniform vec3 uStreetLowerCloth;
-uniform vec2 uStreetShoeFinish;
+uniform vec3 uStreetShoeFinish;
 uniform vec3 uStreetRubber;
 varying vec3 vStreetRest;
 float streetHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -353,12 +363,13 @@ const SURFACES = {
         float height = mix(p.y, -along, sleeve);
         float pixel = max(length(dFdx(p)), length(dFdy(p)));
         if (uStreetPattern < 1.5) {
-          tone = mix(tone, uStreetPatternColor, streetStripe(height / .03, .52, pixel / .03));
+          float pitch = .03 * uStreetUpperCloth.w;
+          tone = mix(tone, uStreetPatternColor, streetStripe(height / pitch, .52, pixel / pitch));
         } else {
           // Franela: bandas anchas que se cruzan y una línea fina clara, por las vueltas de cuerpo y manga.
           float around = sleeve > .5 ? atan(across, p.z - .01) * .032
             : p.x + sign(p.x) * smoothstep(0., .05, abs(p.x)) * max(0., .055 - abs(p.z - .005));
-          float size = .062, w = pixel / size;
+          float size = .062 * uStreetUpperCloth.w, w = pixel / size;
           float bands = streetStripe(height / size, .5, w) + streetStripe(around / size, .5, w);
           tone = mix(tone, uStreetPatternColor, bands * .44);
           float thin = max(streetStripe(height / size + .25, .9, w), streetStripe(around / size + .25, .9, w));
@@ -415,11 +426,20 @@ const SURFACES = {
       float leather = clamp(lum / uStreetLight.x, .12, 2.2);
       diffuseColor.rgb = uStreetTop * (.12 + .73 * leather + .24 * leather * leather);
       lum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
+    } else if (uStreetLight.y > 0.) {
+      // Preservar los parches claros y el calcetín del atlas al teñir los paneles del empeine.
+      float panel = smoothstep(.006, .018, p.y) * (1. - smoothstep(.10, .20, p.y)) * (1. - smoothstep(.15, .38, lum));
+      float light = clamp(lum / uStreetLight.x, .12, 2.5);
+      diffuseColor.rgb = mix(diffuseColor.rgb, uStreetTop * (.15 + .86 * light), panel * uStreetLight.y);
+      lum = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
     }
     // El polvo de la calle les quita el color aunque no estén rotos.
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * vec3(1.04, .98, .9), .32 + .38 * uStreetWear) * (.92 - .26 * uStreetWear);
+    float canvas = step(.5, uStreetShoeFinish.z);
+    float washed = .32 + uStreetWear * mix(.38, .18, canvas);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * vec3(1.04, .98, .9), washed) * (.92 - .26 * uStreetWear);
     // La tierra se adhiere menos al cuero liso. Conserva la sombra de la lengüeta.
     float dust = mix(.19 + surfaceNoise * .14, .041 + .16 * smoothstep(.29, .85, surfaceNoise), uStreetTint);
+    dust *= mix(1., .29 + .68 * smoothstep(.38, .78, surfaceNoise), canvas);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.19, .16, .12), use * dust);
     diffuseColor.rgb *= 1.0 + toe * .05;
     // La planta es caucho oscuro: con el pie en el aire, clara parece la planta de un pie descalzo.
@@ -438,10 +458,12 @@ const SURFACES = {
 // Tono del zapato de cuero cuando la persona no trae el suyo, y luminancia media de su textura sobre el cuero.
 const PLAIN_SHOE = '#33261d', SHOE_LIGHT = .11;
 const BLACK = new THREE.Color(0);
+const WHITE = new THREE.Color(0xffffff);
 const NO_FACE_TINT = new THREE.Vector3(1, 1, 1);
 const NO_WAIST = new THREE.Vector3(1e6, 1, 0);
 const NO_CLOTH_FINISH = new THREE.Vector3();
-const NO_SHOE_FINISH = new THREE.Vector2();
+const NO_UPPER_FINISH = new THREE.Vector4(0, 0, 0, 1);
+const NO_SHOE_FINISH = new THREE.Vector3();
 const NO_BROWS = new THREE.Vector4(0, 0, 0, 0);
 const toneColor = hex => hex ? new THREE.Color(hex) : BLACK;
 
@@ -482,7 +504,7 @@ ${RECYCLER_VEST_FIT}
  */
 export function applyStreetMaterial(material, mesh, {
   kind, frame, wear = 2, seed = 0, detailTexture = null, stubble = 0, faceTint = null, brows = null, bodyId, iris, beardTone, curl = 0, curlRelief = 0,
-  tonos = null, garment = null, clothUniform = false, leather = false, shoeTone = null, civilian = false, textiles = null, shoeFinish = null, workwear = 0, recyclerVest = 0
+  tonos = null, garment = null, clothUniform = false, leather = false, shoeTone = null, civilian = false, vecino = null, textiles = null, shoeFinish = null, workwear = 0, recyclerVest = 0
 } = {}) {
   if (!KINDS.has(kind)) throw new Error(`Superficie de personaje desconocida: ${kind}`);
   material.metalness = 0;
@@ -494,6 +516,16 @@ export function applyStreetMaterial(material, mesh, {
     return;
   }
   if (!frame?.worldToNormalized) throw new Error('El material necesita el marco de reposo del personaje.');
+  const finish = civilian ? vecino : null;
+  // El cuerpo se arma primero. Cejas lejanas, barba y mechones usan el mismo
+  // matiz de la persona, nunca el color del material compartido de origen.
+  if (kind === 'skin' && finish?.pelo) {
+    const tint = frame.hairTint = new THREE.Color(finish.pelo).lerp(WHITE, .008);
+    if (beardTone) beardTone = tint;
+    if (brows) brows.set(tint.r, tint.g, tint.b, brows.w);
+  }
+  if ((kind === 'hair' || kind === 'beard') && frame.hairTint) material.color.copy(frame.hairTint);
+  if (kind === 'fabric' && finish?.gorro && /knitted_hat_01|newsboy_cap/i.test(mesh.name)) material.color.set(finish.gorro);
   material.roughness = kind === 'skin' ? .8 : kind === 'hair' ? .74 : kind === 'beard' ? .80 : .9;
   if (kind === 'skin' && detailTexture && !material.normalMap) {
     material.normalMap = detailTexture;
@@ -513,8 +545,10 @@ export function applyStreetMaterial(material, mesh, {
   const cloth = kind === 'fabric';
   const tinted = cloth && !!tonos && !!garment;
   const shoeColor = kind === 'shoes' && leather ? shoeTone ?? PLAIN_SHOE : null;
+  const shoeDye = !leather && finish?.empeine && shoeFinish?.dye;
   const civilSurface = civilian && (kind === 'skin' || (kind === 'fabric' && textiles) || (kind === 'shoes' && shoeFinish));
   if (garment) markGarmentZones(mesh.geometry, restMatrix, garment);
+  if (garment === GARMENTS.camiseta && /male_casualsuit06/i.test(mesh.name)) mesh.geometry = fitShirtWaist(mesh, restMatrix);
   const relief = kind === 'skin' || cloth;
   if (relief) markSurfaceRelief(mesh.geometry);
   const scale = restMatrix.getMaxScaleOnAxis();
@@ -562,12 +596,12 @@ export function applyStreetMaterial(material, mesh, {
     });
     if (cloth || kind === 'shoes') Object.assign(u, {
       uStreetTint: { value: tinted || shoeColor ? 1 : 0 },
-      uStreetTop: { value: toneColor(shoeColor ?? (tinted && tonos.arriba)) },
-      uStreetLight: { value: new THREE.Vector2(...(garment?.luz ?? [shoeColor ? SHOE_LIGHT : 1, 1])) }
+      uStreetTop: { value: toneColor(shoeDye ? finish.empeine : shoeColor ?? (tinted && tonos.arriba)) },
+      uStreetLight: { value: new THREE.Vector2(...(shoeDye || garment?.luz || [shoeColor ? SHOE_LIGHT : 1, 0])) }
     });
     if (kind === 'shoes') Object.assign(u, {
-      uStreetShoeFinish: { value: shoeFinish ? new THREE.Vector2(shoeFinish.height, shoeFinish.roughness) : NO_SHOE_FINISH },
-      uStreetRubber: { value: toneColor(shoeFinish?.rubber) }
+      uStreetShoeFinish: { value: shoeFinish ? new THREE.Vector3(shoeFinish.height, shoeFinish.roughness, shoeDye ? shoeFinish.atlas : 0) : NO_SHOE_FINISH },
+      uStreetRubber: { value: toneColor(shoeDye ? finish.suela : shoeFinish?.rubber) }
     });
     if (cloth) Object.assign(u, {
       uStreetArm: { value: frame.arm },
@@ -581,7 +615,7 @@ export function applyStreetMaterial(material, mesh, {
       uStreetClothUniform: { value: clothUniform && garment ? 1 : 0 },
       uStreetJacket: { value: garment === GARMENTS.chaqueta && !clothUniform && !workwear && !recyclerVest ? 1 : 0 },
       uStreetWorkwear: { value: workwear },
-      uStreetUpperCloth: { value: textiles ? new THREE.Vector3(...textiles[0]) : NO_CLOTH_FINISH },
+      uStreetUpperCloth: { value: textiles ? new THREE.Vector4(...(KNIT_FINISH[finish?.tejido] ?? textiles[0]), finish?.escala ?? 1) : NO_UPPER_FINISH },
       uStreetLowerCloth: { value: textiles ? new THREE.Vector3(...textiles[1]) : NO_CLOTH_FINISH },
       uStreetMargin: { value: margin },
       uStreetWaist: { value: waist }

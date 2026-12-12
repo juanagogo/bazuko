@@ -260,6 +260,7 @@ export class StreetLife {
   /** Hace el viaje elegido en la ventana de la estación. Devuelve el resultado de `resolveTrip`. */
   travel(from, to, { modo, pedir = false }) {
     const g = this.game;
+    if (g.transitRide?.active || g._traveling) return { ok: false, motivo: 'viajando' };
     const result = resolveTrip({
       modo, pedir, dinero: g.stats.dinero, buscado: g.steal?.buscado ?? 0,
       malOlor: g.stats.tieneMalOlor?.() ?? g.stats.higiene < 30,
@@ -279,11 +280,13 @@ export class StreetLife {
     g.stats.dinero += result.ganado;
     const minutos = travelMinutes(from, to);
     this.guard.cancel();
-    g.relocatePlayer?.(this.arrivalSpot(to), { minutes: minutos, fade: true });
     const partes = [`Llegué a ${to.name} en ${minutos} min.`];
     if (pedir) partes.push(result.ganado > 0 ? `Pidiendo en el vagón me dieron ${cop(result.ganado)}.` : 'Pedí en el vagón, pero nadie me dio nada.');
-    toast(partes.join(' '), result.ganado > 0 ? 'sell' : 'info');
-    window.dispatchEvent(new CustomEvent('transit-trip', { detail: { from: from.id, to: to.id, modo, ganado: result.ganado } }));
+    const onArrival = () => {
+      toast(partes.join(' '), result.ganado > 0 ? 'sell' : 'info');
+      window.dispatchEvent(new CustomEvent('transit-trip', { detail: { from: from.id, to: to.id, modo, ganado: result.ganado } }));
+    };
+    g.relocatePlayer?.(this.arrivalSpot(to), { minutes: minutos, fade: true, trip: { from, to, onArrival } });
     return result;
   }
 

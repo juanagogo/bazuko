@@ -1,41 +1,7 @@
-import * as THREE from 'three';
-
-// Una fila de ruido periódico a la vez. Al cerrar el plano de 14 m se interpola con
-// la primera muestra, también al generar los mapas más pequeños de la pista de frenada.
-function strata(size, count, random) {
-  const grid = new Float32Array(count * count), row = new Float32Array(count + 1);
-  for (let i = 0; i < grid.length; i++) grid[i] = random() - .5;
-  const ix = new Uint16Array(size), blend = new Float32Array(size);
-  for (let i = 0; i < size; i++) {
-    const t = (i + .5) * count / size;
-    ix[i] = Math.floor(t);
-    const f = t - ix[i];
-    blend[i] = f * f * (3 - 2 * f);
-  }
-  const values = new Float32Array(size);
-  return y => {
-    const a = ix[y] * count, b = (a + count) % grid.length;
-    for (let i = 0; i < count; i++) row[i] = grid[a + i] + (grid[b + i] - grid[a + i]) * blend[y];
-    row[count] = row[0];
-    for (let x = 0; x < size; x++) values[x] = row[ix[x]] + (row[ix[x] + 1] - row[ix[x]]) * blend[x];
-    return values;
-  };
-}
-
-function repeatMap(bytes, size, format) {
-  const texture = new THREE.DataTexture(bytes, size, size, format);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.anisotropy = 8;
-  texture.generateMipmaps = true;
-  texture.needsUpdate = true;
-  return texture;
-}
+import { strata, mineralMaps } from './MineralMaps.js';
 
 // Aglomerado, poros y grava triturada. La grava se levanta un poco y, al quedar
 // expuesta, se pule. El polvo cambia el color sin grabar cada mota en el relieve.
-// RGBA para color, R para altura, RG para absorción y rugosidad, en el mismo texel.
 export function asphaltMaps(size, random) {
   const tone = strata(size, 13, random), dust = strata(size, 57, random);
   const gravel = strata(size, Math.round(size * .41), random);
@@ -58,7 +24,5 @@ export function asphaltMaps(size, random) {
       finish[i * 2 + 1] = 211 + large[x] * 19 + small[x] * 24 - aggregate * 38;
     }
   }
-  const map = repeatMap(color, size, THREE.RGBAFormat);
-  map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bumpMap: repeatMap(relief, size, THREE.RedFormat), roughnessMap: repeatMap(finish, size, THREE.RGFormat) };
+  return mineralMaps(size, color, relief, finish);
 }

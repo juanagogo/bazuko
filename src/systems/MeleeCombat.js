@@ -149,6 +149,7 @@ export class MeleeCombat {
     const avance = anticipacion && v ? Math.max(0, v.x * forwardX + v.z * forwardZ) * anticipacion : 0;
     const range = attack.timing.range + (attack.weapon === 'punos' ? PUNCH_RANGE_EPSILON + avance : 0);
     let closest = null, closestDistance = Infinity;
+    let borde = null;
     const targets = [], seen = weapon.hitAll ? new Set() : null;
     for (const npc of npcs ?? []) {
       if (!npc || seen?.has(npc) || npc._disposed || npc.isDead || npc.canReceiveMeleeHit === false
@@ -162,17 +163,29 @@ export class MeleeCombat {
       if (distance > range) continue;
       if (attack.weapon === 'punos' && !enRecorrido(attack, dx, dz)) continue;
       const facing = distance > 1e-6 ? (dx * forwardX + dz * forwardZ) / distance : 1;
-      if (facing < weapon.arc || !this._clearLine(attacker, npc)) continue;
+      if (facing < weapon.arc) continue;
+      if (!this._clearLine(attacker, npc)) {
+        // Si el borde ya lo tapaba al iniciar el gesto, solo interesa la pendiente
+        // justo enfrente. No se elige a ese peatón ni se apunta hacia él.
+        if (attack.weapon === 'punos' && facing >= .97 && Math.abs(dx * forwardZ - dz * forwardX) < .17 &&
+          (!borde || distance < borde.distance)) {
+          const pendiente = (npc.position.y - attacker.position.y) / Math.max(.4, distance);
+          borde = { distance, pendiente: Math.max(-.7, Math.min(.7, pendiente)), collisions: npc.collisions };
+        }
+        continue;
+      }
       if (weapon.hitAll) targets.push(npc);
       else if (distance < closestDistance) { closest = npc; closestDistance = distance; }
     }
     if (closest) targets.push(closest);
-    return targets;
+    if (attack.weapon === 'punos') attack.pendiente = closest ? 0 : borde?.pendiente ?? 0;
+    return { targets, collisions: attacker._lastCollisions ?? borde?.collisions };
   }
 
   _impact(attacker, npcs, attack) {
     const hits = [];
-    for (const target of this._targets(attacker, npcs, attack)) {
+    const { targets, collisions } = this._targets(attacker, npcs, attack);
+    for (const target of targets) {
       const previousHealth = Number.isFinite(target.health) ? target.health : null;
       const wasAggressor = target.isAggressor === true;
       const position = { x: target.position.x, y: target.position.y, z: target.position.z };
@@ -192,7 +205,7 @@ export class MeleeCombat {
     if (attack.weapon === 'punos') {
       const target = hits[0]?.target;
       if (target) apuntarPuno(attack, attacker.position, target);
-      resolverPuno(attack, attacker, target, target ? 'golpe' : 'fuera', attacker._lastCollisions);
+      resolverPuno(attack, attacker, target, target ? 'golpe' : 'fuera', collisions);
     }
     if (!hits.length) return null;
     attack.conecto = true;
@@ -233,8 +246,8 @@ export class MeleeCombat {
           a.progress = a.t / timing.windup;
           if (a.weapon === 'punos' && a.progress >= .08) {
             const anticipacion = a.enlazado ? timing.windup - a.t : 0;
-            const target = this._targets(attacker, npcs, a, anticipacion)[0];
-            prepararPuno(a, attacker, target, attacker._lastCollisions);
+            const { targets, collisions } = this._targets(attacker, npcs, a, anticipacion);
+            prepararPuno(a, attacker, targets[0], collisions);
           }
           break;
         }

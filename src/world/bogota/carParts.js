@@ -309,6 +309,7 @@ export function tube(batch, a, b, r, segments = 6, opts = {}) {
 /** Forro negro del paso de rueda: el hueco se ve hondo y oscuro, no se ve a través del carro. */
 export function addWheelWells(batch, body) {
   const { axleF, axleR, archR, archY } = body.spec, N = 7;
+  const start = batch.count;
   // Cada cara del forro pasa detrás del arco, incluso a mitad de la cuerda entre sus dos vértices.
   // Las estaciones de la chapa y las del forro pueden caer en ángulos diferentes.
   const R = (archR + .004) / Math.cos(Math.PI / (2 * N));
@@ -325,6 +326,9 @@ export function addWheelWells(batch, body) {
       return j ? [ax + R * Math.cos(a), archY + R * Math.sin(a), inner] : [ax + R * Math.cos(a), archY - .12, inner];
     }, { color: COLOR.liner, out: [0, 0, 1] });
   }
+  // Solo el forro del arco queda fijo al chocar. La cara interior del
+  // portón, que también va en este lote, debe acompañar la chapa.
+  batch.wheelWells = { start, end: batch.count };
 }
 
 // ===== Ruedas =====
@@ -507,29 +511,35 @@ export function makeWheelGeometry({ r, width, rim = 'rimTapa', depth = .022, spo
     const dr = after[0] - before[0], dz = after[1] - before[1], length = Math.hypot(dr, dz);
     return [-dz / length, dr / length];
   });
-  // Dos sectores por muestra, con vértices separados en cada costura UV. Geometría y normales empatan al dar la vuelta.
+  // Dos sectores por muestra, con vértices separados en cada costura UV. El
+  // talón oculto bajo la pestaña del rin necesita solo una cara por par.
+  // Los dos hombros y toda la huella conservan sus segmentos y su radio.
   const step = segments % 2 === 0 ? 2 : 1;
   for (let first = 0; first < segments; first += step) {
     const base = b.count;
     for (let j = 0; j <= step; j++) {
-      const a = TURN * (first + j) / segments, c = Math.cos(a), s = Math.sin(a);
-      for (let i = 0; i < profile.length; i++) {
+      const a = TURN * ((first + j) % segments) / segments, c = Math.cos(a), s = Math.sin(a);
+      const intermedia = j === 1 && step === 2;
+      const prev = b.count - profile.length;
+      for (let i = intermedia ? 1 : 0; i < profile.length; i++) {
         const [radius, z] = profile[i], [nr, nz] = normals[i];
         const uv = rectUv(RECT.tire, (8 + 112 * j / step) / 128, (8 + 112 * across[i]) / 128);
-        b.v(radius * c, radius * s, z, nr * c, nr * s, nz, ...uv, ...(i < 2 ? WHEEL.wall : tire), -1 - (radius - Rr) / (r - Rr));
+        const end = b.v(radius * c, radius * s, z, nr * c, nr * s, nz, ...uv, ...(i < 2 ? WHEEL.wall : tire), -1 - (radius - Rr) / (r - Rr));
         if (j && i) {
-          const end = base + j * profile.length + i;
-          b.quad(end - profile.length - 1, end - profile.length, end, end - 1);
+          if (intermedia && i === 1) b.tri(base, base + 1, end);
+          else b.quad(i === 1 ? base : prev + i - 1, prev + i, end, end - 1);
         }
       }
     }
   }
+  // La cara interior se ve bajo las defensas. Debe compartir todo el
+  // perímetro de la banda para que no asome la calle mientras rueda.
   const cap = b.count;
-  for (let i = 0; i < 12; i++) {
-    const a = TURN * i / 12;
-    b.v(r * .99 * Math.cos(a), r * .99 * Math.sin(a), -hw + .03, 0, 0, -1, ...WHITE, ...WHEEL.cavity, 0);
+  for (let i = 0; i < segments; i++) {
+    const a = TURN * i / segments;
+    b.v(r * Math.cos(a), r * Math.sin(a), -hw + .03, 0, 0, -1, ...WHITE, ...WHEEL.cavity, 0);
   }
-  for (let i = 1; i < 11; i++) b.tri(cap, cap + i + 1, cap + i);
+  for (let i = 1; i < segments - 1; i++) b.tri(cap, cap + i + 1, cap + i);
   // La pestaña del rin vuelve desde el barril hacia el talón. Una sola superficie, con la normal girada en el canto.
   const lipFront = hw - .012, floor = lipFront - depth, barrel = b.count, cover = rim === 'rimTapa';
   const innerLip = Rr * (cover ? .872 : .913);

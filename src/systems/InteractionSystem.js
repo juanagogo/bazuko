@@ -97,8 +97,11 @@ export class InteractionSystem {
     for (const t of this.targets) {
       // Un carro sin nada que robar ni limpiar no da aviso ni le quita el turno a lo que tenga al lado.
       if (t.stealable === false && !t.cleanable) continue;
-      if (rebuscando && (typeof t.steal === 'function' || typeof t.cleanWindshield === 'function')) continue;
-      // Un carro se alcanza también desde sus espejos; lo demás, desde su centro.
+      const car = typeof t.steal === 'function' || typeof t.cleanWindshield === 'function';
+      // Al bajarse del propio carro sigue disponible Y para volver a subir.
+      // Se liberan E y Q para la gente, los negocios y los objetos cercanos.
+      if (car && (rebuscando || this.isOwnCar?.(t))) continue;
+      // En algunos destinos cuentan también los espejos o el punto de atención.
       const d = t.interactDistance?.(this.player.position) ?? t.position.distanceTo(this.player.position);
       if (d < nearestDist) {
         nearestDist = d;
@@ -119,7 +122,7 @@ export class InteractionSystem {
         else if (t.kind === 'hogar') nearestType = 'hogar';
         else if (t.kind === 'transit') nearestType = 'transit';
         else if (typeof t.harvest === 'function') nearestType = 'pickup';
-        else if (typeof t.steal === 'function' || typeof t.cleanWindshield === 'function') nearestType = 'car';
+        else if (car) nearestType = 'car';
         else if (typeof t.sellSubstances === 'function') nearestType = 'dealer';
         else if (t instanceof Object && typeof t.sell === 'function') nearestType = 'sell';
       }
@@ -288,7 +291,7 @@ export class InteractionSystem {
         detail: { text: 'Le pedí a El Chato que cuidara el cambuche. De noche espanta a los ladrones.', type: 'info' }
       }));
     } else {
-      if (!dog.pet()) return;
+      if (!dog.pet(this.player)) return;
       this.stats.saludMental = Math.min(100, this.stats.saludMental + 5);
       window.dispatchEvent(new CustomEvent('dog-interacted', { detail: { action: 'pet' } }));
       window.dispatchEvent(new CustomEvent('toast', {

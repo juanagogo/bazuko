@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { Minimap } from '../src/ui/Minimap.js';
+import { Minimap, resumenDeRuta } from '../src/ui/Minimap.js';
 import { pasarTexto } from '../src/ui/pictos.js';
 import * as THREE from 'three';
 
@@ -126,6 +126,48 @@ test('con destino activo el radar muestra la distancia restante y el giro siguie
   assert.match(map.infoEl.textContent, /Sin ruta a pie/);
 });
 
+test('la parada del carro enlaza dos trazos y la indicación de bajarse solo aparece al llegar', () => {
+  const map = new Minimap(), pos = { x: 0, z: 0 };
+  map.flechaEl = {}; map.metrosEl = {}; map.ordenEl = {}; map.nombreEl = {};
+  const destino = { name: 'Tienda La Esquinita', icon: '📍', x: 4, z: -20 };
+  const parada = { x: 0, z: -20 };
+  const gps = {
+    waypoint: destino, driving: true, dropOff: parada, walkingDistance: 4,
+    walkingRoute: [{ x: 2, z: -20 }, destino], route: [pos, parada],
+    remainingRoute: p => [p, parada], remainingDistance: p => p.z - parada.z,
+    lookAhead: () => parada
+  };
+  map.update(pos, 0, [], 1000, { gps });
+  assert.match(map.infoEl.textContent, /20 m en carro y 4 m a pie, ↑ Al frente/);
+  assert.equal(map.metrosEl.textContent, '20 m');
+  assert.match(map.ordenEl.innerHTML, /Luego 4 m a pie/);
+  const trazos = map.ctx.calls.filter(([op]) => op === 'setLineDash').map(([, [lista]]) => lista);
+  assert.ok(trazos.some(([punto, hueco]) => punto > 0 && punto < hueco));
+  assert.deepEqual(trazos.at(-1), [], 'el resto del plano queda con línea continua');
+  assert.ok(map.ctx.calls.some(([op, [x, z]]) => op === 'arc' && x === parada.x && z === parada.z));
+  map.update({ x: 0, z: -15 }, 0, [], 1300, { gps });
+  assert.match(map.ordenEl.innerHTML, /Bajarse<kbd>Y<\/kbd>/);
+  assert.equal(map.metrosEl.textContent, 'Aquí');
+  assert.equal(map.infoEl.textContent, '📍 Tienda La Esquinita\nBájate aquí y sigue 4 m a pie');
+  assert.equal(resumenDeRuta({ ...gps, walkingDistance: .9 }, parada), 'Bájate aquí');
+  assert.equal(resumenDeRuta({ ...gps, driving: false, remainingDistance: () => 4 }, parada), '4 m a pie');
+});
+
+test('sin vía al destino no se dibuja un atajo en carro ni se ofrece bajar', () => {
+  const map = new Minimap();
+  map.flechaEl = {}; map.metrosEl = {}; map.ordenEl = {}; map.nombreEl = {};
+  const gps = {
+    waypoint: { name: 'El lago', icon: '📍', x: 5, z: 22 },
+    driving: true, route: [], dropOff: null, remainingRoute: () => [], lookAhead: () => null,
+    remainingDistance: () => null
+  };
+  map.update({ x: 0, z: 0 }, 0, [], 1000, { gps });
+  assert.equal(map.infoEl.textContent, '📍 El lago\nSin ruta en carro');
+  assert.equal(map.metrosEl.textContent, 'sin ruta');
+  assert.equal(map.ordenEl.textContent ?? '', '');
+  assert.doesNotMatch(map.flechaEl.textContent, /[←→↑↓]/);
+});
+
 test('el tamaño del radar se limita a s, m o l, se guarda y se refleja en la columna', () => {
   const dock = { dataset: {} };
   const getById = document.getElementById;
@@ -146,6 +188,119 @@ const FOGATA = { name: 'Fogata de caneca', icon: '🔥', x: -75, z: 0, color: '#
 const COLD = { need: 'calor', money: 0, carriesRecyclables: false, carried: {} };
 const arcs = (map) => map.ctx.calls.filter(([name]) => name === 'arc').length;
 const painted = (map, text) => map.ctx.calls.some(([name, args]) => name === 'fillText' && args[0] === pasarTexto(text));
+
+test('al entrar y salir de cabina el radar se repinta aunque el reloj se detenga entre cuadros', t => {
+  let resize, escrituras = 0;
+  globalThis.ResizeObserver = class {
+    constructor(fn) { resize = (width, height) => fn([{ contentRect: { width, height } }]); }
+    observe() {}
+  };
+  t.after(() => { delete globalThis.ResizeObserver; });
+  window.devicePixelRatio = 3;
+  const map = new Minimap();
+  map.plano = { canvas: {}, originX: -1, originZ: -75, worldWidth: 400, worldHeight: 500 };
+  for (const dimension of ['width', 'height']) {
+    let valor = map.canvas[dimension];
+    Object.defineProperty(map.canvas, dimension, {
+      get: () => valor,
+      // Incluso escribir las mismas dimensiones limpia el lienzo en el navegador.
+      set: v => { valor = v; escrituras++; map.ctx.calls.length = 0; },
+    });
+  }
+  const llamadas = metodo => map.ctx.calls.filter(([nombre]) => nombre === metodo).map(([, args]) => args);
+  const portal = { x: 64, z: -58 };
+  map.update(portal, 0, [], 0, { running: true });
+  assert.equal(llamadas('drawImage').length, 1);
+  const alcance = map.range;
+  document.body.classList = { contains: c => c === 'en-cabina' };
+  const gps = {
+    waypoint: { name: 'Portal', icon: '🚏', x: 76, z: -58 },
+    route: [portal, { x: 76, z: -58 }],
+    remainingRoute() { return this.route; },
+    remainingDistance: () => 12, lookAhead() { return this.waypoint; },
+  };
+  map.update(portal, -Math.PI / 2, [], 16, { gps });
+  assert.equal(llamadas('drawImage').length, 1, 'se respetan los 20 Hz antes de cambiar el tamaño');
+  resize(220, 100);
+  assert.deepEqual(llamadas('fillRect'), [[0, 0, 440, 200]], 'se limita la resolución a 2×');
+  assert.equal(llamadas('drawImage').length, 1);
+  assert.deepEqual(llamadas('rotate'), [[-Math.PI / 2]]);
+  assert.deepEqual(llamadas('translate').at(-1), [220, 120], 'la flecha queda dentro de la cabina');
+  const [, nx, ny] = llamadas('fillText').find(([texto]) => texto === 'N');
+  assert.ok(nx < 40 && Math.abs(ny - 120) < .01, 'mirando al este el norte queda a la izquierda');
+  assert.match(map.infoEl.textContent, /12 m, ↑ Al frente/);
+  assert.equal(map.range, alcance);
+  resize(0, 0);
+  resize(220.1, 100.1);
+  map.update(portal, 0, [], 49);
+  assert.equal(escrituras, 2, 'sin borrados al ocultar o por redondeo');
+  assert.equal(llamadas('drawImage').length, 1);
+  map.update(portal, 0, [], 50);
+  assert.equal(llamadas('drawImage').length, 2, 'la cadencia no se reinicia al redimensionar');
+  delete document.body.classList;
+  resize(220, 160);
+  assert.equal(escrituras, 3, 'solo cambia el alto');
+  assert.deepEqual(llamadas('translate').at(-1), [220, 192]);
+  assert.equal(llamadas('drawImage').length, 1);
+});
+
+test('en cabina el jugador mantiene espacio propio sin perder la referencia cercana', () => {
+  document.body.classList = { contains: c => c === 'en-cabina' };
+  const map = new Minimap();
+  map.update(HERE, 0, [CHAZA, { ...FOGATA, x: 35 }], 1000);
+  assert.ok(!painted(map, CHAZA.icon));
+  assert.ok(painted(map, FOGATA.icon));
+  assert.match(map.infoEl.textContent, /Dulces y minutos/);
+});
+
+test('la N y la equis de un destino al norte siguen legibles en el radar de 170 × 100 de cabina', () => {
+  document.body.classList = { contains: c => c === 'en-cabina' };
+  const map = new Minimap();
+  Object.assign(map.canvas, { width: 170, height: 100 });
+  const pos = { x: 105, z: 158 };
+  const waypoint = { name: 'La Esquinita', icon: '🏪', x: 105, z: 70 };
+  const gps = {
+    waypoint, route: [pos, waypoint], remainingRoute() { return this.route; },
+    remainingDistance: () => 88, lookAhead: () => waypoint,
+  };
+  map.update(pos, -Math.PI / 2, [], 1000, { gps });
+  const [, [, nx, ny]] = map.ctx.calls.find(([op, args]) => op === 'fillText' && args[0] === 'N');
+  const x = 85 - 88 * 50 / map.range, y = 60;
+  assert.ok(nx < 16 && Math.hypot(nx - x, ny - y) >= 18, 'la N sigue a la izquierda, despejada');
+  const trazos = map.ctx.calls.filter(([op]) => op === 'moveTo' || op === 'lineTo').map(([, args]) => args);
+  const [inicio, fin] = trazos.slice(2, 4);
+  assert.ok(Math.abs((inicio[0] + fin[0]) / 2 - x) < .5 && Math.abs((inicio[1] + fin[1]) / 2 - y) < 1,
+    'la equis sigue centrada en el destino');
+});
+
+test('el radar perfila las calzadas desde Z negativa una sola vez, sin divisiones en el carril de bus', t => {
+  globalThis.Path2D = class { moveTo() {} lineTo() {} rect() {} addPath() {} };
+  t.after(() => { delete globalThis.Path2D; });
+  const map = new Minimap();
+  const tinta = document.getElementById('minimap-canvas').getContext('2d');
+  document.createElement = () => ({ getContext: () => tinta });
+  let lecturas = 0;
+  map.setRaster({ tiles: () => ({
+    ancho: 4, desdeZ: -2, hastaZ: 0, T: 2, originX: -1, originZ: -5,
+    tipo(x, z) {
+      lecturas++;
+      assert.ok(z >= -2 && z <= 0);
+      return ['sidewalk', 'road', 'busway', 'sidewalk'][x];
+    },
+  }) });
+  const bordes = tinta.calls.filter(([nombre]) => nombre === 'moveTo' || nombre === 'lineTo');
+  assert.deepEqual(bordes, [
+    ['moveTo', [1, 0]], ['lineTo', [3, 0]],
+    ['moveTo', [1, 0]], ['lineTo', [1, 3]],
+    ['moveTo', [3, 0]], ['lineTo', [3, 3]],
+    ['moveTo', [1, 3]], ['lineTo', [3, 3]],
+  ]);
+  const iniciales = lecturas;
+  map.update(HERE, 0, [], 1000);
+  map.update(HERE, .5, [], 1100);
+  assert.equal(lecturas, iniciales);
+  assert.equal(map.ctx.calls.filter(([nombre]) => nombre === 'drawImage').length, 2);
+});
 
 test('con frío y sin plata el radar nombra la fogata aunque haya una chaza más cerca; con plata, la chaza', () => {
   const map = new Minimap();

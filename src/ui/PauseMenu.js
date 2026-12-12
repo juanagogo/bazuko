@@ -10,7 +10,7 @@ import { XP_PER_LEVEL } from '../utils/constants.js';
 import { MapView } from './MapView.js';
 import { hora, porcentaje } from './formato.js';
 import { CONTROLES_CON_MANDO } from '../core/Gamepad.js';
-import { formatDistance, RADAR_ZOOM_MIN, RADAR_ZOOM_MAX, RADAR_SIZES } from './Minimap.js';
+import { resumenDeRuta, RADAR_ZOOM_MIN, RADAR_ZOOM_MAX, RADAR_SIZES } from './Minimap.js';
 import { NEED_META, needLevel } from './needsMeta.js';
 import { describeWeather } from '../world/Climate.js';
 import { icon } from './icons.js';
@@ -222,7 +222,7 @@ function statePanel(game) {
           }
         })),
       el('p', { class: 'pause-gps-summary' }, icon('pin', { size: 18 }), el('span', { text: wp
-        ? `Destino: ${pasarTexto(wp.name)}${pos && game.gps.route.length ? `, ${formatDistance(game.gps.remainingDistance(pos))}` : ''}`
+        ? `Destino: ${pasarTexto(wp.name)}, ${resumenDeRuta(game.gps, pos)}`
         : 'Sin destino marcado. El mapa se abre con M.' }))),
     el('div', { class: 'pause-state__cuerpo' },
       el('h3', { class: 'pause-section-title', text: 'Cómo estoy' }),

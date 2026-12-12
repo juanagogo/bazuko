@@ -4,6 +4,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const STRIDE = 8, SCORE = 7;
 const SOLE_ACTORS = 12, SOLE_RANGE = 18;
 const PAWS = 4;
+const PAW_CLEARANCE = .003;
 const vertexShader = `
   attribute float contactAlpha;
   varying vec2 vPoint;
@@ -168,17 +169,30 @@ export class ContactShadows {
     const distance = this._data[at + 6];
     const fade = 1 - THREE.MathUtils.smoothstep(distance, this._range * .65, this._range);
     const heightFade = (1 - THREE.MathUtils.smoothstep(Math.max(0, above), .06, maxHeight)) ** 2;
-    const opacity = type === 1 ? this._opacity + (source.sleeping ? .13 : .045) : this._opacity * (type === 2 ? 1.15 : 1);
+    const opacity = type === 1 ? this._opacity + (source.sleeping ? .22 : .075) : this._opacity * (type === 2 ? 1.15 : 1);
     const alpha = opacity * fade * heightFade * (1 - submerged / .3);
     if (alpha < .008) return;
 
-    // Ajuste local a rampas: tres consultas acotadas por sombra, sin rayos a triángulos.
-    let slopeX = 0, slopeZ = 0;
+    // Ajuste local a rampas, sin rayos a triángulos.
+    let slopeX = 0, slopeZ = 0, shadowFloor = floor;
     if (groundHeight) {
-      const hx = heightOf(groundHeight(x + .4, z, floor));
-      const hz = heightOf(groundHeight(x, z + .4, floor));
-      if (Number.isFinite(hx) && Math.abs(hx - floor) < .24) slopeX = (hx - floor) / .4;
-      if (Number.isFinite(hz) && Math.abs(hz - floor) < .24) slopeZ = (hz - floor) / .4;
+      const closeDog = type === 1 && distance < SOLE_RANGE && source.samplePawContacts;
+      const reach = closeDog ? this._data[at + 4] * .8 : .4;
+      const hx = heightOf(groundHeight(x + reach, z, floor));
+      const hz = heightOf(groundHeight(x, z + reach, floor));
+      if (Number.isFinite(hx) && Math.abs(hx - floor) < .24) slopeX = (hx - floor) / reach;
+      if (Number.isFinite(hz) && Math.abs(hz - floor) < .24) slopeZ = (hz - floor) / reach;
+      if (closeDog) {
+        const left = heightOf(groundHeight(x - reach, z, floor));
+        const back = heightOf(groundHeight(x, z - reach, floor));
+        const step = Math.max(Math.abs(hx + left - 2 * floor), Math.abs(hz + back - 2 * floor));
+        if (step > .046 && step < .15) {
+          // Una rampa mantiene la pendiente a ambos lados. En un bordillo,
+          // apoyar la sombra ancha abajo evita que cruce los dedos o la cola.
+          shadowFloor = Math.min(floor, hx, hz, left, back);
+          slopeX = slopeZ = 0;
+        }
+      }
     }
     this._normal.set(-slopeX, 1, -slopeZ).normalize();
     this._quaternion.setFromUnitVectors(UP, this._normal);
@@ -188,7 +202,7 @@ export class ContactShadows {
     const rx = this._data[at + 3] * spread, rz = this._data[at + 4] * spread;
     const mesh = type === 2 ? this.vehicles : this.actors;
     const bodyIndex = mesh.count;
-    this._stamp(mesh, x, floor + .02, z, rx, rz, alpha);
+    this._stamp(mesh, x, shadowFloor + (type === 1 ? PAW_CLEARANCE : .02), z, rx, rz, alpha);
     if (type === 0 && !airborne && !source.ridingBike && !source.koState && distance < SOLE_RANGE) {
       const strength = this._drawSoles(source, groundHeight, floor, distance, submerged);
       // La sombra difusa cede a la de las suelas para evitar oclusión doble bajo el cuerpo.
@@ -210,20 +224,36 @@ export class ContactShadows {
 
   _drawContacts(contacts, groundHeight, referenceY, distance, submerged) {
     const rangeFade = 1 - THREE.MathUtils.smoothstep(distance, 9, SOLE_RANGE);
+    const paws = contacts === this._paws;
+    const opacity = this._soleOpacity + (paws ? .17 : 0);
     let strongest = 0;
-    for (const { center: { x, y, z }, width, length, yaw, valid } of contacts) {
+    for (const contact of contacts) {
+      const { center: { x, y, z }, yaw, valid } = contact;
       if (!valid) continue;
       const floor = heightOf(groundHeight(x, z, referenceY));
       const gap = y - floor;
       if (!Number.isFinite(gap) || gap < -.045 || gap > .115) continue;
-      const strength = rangeFade * (1 - THREE.MathUtils.smoothstep(gap, .018, .115));
-      const alpha = this._soleOpacity * strength * (1 - submerged / .3);
+      const strength = rangeFade * (1 - THREE.MathUtils.smoothstep(gap, paws ? .005 : .018, paws ? .09 : .115));
+      const alpha = opacity * strength * (1 - submerged / .3);
       if (alpha < .012) continue;
       const c = Math.cos(yaw), s = Math.sin(yaw);
-      const right = heightOf(groundHeight(x + c * width, z - s * width, floor));
-      const left = heightOf(groundHeight(x - c * width, z + s * width, floor));
-      const front = heightOf(groundHeight(x + s * length, z + c * length, floor));
-      const back = heightOf(groundHeight(x - s * length, z - c * length, floor));
+      let { width, length } = contact;
+      let right = heightOf(groundHeight(x + c * width, z - s * width, floor));
+      let left = heightOf(groundHeight(x - c * width, z + s * width, floor));
+      let front = heightOf(groundHeight(x + s * length, z + c * length, floor));
+      let back = heightOf(groundHeight(x - s * length, z - c * length, floor));
+      // La penumbra de la pata excede el ancho de los dedos. Al borde del
+      // andén aún puede caber el núcleo de contacto en el mismo piso.
+      if (paws && Math.max(Math.abs(right - floor), Math.abs(left - floor)) > .046) {
+        width *= .5;
+        right = heightOf(groundHeight(x + c * width, z - s * width, floor));
+        left = heightOf(groundHeight(x - c * width, z + s * width, floor));
+      }
+      if (paws && Math.max(Math.abs(front - floor), Math.abs(back - floor)) > .046) {
+        length *= .5;
+        front = heightOf(groundHeight(x + s * length, z + c * length, floor));
+        back = heightOf(groundHeight(x - s * length, z - c * length, floor));
+      }
       const difference = Math.max(Math.abs(right - floor), Math.abs(left - floor), Math.abs(front - floor), Math.abs(back - floor));
       // Un solo plano sirve en una rampa suave. El borde de una grada pide su propio apoyo.
       if (!Number.isFinite(difference) || difference > .046) continue;
@@ -231,7 +261,7 @@ export class ContactShadows {
       this._normal.set(-across * c - along * s, 1, across * s - along * c).normalize();
       this._quaternion.setFromUnitVectors(UP, this._normal);
       this._quaternion.multiply(this._yaw.setFromAxisAngle(UP, yaw));
-      this._stamp(this.actors, x, floor + .006, z, width, length, alpha);
+      this._stamp(this.actors, x, floor + (paws ? PAW_CLEARANCE : .006), z, width, length, alpha);
       strongest = Math.max(strongest, strength);
     }
     return strongest;

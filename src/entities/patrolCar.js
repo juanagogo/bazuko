@@ -9,7 +9,7 @@ import { PATROL_COLORS, patrolSkinIndex } from '../character/patrolUniform.js';
 import { CAR_MODELS } from '../world/bogota/carModels.js';
 import { getCarBody, getDriverGeometry } from '../world/bogota/VehicleBody.js';
 import { ESMALTE_PATRULLA } from '../world/bogota/pinturaPatrulla.js';
-import { hojasDePatrulla } from './hojasPatrulla.js';
+import { hojasDePatrulla } from './hojasPuerta.js';
 
 const DOOR_OPEN = 1.12;   // rad: la puerta abierta queda a unos 64°
 const DOOR_TIME = .35;    // s en abrir o cerrar

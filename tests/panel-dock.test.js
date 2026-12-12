@@ -27,9 +27,16 @@ test('el acceso a la mesa no actúa con la pausa, el inventario u otro panel abi
 
 // Un documento mínimo: la barra y la cámara con el ancho que se les diga, y la raíz que guarda las variables.
 function documento({ camara = true } = {}) {
-  const raiz = { props: {}, style: { setProperty(k, v) { raiz.props[k] = v; } } };
-  const caja = (ancho) => ({ ancho, get offsetWidth() { return Math.round(this.ancho); }, getBoundingClientRect() { return { width: this.ancho }; } });
-  const cam = caja(69.6);
+  const raiz = { clientWidth: 1280, props: {}, style: { setProperty(k, v) { raiz.props[k] = v; } } };
+  const caja = (ancho, margen = 20) => ({
+    ancho, margen,
+    get offsetWidth() { return Math.round(this.ancho); },
+    getBoundingClientRect() {
+      const right = raiz.clientWidth - this.margen;
+      return { width: this.ancho, right, left: right - this.ancho };
+    },
+  });
+  const cam = caja(69.6, 466);
   const doc = {
     nav: null,
     documentElement: raiz,
@@ -49,7 +56,8 @@ function documento({ camara = true } = {}) {
 
 /** Deja `document` y `ResizeObserver` como estaban al terminar la prueba. */
 function devolverGlobales() {
-  const antes = ['document', 'ResizeObserver'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const antes = ['document', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame']
+    .map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   return () => antes.forEach(([k, d]) => (d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k]));
 }
 
@@ -74,15 +82,42 @@ test('la barra de paneles le pasa su ancho real a la cámara y a la ayuda, y dej
   vivos[0].cb();
   assert.equal(doc.documentElement.props['--panel-dock-w'], '436px');
   assert.equal(doc.documentElement.props['--camera-w'], '70px');
+  assert.equal(doc.documentElement.props['--columna-accesos'], '536px', 'la cámara sobresale a la izquierda');
   doc.nav.ancho = 521.3; // con mando, «LB+Y» ensancha la barra
+  doc.cam.margen = 20; // al subir de fila, la cámara queda al borde derecho
   vivos[0].cb();
   assert.equal(doc.documentElement.props['--panel-dock-w'], '522px');
+  assert.equal(doc.documentElement.props['--columna-accesos'], '542px', 'se reserva el ancho de la fila más larga');
   doc.nav.ancho = 0; // escondida no cuenta: se queda la última medida
   vivos[0].cb();
   assert.equal(doc.documentElement.props['--panel-dock-w'], '522px');
+  assert.equal(doc.documentElement.props['--columna-accesos'], '90px', 'solo la cámara ocupa espacio');
   dock.dispose();
   assert.deepEqual(vivos[0].mira, [], 'al cerrarse no queda mirando nada');
   assert.equal(doc.nav.puesta, false);
+});
+
+test('los cambios simultáneos de paneles se miden una vez por cuadro y se cancelan al salir', (t) => {
+  t.after(devolverGlobales());
+  const doc = globalThis.document = documento();
+  const vivos = observador();
+  const cola = new Map();
+  let id = 0;
+  globalThis.requestAnimationFrame = fn => { cola.set(++id, fn); return id; };
+  globalThis.cancelAnimationFrame = n => cola.delete(n);
+  const dock = createPanelDock({});
+  vivos[0].cb();
+  doc.nav.ancho = 551;
+  vivos[0].cb();
+  assert.equal(cola.size, 1);
+  assert.deepEqual(doc.documentElement.props, {});
+  cola.get(1)();
+  cola.delete(1);
+  assert.equal(doc.documentElement.props['--columna-accesos'], '571px');
+  vivos[0].cb();
+  assert.equal(cola.size, 1);
+  dock.dispose();
+  assert.equal(cola.size, 0);
 });
 
 test('sin ResizeObserver ni cámara la barra igual se arma y se cierra', (t) => {

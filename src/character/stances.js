@@ -7,6 +7,7 @@
 import { MathUtils, Matrix4, Quaternion, Vector3 } from 'three';
 import { GAIT_FAMILIES, standAt, standingFrozen } from './gaitFamilies.js';
 import { PoseRig } from './poseRig.js';
+import { BENCH_FITS, benchStanceName } from './benchSupport.js';
 
 const V = (x, y, z) => new Vector3(x, y, z);
 const SIGN = { left: 1, right: -1 };
@@ -185,7 +186,7 @@ function sitOnBench(rig, support) {
   setHips(rig, support.height, support.hipZ, -.08);
   bendSpine(rig, [-.08, -.03, .03], .04, .02);
   plantFoot(rig, 'left', .135, .32 - support.footSetback, .18, [.1, .6, 1], support.ankleLift);
-  plantFoot(rig, 'right', .125, .36 - support.footSetback, .14, [.1, .6, 1], support.ankleLift);
+  plantFoot(rig, 'right', .125, .36 - support.footSetback, .14, [.1, .6, 1], support.rightLift ?? support.ankleLift);
   benchHands(rig);
 }
 
@@ -205,18 +206,25 @@ function riseFromBench(rig, m, t, support) {
   const lean = MathUtils.smoothstep(t, 0, .36) * (1 - MathUtils.smoothstep(t, .43, .93));
   const move = benchPush(t) * BENCH_EXIT / 1.08;
   const finish = MathUtils.smoothstep(t, .57, 1);
-  setHips(rig, MathUtils.lerp(support.height, rig.referenceHip.y, extend) - .012 * lean,
+  // Al cargar el peso sobre los pies flexiona el torso. Hundir también
+  // la cadera un centímetro atravesaría el tablón antes de despegar.
+  setHips(rig, MathUtils.lerp(support.height, rig.referenceHip.y, extend) - .006 * lean,
     MathUtils.lerp(support.hipZ, rig.referenceHip.z, extend), -.08 * (1 - extend) + .19 * lean);
   bendSpine(rig, [-.08 * (1 - extend) + .24 * lean, -.03 * (1 - extend) + .13 * lean,
     .03 * (1 - extend) + .07 * lean], .04 * (1 - extend) - .12 * lean, .02 * (1 - extend) - .07 * lean);
 
   // El giro del muslo cambia mientras se levanta. La suela se apoya donde ya estaba.
-  const lift = support.ankleLift * (1 - finish) + .022 * MathUtils.smoothstep(t, .25, .54) * (1 - MathUtils.smoothstep(t, .73, .96));
+  const lift = .022 * MathUtils.smoothstep(t, .25, .54) * (1 - MathUtils.smoothstep(t, .73, .96));
+  // Los tenis mantienen el grosor de la suela hasta que el paso recupera
+  // su apoyo. Retirar el ajuste antes hundiría el talón en el último tramo.
+  const heel = MathUtils.smoothstep(t, .7, .92);
   for (const [side, x, z, turn] of [['left', .135, .32, .18], ['right', .125, .36, .14]]) {
+    const ankle = side === 'right' ? support.rightLift ?? support.ankleLift : support.ankleLift;
     const end = m.benchFeet[side];
     const footX = MathUtils.lerp(x, Math.abs(end.x), finish);
     const footZ = MathUtils.lerp(z - support.footSetback, end.z + BENCH_EXIT / 1.08, finish) - move;
-    plantFoot(rig, side, footX, footZ, turn * (1 - finish), [.1, .6, 1], lift);
+    const sole = ankle * (1 - finish) + Math.max(0, ankle) * heel;
+    plantFoot(rig, side, footX, footZ, turn * (1 - finish), [.1, .6, 1], lift + sole);
   }
   benchHands(rig);
   if (finish > 0) for (const [bone, before] of rig.reference) if (ARM.test(bone.name)) bone.quaternion.slerp(before, finish);
@@ -946,16 +954,26 @@ function withAlternative(entries, altEntries) {
  * Hornea todas las posturas de un cuerpo. `standing` es el clip del que salen los brazos colgando.
  * Devuelve Map(nombre → { entries, hip, hipDrop, walk, anchored, transition, motion }) y los datos de `style`.
  */
-export function bakeStances(scene, standing = null) {
+export function bakeStances(scene, standing = null, bodyId = null) {
   const rig = new PoseRig(scene);
   const frozen = standingFrozen(rig, standing);
   standAt(rig, frozen, GAIT_FAMILIES.normal, 0);
   rig.remember();
   const m = measure(rig);
-  fitBenchSeat(rig, m);
+  const supports = BENCH_FITS[bodyId];
+  const catalog = { ...CATALOG };
+  if (supports) {
+    // El primer cuerpo cargado puede ser el liviano o el completo. La
+    // postura, su primer fotograma al levantarse y el regreso usan el mismo
+    // apoyo en ambos, sin inspeccionar vértices durante la animación.
+    Object.assign(m.benches, supports);
+    for (const [key, support] of Object.entries(supports)) {
+      catalog[benchStanceName(key)] ??= { ...CATALOG.banca, pose: rig => sitOnBench(rig, support) };
+    }
+  } else fitBenchSeat(rig, m);
   const hipStanding = rig.hips.position.clone();
   const stances = new Map();
-  for (const [name, entry] of Object.entries(CATALOG)) {
+  for (const [name, entry] of Object.entries(catalog)) {
     rig.reset();
     entry.pose(rig, m, false);
     let entries = capture(rig, entry);

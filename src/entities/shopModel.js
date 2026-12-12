@@ -30,7 +30,9 @@ const MERCANCIA = [['#b8963e', '#7d6a45'], ['#97402f', '#b5a68a'], ['#cfc4a8', '
   .map(par => par.map(c => rgb(c)));
 const mezcla = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 const ruido = (a, b = 0) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
-const FLOOR = .24;     // piso de la caseta: un escalón sobre el andén
+export const SHOP_FLOOR = .24; // piso de la caseta: un escalón sobre el andén
+export const SHOP_COUNTER = SHOP_FLOOR + 1;
+const FLOOR = SHOP_FLOOR;
 const SIDEWALK = .12;  // lo que queda afuera se apoya en el andén
 const FRONT = 'px nx py ny nz'; // caras que se saltan cuando solo se ve el frente
 
@@ -38,7 +40,7 @@ const FRONT = 'px nx py ny nz'; // caras que se saltan cuando solo se ve el fren
  * Geometría de la tienda en coordenadas del grupo: el frente mira a +Z.
  * El sólido del juego va de x −1,2 a 1,2 y de z −0,75 a 0,75: lo que se apoya en el andén queda dentro.
  */
-export function buildShopGeometry() {
+export function buildShopGeometry(surtido) {
   const kit = new MeshKit({ alpha: true });
   kit.alphaValue = 0;
   const box = (x, y, z, sx, sy, sz, color, options) => kit.box(x, y, z, sx, sy, sz, color, options);
@@ -107,7 +109,7 @@ export function buildShopGeometry() {
     for (const z of [-1.33, -.035]) box(side * 1.201, 1.453, z, .027, 2.41, .058, SHEET.rail, { bottom: .69, skip: `${inside} py ny nz` });
     for (const z of [-1.34, -.052]) for (const y of [.56, 2.34]) rivet(y, z, 1.217);
   }
-  lit(.42, () => box(0, FLOOR + 1.5, -1.32, 2.2, 1.7, .01, shade(C.crema, .92), { skip: FRONT }));
+  lit(.42, () => box(0, FLOOR + 1.5, -1.32, 2.2, 1.7, .01, shade(C.crema, .59), { skip: FRONT }));
   box(0, FLOOR + 2.45, -.68, 2.62, .1, 1.66, C.concreto);
   // Traslapos y nervios de las chapas, con goterón al borde que da a la calle.
   const roof = { l: -1.3575, r: 1.3575, y: FLOOR + 2.54, back: -1.53, front: .17 };
@@ -133,17 +135,19 @@ export function buildShopGeometry() {
   lit(.5, () => {
     const colors = MERCANCIA;
     for (const y of [FLOOR + 1.08, FLOOR + 1.52, FLOOR + 1.94]) {
-      box(0, y, -1.2, 2.18, .035, .26, C.tabla);
+      box(0, y, -1.2, 2.18, .035, .26, shade(C.tabla, .68));
       const top = y + .018;
       for (let x = -1; x < .98;) {
         const kind = Math.floor(random() * 5), color = pick(colors), desde = kit.vertexCount;
         if (kind === 0) { // botella
+          surtido?.push({ tipo: 'botella', x: x + .04, y: top });
           kit.tube([[x + .04, top, -1.18], [x + .04, top + .2, -1.18]], .042, 6, color[0]);
           kit.tube([[x + .04, top + .2, -1.18], [x + .04, top + .28, -1.18]], .018, 5, color[1]);
           dosTonos(desde, color, top, top + .28);
           x += .11;
         } else if (kind === 1) { // tarros apilados
           for (let k = 0; k < 2; k++) {
+            surtido?.push({ tipo: 'tarro', x: x + .05, y: top + k * .125 });
             const par = k ? pick(colors) : color, tarro = kit.vertexCount;
             kit.tube([[x + .05, top + k * .125, -1.18], [x + .05, top + k * .125 + .115, -1.18]], .05, 6, par[0]);
             dosTonos(tarro, par, top + k * .125, top + k * .125 + .115);
@@ -151,14 +155,17 @@ export function buildShopGeometry() {
           x += .13;
         } else if (kind === 2) { // caja
           const w = .1 + random() * .08, h = .13 + random() * .12;
+          surtido?.push({ tipo: 'caja', x: x + w / 2, y: top, w, h });
           box(x + w / 2, top + h / 2, -1.17, w, h, .16, color[0]);
           dosTonos(desde, color, top, top + h);
           x += w + .025;
         } else if (kind === 3) { // bolsa
+          surtido?.push({ tipo: 'bolsa', x: x + .07, y: top });
           kit.frustum(x + .07, -1.17, top, top + .2, .1, .08, .14, .03, color[0]);
           dosTonos(desde, color, top, top + .2);
           x += .16;
         } else { // rollos
+          surtido?.push({ tipo: 'rollos', x: x + .05, y: top });
           for (const [dx, dy] of [[0, 0], [.105, 0], [.052, .09]]) kit.tube([[x + .05 + dx, top + .05 + dy, -1.26], [x + .05 + dx, top + .05 + dy, -1.1]], .05, 6, MERCANCIA[4][0]);
           x += .23;
         }
@@ -184,26 +191,35 @@ export function buildShopGeometry() {
   }
   box(-.34, FLOOR + .78, -.2, 1.54, .16, .44, G.franja, { bottom: .82 });
   box(-.34, FLOOR + .975, -.2, 1.58, .05, .5, mezcla(G.crema, Q.mugre, .22));
-  const counter = FLOOR + 1;
+  const counter = SHOP_COUNTER;
   lit(.35, () => {
     box(-.74, counter + .015, -.2, .62, .03, .34, C.tabla);
     for (const [x, z, turn] of [[-.92, -.26, .3], [-.74, -.14, -.2], [-.56, -.25, .5], [-.84, -.12, 1.2], [-.62, -.13, -.6]]) {
+      surtido?.push({ tipo: 'pan', x, z, turn });
       placed(at(x, counter + .075, z, 0, turn, 0), () => kit.ellipsoid([0, 0, 0], [.085, .05, .05], v => shade(C.pan, .75 + v * .4), { rows: 3, cols: 5 }));
     }
   });
   for (const x of [-1.04, -.44]) for (const z of [-.36, -.04]) box(x, counter + .16, z, .018, .32, .018, C.metal);
   for (const z of [-.36, -.04]) box(-.74, counter + .32, z, .62, .018, .018, C.metal);
   for (const x of [-1.04, -.44]) box(x, counter + .32, -.2, .018, .018, .34, C.metal);
-  // Pesa de plato
-  box(-.16, counter + .04, -.2, .22, .08, .2, G.pesa);
-  box(-.16, counter + .1, -.2, .04, .05, .04, C.metal);
-  kit.disc([-.16, counter + .13, -.2], [0, 1, 0], .13, 8, C.zinc, { edge: C.zincOscuro });
-  box(-.16, counter + .17, -.31, .14, .18, .03, C.blanco);
-  box(-.16, counter + .19, -.292, .012, .1, .008, G.rojo, { rotation: [0, 0, .5] });
-  // Cubetas de huevos
-  for (let k = 0; k < 4; k++) box(.2, counter + .02 + k * .04, -.2, .27, .035, .27, shade(C.carton, k % 2 ? 1 : .88), { rotation: [0, k * .07, 0] });
+  // La pesa junto a la nevera, las cubetas encima del pan. Queda libre el centro para despachar.
+  box(.295, counter + .04, -.2, .22, .08, .2, G.pesa, { skip: 'ny' });
+  box(.295, counter + .1, -.2, .04, .05, .04, C.metal, { skip: 'ny py' });
+  kit.disc([.295, counter + .13, -.2], [0, 1, 0], .13, 8, C.zinc, { edge: C.zincOscuro });
+  box(.295, counter + .17, -.31, .14, .18, .03, C.blanco);
+  box(.295, counter + .19, -.292, .012, .1, .008, G.rojo, { rotation: [0, 0, .5] });
+  box(-.74, counter + .34, -.2, .62, .022, .34, C.tabla);
+  for (let k = 0; k < 3; k++) box(-.855, counter + .371 + k * .04, -.2, .27, .04, .27, shade(C.carton, k % 2 ? 1 : .88), { rotation: [0, k * .07, 0], skip: 'ny' });
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
-    kit.ellipsoid([.2 + (i - 1) * .08, counter + .18, -.2 + (j - 1) * .08], [.03, .04, .03], C.huevo, { rows: 2, cols: 4 });
+    kit.ellipsoid([-.855 + (i - 1) * .08, counter + .49, -.2 + (j - 1) * .08], [.03, .04, .03], C.huevo, { rows: 2, cols: 4 });
+  }
+
+  // Libreta de fiados abierta junto a la vitrina. Renglones a tinta y un lápiz en el doblez.
+  box(-.297, counter + .005, -.293, .202, .01, .183, SHEET.deepBlue, { skip: 'ny' });
+  box(-.297, counter + .013, -.293, .196, .007, .177, C.crema, { skip: 'ny' });
+  for (const x of [-.345, -.25]) for (let i = 0; i < 6; i++) {
+    const z = -.233 - i * .023;
+    box(x, counter + .017, z, .04 + .035 * ruido(x, i), .001, .004, SHEET.blue, { skip: 'nx px nz pz ny' });
   }
 
   // ---- Nevera de bebidas: el frente es lo que más brilla de noche ----
@@ -238,20 +254,21 @@ export function buildShopGeometry() {
 
   // ---- Lo que cuelga del frente: tiras de paquetes y un racimo de plátano ----
   const hang = FLOOR + 2.14;
-  [[-.98, MERCANCIA[0]], [-.74, MERCANCIA[1]], [.34, MERCANCIA[0]]].forEach(([x, par], n) => {
+  [[-.62, MERCANCIA[1]], [.58, MERCANCIA[0]], [.97, MERCANCIA[3]]].forEach(([x, par], n) => {
     box(x, hang - .38, .075, .012, .76, .006, MERCANCIA[4][0]);
     for (let k = 0; k < 5; k++) {
       const desde = kit.vertexCount, y = hang - .09 - k * .15;
       const tono = shade(par[0], k % 2 ? .8 : .7);
-      box(x, y, .085, .13, .13, .02, tono, { rotation: [0, 0, (k + n) % 2 ? .22 : -.22] });
+      box(x, y, .085, .13, .13, .02, tono, { rotation: [0, 0, (k + n) % 2 ? .22 : -.22], skip: 'nz py' });
       dosTonos(desde, [tono, mezcla(tono, par[1], .5)], y - .08, y + .08);
     }
   });
-  kit.tube([[.04, hang, .1], [.04, hang - .5, .1]], .016, 4, G.verde);
+  const racimo = -.95;
+  kit.tube([[racimo, hang, .1], [racimo, hang - .5, .1]], .016, 4, G.verde);
   [[hang - .16, 6, .8], [hang - .3, 6, 1], [hang - .43, 5, 1.12]].forEach(([y, count, ripe], tier) => {
     for (let i = 0; i < count; i++) {
       const a = (i + tier * .5) / count * Math.PI * 2, cx = Math.cos(a), cz = Math.sin(a);
-      kit.tube([[.04 + cx * .03, y, .1 + cz * .03], [.04 + cx * .1, y - .07, .1 + cz * .1], [.04 + cx * .085, y - .19, .1 + cz * .085]],
+      kit.tube([[racimo + cx * .03, y, .1 + cz * .03], [racimo + cx * .1, y - .07, .1 + cz * .1], [racimo + cx * .085, y - .19, .1 + cz * .085]],
         .026, 4, shade(G.platano, ripe * (.92 + (i % 2) * .12)));
     }
   });

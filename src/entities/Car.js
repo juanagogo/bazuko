@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { CAR_COOLDOWN, INTERACT_RANGE } from '../utils/constants.js';
 import { criticalSpring, spring } from '../character/springs.js';
+import { LightDriver } from '../character/LightDriver.js';
 import { makeVehicle } from '../world/bogota/vehicles.js';
 import { CAR_MODELS } from '../world/bogota/carModels.js';
 import { steeringWheel } from '../world/bogota/cabinaCarro.js';
@@ -10,6 +11,7 @@ import { getDriverGeometry } from '../world/bogota/VehicleBody.js';
 import { ponerPasajeros } from '../world/bogota/pasajerosBuseta.js';
 import { markerGeometry, markerMaterial } from '../world/bogota/carMarker.js';
 import { withVisualRandom } from '../world/bogota/VisualRandom.js';
+import { prepararPuerta } from './puertaCarro.js';
 import { createImportedModel, disposeImportedInstance, IMPORTED_MODELS } from '../utils/ImportedModels.js';
 
 const SHIRTS = ['#8a2b2b', '#2b4a8a', '#3a3a3a', '#c9b27a', '#2f6b45', '#e0e0e0'];
@@ -125,7 +127,9 @@ export class Car {
     }
     this._detailNear = true;
     // Un parqueado no lo mueve el tráfico; su detalle se ajusta al renderizar. Al de circulación lo lleva el tráfico.
-    if (v.bodyVisual && !traffic) v.bodyVisual.onBeforeRender = (renderer, scene, camera) => this.updateLod(this._distance2FromCamera(camera));
+    if (v.bodyVisual && !traffic) v.bodyVisual.onBeforeRender = (renderer, scene, camera) => {
+      if (!camera.userData?.sideMirror) this.updateLod(this._distance2FromCamera(camera));
+    };
   }
 
   /** Distancia horizontal al cuadrado desde la cámara; el detalle no mira la altura. */
@@ -190,9 +194,27 @@ export class Car {
   }
 
   /** Centro de la manija dibujada, incluida la inclinación del sardinel y la suspensión. */
-  driverDoorHandle(target = new THREE.Vector3()) {
-    const { driverHandle, bodyVisual } = this.vehicle;
-    return driverHandle ? bodyVisual.localToWorld(target.copy(driverHandle)) : null;
+  driverDoorHandle(target = new THREE.Vector3(), side = this.vehicle.driverDoor?.side ?? -1) {
+    const { driverHandle, bodyVisual, trimMesh, handleVertex } = this.vehicle;
+    if (!driverHandle) return null;
+    if (this.danos && handleVertex) {
+      const malla = handleVertex.paint ? bodyVisual : trimMesh;
+      const i = side === this.vehicle.driverDoor.side ? handleVertex.index : handleVertex.opposite;
+      target.fromBufferAttribute(malla.geometry.attributes.position, i);
+    } else target.copy(driverHandle).setZ(side * Math.abs(driverHandle.z));
+    if (this.puerta?.lado === side) return this.puerta.manija(target);
+    return bodyVisual.localToWorld(target);
+  }
+
+  abrirPuerta(lado, bloquea) {
+    if (this._disposed) return null;
+    this.cerrarPuerta();
+    return this.puerta = prepararPuerta(this, lado, bloquea);
+  }
+
+  cerrarPuerta() {
+    this.puerta?.cerrar();
+    this.puerta = null;
   }
 
   get position() { return this.group.position; }
@@ -318,7 +340,8 @@ export class Car {
       this._driverTurn = null;
       v.girarVolante?.(0);
     }
-    withVisualRandom(() => v.separarRuedas?.(on));
+    // Las molduras se separan de las ruedas al quedar sentado con la puerta cerrada.
+    if (!this.puerta) withVisualRandom(() => v.separarRuedas?.(on));
     this._applyDetail();
     if (!on) {
       this._previousSpeed = null;
@@ -331,6 +354,8 @@ export class Car {
   }
 
   _releasePlayerDriver() {
+    this._lightDriver?.dispose();
+    this._lightDriver = null;
     this._seatedCharacter?.leaveDriver(this._playerDriver);
     this._seatedCharacter = null;
   }
@@ -348,6 +373,10 @@ export class Car {
       this._seatedCharacter = occupant;
     }
     seat.children[0].visible = !this._seatedCharacter?.drivePose(seat, this, dt, speed, impact);
+    if (seat.children[0].visible && this.driverCabin) {
+      this._lightDriver ??= new LightDriver(seat.children[0], this.driverCabin);
+      this._lightDriver.update(turn, character?.look, dt, this, speed, impact);
+    }
   }
 
   /**
@@ -361,6 +390,7 @@ export class Car {
 
   recibirChoque(punto, fuerza) {
     if (this._disposed || !(fuerza > 0)) return;
+    this.cerrarPuerta();
     this.danos = this.vehicle.abollar?.(punto, fuerza);
     this._ajustarHaz();
     if (fuerza >= .48) this._emergencia = 4.8;
@@ -370,7 +400,9 @@ export class Car {
   }
 
   reparar() {
-    if (this._disposed || !this.danos?.ultimo || !this.vehicle.reparar?.()) return false;
+    if (this._disposed || !this.danos?.ultimo) return false;
+    this.cerrarPuerta();
+    if (!this.vehicle.reparar?.()) return false;
     this.danos = null;
     this._quitarBalanceo();
     this._balanceo = null;
@@ -451,6 +483,11 @@ export class Car {
 
   /** Funde el contorno de un parqueado según lo cerca que esté el jugador, medido igual que el aviso de robar. */
   _updateMarker(dt, player) {
+    if (this.puerta) {
+      this.marker.visible = this._markerNear = false;
+      this._markerFade = 0;
+      return;
+    }
     const reach = this._markerNear ? MARKER_HIDE : MARKER_SHOW;
     this._markerNear = !!player && this.stealable && this.interactDistance(player) < reach;
     const fade = Math.max(0, Math.min(1, this._markerFade + (this._markerNear ? dt : -dt) / MARKER_FADE));
@@ -611,6 +648,7 @@ export class Car {
 
   dispose() {
     if (this._disposed) return;
+    this.cerrarPuerta();
     this._releasePlayerDriver();
     this._disposed = true;
     this.scene.remove(this.group);

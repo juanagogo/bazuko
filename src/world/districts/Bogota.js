@@ -84,7 +84,7 @@ import { CITY_WIDTH, CITY_HEIGHT, CITY_AREA_MULTIPLIER, CITY_CARRERAS as CARRERA
   expandCity, inUrbanPark, parkBenchBays } from '../bogota/CityLayout.js';
 import { EAST_SEAM, EAST_CITY_WIDTH, CARRERA_3, CARRERA_4, CARRERA_5, CALLE_6, CALLE_5, CANDELARIA_END_Z, COMMERCIAL_STREET,
   CHURCH_FRONT_COLLIDER, FOUNTAIN, MARKET, NARROW_CALLES, PLAZA, TEUSAQUILLO_PARK, TOWERS, TOWERS_LOT, churchFootSupport, churchStepHeight, eastCrossing, inTowerLot, insideTower, towerColliderBoxes } from '../bogota/EastZones.js';
-import { cobblestones, flagstones, forgetZoneTextures } from '../bogota/ZoneTextures.js';
+import { cobblestones, flagstones, plazaFlagstones, forgetZoneTextures } from '../bogota/ZoneTextures.js';
 import { Batch, ALL_FACES, FACES, createZoneMaterials } from '../bogota/ZoneGeometry.js';
 import { planEastLots, buildColonialHouse, buildEnglishHouse, buildShopHouse } from '../bogota/EastBuildings.js';
 import { buildChurch, buildCurvedTower, towerSilhouette, buildFountain, buildMarket } from '../bogota/EastLandmarks.js';
@@ -428,7 +428,12 @@ export class Bogota {
     const stand = this.favorStall = {
       kind: 'plazaStall', title: 'Puesto de verduras de Chapinero', basketBase, position, attendant: null,
       // La baldosa del borde de la mesa está bloqueada para la red. El último tramo sale del pasillo.
-      gpsWaypoint: { x: position.x, z: position.z, access: { x: Math.round(position.x / T) * T, z: Math.round((position.z + T) / T) * T }, arrivalDistance: 1 },
+      gpsWaypoint: {
+        x: position.x, z: position.z,
+        access: { x: Math.round(position.x / T) * T, z: Math.round((position.z + T) / T) * T },
+        // Del punto de recogida al límite de la mesa para los pies hay 29 cm.
+        arrivalDistance: 1, beaconRadii: { x: .72, z: .24 }
+      },
       interactDistance(from) {
         const seller = this.attendant;
         if (!seller || seller.isDead || seller.position.distanceToSquared(home) > .8 ** 2 || from.z < basketBase.z + .15) return Infinity;
@@ -626,7 +631,7 @@ export class Bogota {
       material.name = name;
       return material;
     };
-    const cobbles = cobblestones(), slabs = flagstones(3381, { tint: '#8f8878' }), plazaSlabs = flagstones(5581, { tint: '#a39b8a', slabW: 170, slabH: 112 });
+    const cobbles = cobblestones(), slabs = flagstones(3381, { tint: '#8f8878' }), plazaSlabs = plazaFlagstones();
     mats.plaza_parque = zoneMaterial('Paseo de adoquín en canasta', TX.parkPavers(), TX.PARK_PAVER_METERS,
       { bumpScale: .015, roughness: .9, color: '#f4ebe0' });
     mats.road_cobbles = dressAsphalt(zoneMaterial('Adoquín', cobbles, 2.6, { bumpScale: .05, roughness: .95, color: '#d8d2c6' }), map, { cobbles: true });

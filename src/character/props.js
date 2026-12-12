@@ -165,7 +165,7 @@ export function attachAccessories(root, bones, ids = [], wear = 0) {
 // ---------- lo que carga la gente de la calle ----------
 // Una sola malla por accesorio, una sola llamada de dibujo: la geometría es de módulo y el material se
 // comparte por color. Ese material lleva `userData.shared` para que liberar a una persona no lo destruya.
-// Sin vertexColors ni dos caras. El morral comparte una paleta para tela, correas y cierres.
+// Sin vertexColors ni dos caras. El morral y el bolso usan paletas para tela, correas y cierres.
 
 const sharedMaterials = new Map();
 
@@ -287,10 +287,14 @@ function morralGeometry(forward = 0) {
   ], .014, 12);
   const parts = [[pack, 0], [pocket, 1], [handle, 2], [strap(.095), 2], [strap(-.095), 2],
     [zipper, 3], [pocketZipper, 3], [pull, 3]];
+  return fusedSwatches(parts, MORRAL_COLORS.image.width);
+}
+
+function fusedSwatches(parts, width) {
   return fused(parts.map(([part, swatch]) => {
     const uv = new Float32Array(part.attributes.position.count * 2);
     for (let i = 0; i < uv.length; i += 2) {
-      uv[i] = (swatch + .5) / MORRAL_COLORS.image.width;
+      uv[i] = (swatch + .5) / width;
       uv[i + 1] = .5;
     }
     part.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
@@ -298,15 +302,68 @@ function morralGeometry(forward = 0) {
   }), true);
 }
 
-/** Bolso de hombro: la correa pasa por el hombro izquierdo y el bolso cae al lado de la cadera. */
-function bolsoGeometry() {
-  const pouch = soft(new THREE.SphereGeometry(1, 8, 5), (v) => {
-    v.set(.225 + v.x * .05, -.52 + Math.sign(v.y) * Math.abs(v.y) ** .7 * .1, .01 + Math.sign(v.z) * Math.abs(v.z) ** .6 * .13);
+const bagMaterials = new Map();
+function bolsoMaterial(color) {
+  const base = new THREE.Color(color);
+  const key = base.getHex();
+  if (bagMaterials.has(key)) return bagMaterials.get(key);
+  // Cuero, solapa, cantos, ribete y broche de latón, en cinco píxeles por tinte.
+  const colors = [base.clone().multiplyScalar(1.15), base.clone().multiplyScalar(1.74),
+    base.clone().multiplyScalar(.62), base.clone().lerp(new THREE.Color('#b09b85'), .17), new THREE.Color('#ba955e')];
+  const data = new Uint8Array(colors.length * 4);
+  colors.forEach((tint, i) => {
+    const rgb = tint.getHex();
+    data.set([rgb >>> 16, (rgb >>> 8) & 255, rgb & 255, 255], i * 4);
   });
-  return fused([pouch,
-    cord([[.232, -.43, .1], [.2, -.24, .1], [.16, -.08, .07], [.125, .002, -.012]], .008, 6),
-    cord([[.232, -.43, -.08], [.2, -.24, -.105], [.16, -.08, -.095], [.125, .002, -.012]], .008, 6)
-  ]);
+  const map = new THREE.DataTexture(data, colors.length, 1, THREE.RGBAFormat);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.needsUpdate = true;
+  const material = sharedPropMaterial('#ffffff', .6, map);
+  bagMaterials.set(key, material);
+  return material;
+}
+
+/** El bolso cae en diagonal detrás de la cadera. Así el brazo izquierdo puede pasar junto al costado. */
+function bolsoGeometry(forward = 0) {
+  const curved = value => Math.sign(value) * Math.abs(value) ** .54;
+  const pouch = soft(new THREE.SphereGeometry(1, 14, 8), v => {
+    v.set(curved(v.x) * ((v.x < 0 ? .05 : .044) - .006 * v.y), curved(v.y) * .094, curved(v.z) * .119);
+  });
+  const flap = soft(new THREE.SphereGeometry(1, 14, 6), v => {
+    v.set(.025 + curved(v.x) * .031, .044 + curved(v.y) * .056 + v.z * v.z * .01, curved(v.z) * .121);
+  });
+  const piping = cord([[.038, .012, -.112], [.049, .002, -.091], [.051, -.005, 0],
+    [.049, .002, .091], [.038, .012, .112]], .0019, 12);
+  const tab = block(.008, .061, .029, .051, -.008);
+  const clasp = new THREE.CylinderGeometry(.008, .01, .005, 10).rotateZ(-Math.PI / 2).translate(.057, -.024, 0);
+  const parts = [[pouch, 0], [flap, 1], [piping, 3], [tab, 2], [clasp, 4]];
+  for (const sign of [-1, 1]) {
+    const ring = new THREE.TorusGeometry(.011, .003, 4, 8).rotateY(Math.PI / 2).translate(0, .089, sign * .086);
+    parts.push([ring, 4]);
+  }
+  for (const [part] of parts) part.rotateY(.61).translate(.169, -.52, -.169);
+  // La correa pasa entre la manga y el costado y remonta el hombro.
+  // En la blusa la espalda es más estrecha y el frente cae más adelante.
+  const shoulder = [.125, forward ? .008 : .014, .013];
+  const front = [[.218, -.425, -.1], [.196, -.357, .015], [.165, -.285, .119],
+    [.127, -.183, .145 + forward * .45], [.121, -.086, .093 + forward * .32],
+    [.124, -.011, .065], shoulder];
+  const back = [[.12, -.425, -.239], [.133, -.25, -.169 + forward],
+    [.131, -.116, -.123 + forward], [.125, -.042, -.096 + forward * .8],
+    [.125, .006, -.048 + forward * .6], shoulder];
+  parts.push([cord(front, .008, 14), 2], [cord(back, .008, 12), 2]);
+  return fusedSwatches(parts, 5);
+}
+
+// La chaqueta sobresale más que la camisa. La correa gira sobre el hombro
+// para acercar el bolso a la cadera sin que el brazo lo atraviese al andar.
+const BOLSO_MUJER = { joven: .085, adulto: .067, mayor: .028 };
+const BOLSO_HOMBRE = { chaqueta: .014, saco: .065, buzo: .033, camisa: .054 };
+function fitShoulderBag(mesh, sexo, outfit) {
+  const tilt = sexo === 'mujer' ? BOLSO_MUJER[outfit.edad] : BOLSO_HOMBRE[outfit.ropa];
+  const pivot = new THREE.Vector3(.125, .002, -.012);
+  mesh.rotation.set(-.004, 0, -(tilt ?? .03));
+  mesh.position.add(pivot).sub(pivot.applyQuaternion(mesh.quaternion));
 }
 
 /** Costal de fibra a la espalda: una caja blanda con pliegues que salen del nudo y arrugas de lo que carga; no pasa de la cabeza. */
@@ -338,7 +395,7 @@ const STREET_PROPS = {
   bolsa: { build: bolsaGeometry, hold: 'cargar-izquierda', roughness: .62, sway: [.1, .12] },
   'baston-calle': { build: streetCaneGeometry, hold: 'cargar-derecha', material: streetCaneMaterial, reach: STREET_CANE_LENGTH },
   morral: { build: morralGeometry, bone: 'Spine2', anchor: 'Neck', roughness: .9, forward: .045, map: MORRAL_COLORS },
-  bolso: { build: bolsoGeometry, bone: 'Spine2', anchor: 'Neck', roughness: .6 },
+  bolso: { build: bolsoGeometry, bone: 'Spine2', anchor: 'Neck', material: bolsoMaterial, forward: .039 },
   costal: { build: costalGeometry, bone: 'Spine2', anchor: 'Neck', roughness: 1, forward: .045, sway: [.05, .035] },
   casco: { build: workHelmetGeometry, bone: 'Head', roughness: .49, mujer: [.96, .93, .94], get map() { return workHelmetMap(); } },
   bufanda: { build: scarfGeometry, bone: 'Spine2', anchor: 'Neck', roughness: .98, mujer: [.94, 1, .97], get map() { return scarfTexture(); } }
@@ -368,7 +425,7 @@ export function placeInHold(object, bone, hold) {
  * el hueso se lleva el objeto; lo único que se toca por cuadro es el giro de lo que se balancea (`swayStreetProps`).
  * `holds` son los marcos de las manos.
  */
-export function attachStreetProps(root, bones, items = [], holds = null, sexo = 'hombre') {
+export function attachStreetProps(root, bones, items = [], holds = null, sexo = 'hombre', outfit = null) {
   root.updateMatrixWorld(true);
   const added = [];
   for (const { id, color } of items) {
@@ -390,6 +447,7 @@ export function attachStreetProps(root, bones, items = [], holds = null, sexo = 
       // Como `space: 'body'`: ejes del personaje y origen en el hueso, en la pose de reposo.
       root.worldToLocal((spec.anchor ? findBone(bones, spec.anchor) ?? bone : bone).getWorldPosition(mesh.position));
       if (sexo === 'mujer' && spec.mujer) mesh.scale.set(...spec.mujer);
+      if (id === 'bolso' && outfit) fitShoulderBag(mesh, sexo, outfit);
       root.add(mesh);
       bone.attach(mesh);
     }

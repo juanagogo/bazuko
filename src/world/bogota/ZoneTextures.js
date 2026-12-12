@@ -1,11 +1,12 @@
 // src/world/bogota/ZoneTextures.js
 // Texturas de los barrios del oriente, generadas una sola vez y compartidas por todas las casas.
 // El muro, el adoquín y los detalles viven en hojas únicas: una sola textura y un solo material
-// por sector, en vez de una fachada por casa. Sin DOM (pruebas en Node) devuelven texturas vacías.
+// por sector, en vez de una fachada por casa. Sin DOM quedan vacías las texturas que usan lienzo.
 import * as THREE from 'three';
 import { rng } from './textures.js';
 import { paintHomeTextures } from './EastHouseTextures.js';
 import { paintCobblestoneMaps } from './CobblestoneMaps.js';
+import { plazaFlagstoneMaps } from './FlagstoneMaps.js';
 
 const hasCanvas = () => typeof document !== 'undefined' && typeof document.createElement === 'function';
 const cache = new Map();
@@ -67,7 +68,12 @@ export function cobblestones() {
   });
 }
 
-/** Losas de piedra para la plaza y los andenes angostos; cubre seis metros por lado. */
+/** Piedra transitada de la plaza, con absorción en el canal rojo del mapa de rugosidad. */
+export function plazaFlagstones() {
+  return once('losas:plaza', () => ({ ...plazaFlagstoneMaps(1024, rng(5581)), metersPerTile: 6 }));
+}
+
+/** Piedra de los andenes angostos y la sillería; cubre seis metros por lado. */
 export function flagstones(seed = 3381, { tint = '#8f8878', slabW = 170, slabH = 108 } = {}) {
   return once(`losas:${seed}:${tint}`, () => {
     const s = 1024, a = makeCanvas(s, s), b = makeCanvas(s, s), c = makeCanvas(s, s);

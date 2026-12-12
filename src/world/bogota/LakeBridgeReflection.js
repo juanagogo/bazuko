@@ -13,6 +13,7 @@ export function attachLakeBridgeReflection(water, lake, viaduct, metro, { backdr
   const syncWater = water.onBeforeRender;
   water.onBeforeRender = (renderer, scene, camera) => {
     syncWater.call(water, renderer, scene, camera);
+    if (camera.userData?.sideMirror) return;
     const visible = reflection.render(renderer, scene, camera, getQuality?.());
     water.material.userData.setBridgeReflection(visible ? reflection : null);
   };

@@ -17,10 +17,11 @@ import { sightRange } from './perception.js';
 import { Awareness, plannerFor } from './awareness.js';
 import { Encounter, answerRequest } from './encounter.js';
 import { refusalFor } from './memory.js';
-import { pathClear, sightClear, solidAt } from './room.js';
+import { pathClear, reactionClear, sightClear, solidAt } from './room.js';
 import { LOW_STANCES } from '../../character/archetypes.js';
 import { atBodyHeight, firstResidentContact, pedestrianHeight } from './bodyContact.js';
 import { DAY_CYCLE_SECONDS } from '../../core/Clock.js';
+import { PLAYER_RADIUS } from '../../utils/constants.js';
 import { hypot } from './hypot.js';
 
 /** Generador pequeño y sembrado (mulberry32). */
@@ -41,9 +42,10 @@ export const MIND = {
   tick: .22,      // s entre dos vistazos de quien está cerca (4,5 por segundo), repartidos entre todos
   farTick: 1,     // s entre dos vistazos de quien está lejos
   perFrame: 16,   // mentes que piensan como mucho en un cuadro; las demás, en el siguiente
-  push: .7,       // m entre centros: el jugador alcanza el hombro (los radios suman 0,67 m)
+  push: PLAYER_RADIUS + AVOID.body, // m entre centros cuando se tocan las dos cápsulas
   pushSpeed: 1,   // m/s del jugador para que cuente como empujón
-  pushBack: .22,  // m que lo corre un empujón
+  pushBack: .22,  // m máximos si venía corriendo
+  pushTime: .20,  // s en que da el paso para recuperar el equilibrio
   pushCooldown: 5 // s antes de quejarse otra vez
 };
 
@@ -120,7 +122,10 @@ export class NpcMind {
     this._steerFrame = -1;
     this.nextTick = system.time + (id % 16) * MIND.tick / 16; // cada uno piensa en su turno
     this.pushCooldown = 0;
-    this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
+    this._touchFrame = -1;
+    this._push = null;
+    this._pushedStep = false;
+    this.escapeSide = 0; this.escapeSpeed = 0; this.carAlert = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
     this.escapeHx = 0; this.escapeHz = 0;
     this.asideLeft = 0; this.asideX = 0; this.asideZ = 0; this.asideRate = AVOID.dodgeRate;
     this._segX = 0; this._segZ = 1;
@@ -209,7 +214,8 @@ export class NpcMind {
     dropNeck(this);
     this.queueAfter = null; this.queueStill = null; this.queueCount = 0;
     this.asideLeft = 0; this.playerRoom = 0;
-    this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
+    this._push = null; this._pushedStep = false; this._touchFrame = -1; this.pushCooldown = 0;
+    this.escapeSide = 0; this.escapeSpeed = 0; this.carAlert = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
     this.escapeHx = 0; this.escapeHz = 0;
     this._legTarget = null; this._legRoute = null;
     const c = this.crossing;
@@ -327,7 +333,9 @@ export class NpcMind {
     if (this.backOff && this.backed < AVOID.backMax) {
       const step = Math.min(AVOID.backOff * sys.dt, AVOID.backMax - this.backed);
       const bx = -this._segX * step, bz = -this._segZ * step;
-      if (pathClear(npc, npc.position.x, npc.position.z, bx, bz)) { npc.position.x += bx; npc.position.z += bz; this.backed += step; }
+      if (reactionClear(npc, bx, bz, AVOID.body) && sideStepRoom(sys.grid, npc, bx, bz) >= 1) {
+        npc.position.x += bx; npc.position.z += bz; this.backed += step;
+      }
     } else if (!this.backOff) this.backed = 0;
     // Callejón: parado frente a alguien quieto y sin ningún lado libre (steering.avoid): busca otro camino.
     if (!this.blockerGroup) this.groupWaited = 0;
@@ -383,7 +391,7 @@ export class NpcMind {
       firstResidentContact(p, dx, dz, AVOID.body, this.system.district.npcs, _reactionContact);
       if (_reactionContact.time < 1) return false;
     }
-    if (dx * dx + dz * dz < 1e-10 || !pathClear(npc, p.x, p.z, dx, dz)) return false;
+    if (dx * dx + dz * dz < 1e-10 || !reactionClear(npc, dx, dz, AVOID.body)) return false;
     const nav = npc.navigation, sidewalk = nav?.isSidewalkAt?.(p);
     const steps = probe ? Math.ceil(hypot(dx, dz) / .25) : 1;
     let y = p.y;
@@ -398,24 +406,71 @@ export class NpcMind {
     return true;
   }
 
-  /** El jugador se le metió encima andando o corriendo: se corre un poco y se queja. */
+  /** El jugador ya frenó al llegar a la cápsula. El barrido conserva la
+   * rapidez perdida solo hasta el siguiente turno de esta calle. */
+  playerContact(speed) {
+    if (speed >= MIND.pushSpeed && this.pushCooldown <= 0) {
+      this._touchSpeed = speed;
+      this._touchFrame = this.system.frame + 1;
+    }
+  }
+
+  _catchBalance(dt) {
+    const step = this._push, npc = this.npc;
+    if (this.system.frame > step.frame + 1 || npc.koState || npc.action || npc._standingUp || npc.isDead ||
+        npc.fijo && !npc.fijo.out || LOW_STANCES.has(npc.stance)) {
+      this._push = null;
+      return false;
+    }
+    // La velocidad cae linealmente hasta posar el pie. Volver a consultar
+    // el espacio en cada trozo por si ahora hay alguien detrás.
+    const previous = step.t;
+    step.t = Math.min(1, previous + dt / MIND.pushTime);
+    step.frame = this.system.frame;
+    const release = step.reach * (step.t - previous) * (2 - step.t - previous);
+    // Si el caminante sigue cerrando el espacio, apoyar el pie antes. El
+    // impulso total sigue limitado a un paso, incluso tras un solape previo.
+    const squeeze = Math.min(2.4 * dt, Math.max(0, MIND.push - npc._playerDist));
+    const distance = Math.min(step.remaining, Math.max(release, squeeze));
+    step.remaining -= distance;
+    const x = npc.position.x, z = npc.position.z;
+    const moved = this._moveAside(step.x * distance, step.z * distance);
+    if (!moved || step.t >= 1) this._push = null;
+    if (moved && npc.target && npc.target === this._legTarget) {
+      // Ya se salió de su línea. Al reanudar, medir la esquiva desde el
+      // nuevo apoyo en vez de cruzar otra vez el hombro del jugador.
+      this.side += this._segX * (npc.position.z - z) - this._segZ * (npc.position.x - x);
+    }
+    if (moved) this.stepping = this._pushedStep = true;
+    return moved;
+  }
+
+  /** Cuenta la velocidad hacia el hombro, no la de pasar rozando por un lado. */
   _pushed(dt) {
     const npc = this.npc, sys = this.system, player = sys.player;
-    if ((this.pushCooldown -= dt) > 0 || !player || !(npc._playerDist < MIND.push) || npc.koState || !atBodyHeight(npc, player.y)) return false;
+    this.pushCooldown -= dt;
+    if (this._push) return this._catchBalance(dt);
+    if (this.pushCooldown > 0 || !player || npc.koState || !atBodyHeight(npc, player.y)) return false;
+    // Una pasada tangente puede acercarse deprisa y dejar aún dos centímetros
+    // libres. El barrido sí vio el contacto incluso si al resbalar ya se separaron.
+    const touched = this._touchFrame === sys.frame;
+    if (!touched && !(npc._playerDist <= MIND.push + 1e-7)) return false;
     const pvx = sys.grid.velocityX(sys._playerAgent), pvz = sys.grid.velocityZ(sys._playerAgent);
     const dx = npc.position.x - player.x, dz = npc.position.z - player.z;
-    // Cuenta si el jugador va hacia él, no si es él quien pasa rozando a alguien quieto.
-    if (hypot(pvx, pvz) < MIND.pushSpeed || pvx * dx + pvz * dz <= 0) return false;
+    const length = hypot(dx, dz) || 1;
+    const speed = touched ? this._touchSpeed : (pvx * dx + pvz * dz) / length;
+    if (speed < MIND.pushSpeed) return false;
     this.pushCooldown = MIND.pushCooldown;
     const still = npc.fijo && !npc.fijo.out || LOW_STANCES.has(npc.stance) || npc._standingUp || npc.action;
     if (!still) {
-      const scale = MIND.pushBack / (hypot(dx, dz) || 1);
-      this._moveAside(dx * scale, dz * scale);
+      const reach = MIND.pushBack * Math.min(1, .22 + .22 * speed);
+      this.asideLeft = 0;
+      this._push = { x: dx / length, z: dz / length, t: 0, frame: sys.frame, reach, remaining: MIND.pushBack };
     }
     this.encounter.bumped();
     if (this.random() < .7 && !(npc._bubbleTimer > 0)) npc.say(PUSH_PHRASES[Math.floor(this.random() * PUSH_PHRASES.length)]);
     this.onPushed?.();
-    return true;
+    return this._push ? this._catchBalance(dt) : false;
   }
 
   /** Parado y alguien viene corriendo o el jugador se le viene encima a pie: busca un lado libre. */
@@ -470,9 +525,10 @@ export class NpcMind {
    */
   holdWalk(dt) {
     const npc = this.npc;
-    if (!this.system.driven.car) this._pushed(dt);
+    if (this._pushedStep) this.stepping = this._pushedStep = false;
+    const pushed = !this.system.driven.car && this._pushed(dt);
     const thinks = this.thinking;
-    if (this.aware.hold(dt)) return true;
+    if (this.aware.hold(dt) || pushed) return true;
     // La pareja se abre junta. El cruce conserva su prioridad y la ruta que dejó a medias sigue en su sitio.
     if (npc.talk) return this._crossHold(dt, thinks);
     if ((this.asideLeft > 0 || thinks) && this._stepAside(dt)) return true;
@@ -720,6 +776,7 @@ export class StreetMinds {
     this.sight = sightRange();
     this.reportAt = -Infinity;
     this.greetAfter = 0;
+    this.addressingPlayer = null;
     this._sirenAt = -Infinity;
     this._plannerCache = { nav: null, planner: null };
     this._listeners = [];
@@ -809,6 +866,8 @@ export class StreetMinds {
     this.frame++;
     this.dt = dt;
     this.time += dt;
+    const contact = this.addressingPlayer;
+    if (contact && (!contact.other || this.time >= contact.until || !playerPos || driver?.car)) this.addressingPlayer = null;
     this.vehicles = vehicles;
     proyectarCarro(this.driven, driver);
     this.buses = this.district.busServices ?? null;
@@ -879,6 +938,7 @@ export class StreetMinds {
   get playerSpeed() { return hypot(this.grid.velocityX(this._playerAgent), this.grid.velocityZ(this._playerAgent)); }
 
   dispose() {
+    this.addressingPlayer = null;
     for (const [name, handler] of this._listeners) this._window?.removeEventListener(name, handler);
     this._listeners.length = 0;
     this.bus.clear();

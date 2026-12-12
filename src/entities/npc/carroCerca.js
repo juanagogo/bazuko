@@ -5,6 +5,7 @@ import { hypot } from './hypot.js';
 import { AVOID } from './steering.js';
 import { circleBoxContact } from '../../systems/pedestrianContact.js';
 import { LOW_STANCES } from '../../character/archetypes.js';
+import { pivot } from './streetMotion.js';
 
 export function proyectarCarro(out, driver) {
   out.car = null;
@@ -33,6 +34,7 @@ const contacto = {};
 // solo turno el carro recorre más de cuatro metros. Sin riesgo solo se hacen productos escalares.
 export function evitarCarro(mind, dt) {
   const { npc, system } = mind, p = npc.position;
+  mind.carAlert = 0;
   let v = system.driven;
   // Si el conductor alcanzó a frenar sobre sus pies, terminar de correrse
   // aunque el velocímetro haya vuelto a cero.
@@ -54,7 +56,9 @@ export function evitarCarro(mind, dt) {
   const eta = v.speed ? (ahead - v.halfLength - .3) / v.speed : 0;
   // Al estar a salvo no vuelve a la trayectoria hasta que haya pasado el baúl.
   const warned = v.warning && ahead < 20;
-  if (ahead < (active ? -v.halfLength - .6 : 0) || eta > .84 + mind.temper.gain * .12 + (warned ? .52 : 0) ||
+  const dodgeAt = .84 + mind.temper.gain * .12 + (warned ? .52 : 0);
+  const preview = !active && v.speed >= 3.5 ? .43 : 0;
+  if (ahead < (active ? -v.halfLength - .6 : 0) || eta > dodgeAt + preview ||
       Math.abs(cross) > limit + (active ? .4 : 0)) {
     mind.escapeSide = 0;
     return false;
@@ -78,6 +82,15 @@ export function evitarCarro(mind, dt) {
     return true;
   }
   if (!active && !sightClear(npc.collisions, p.y, p.x, p.z, v.x, v.z)) return false;
+  // Lo ve venir. Primero la cabeza y los hombros, aún sin abandonar su recorrido.
+  // Si viene por detrás, el pito sí puede llamar su atención antes del susto.
+  if (eta > dodgeAt) {
+    const yaw = npc.root.rotation.y;
+    if (warned || dx * Math.sin(yaw) + dz * Math.cos(yaw) < .22 * ahead) {
+      mind.carAlert = 1 - (eta - dodgeAt) / preview;
+    }
+    return false;
+  }
   const alFrenar = v === mind.despejar && !v.revisado;
   if (!active || alFrenar) {
     // Ahora que frenó puede alcanzar el otro lado si la primera salida estaba tapada.
@@ -116,7 +129,7 @@ export function evitarCarro(mind, dt) {
     const fromX = p.x, fromZ = p.z;
     if (mind._moveAside(x * step, z * step)) {
       const turn = Math.atan2(x, z) - npc.root.rotation.y;
-      npc.root.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 14));
+      npc.root.rotation.y += pivot(Math.atan2(Math.sin(turn), Math.cos(turn)), dt);
       npc.moving = true;
       mind.escapeSpeed = hypot(p.x - fromX, p.z - fromZ) / dt;
     }

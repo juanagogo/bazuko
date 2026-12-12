@@ -6,9 +6,13 @@ Para ver el daño de cerca, abre la [sala de vehículos](../sala.html?prueba=veh
 
 Las flechas `←` y `→` cambian de modelo. Pulsa `1` para el frente, `2` para la esquina, `3` para el costado, `4` para la parte trasera y `N` para reparar. El botón **Silenciar** de cada sala afecta solo esa práctica y conserva tus ajustes de sonido de la ciudad.
 
+Elige **0,25×** antes de pulsar `1` para ver cómo se pliega el capó. Para avanzar cuadro a cuadro, pulsa `Esc` para pausar, repara con `N`, pulsa `1` y usa **Un fotograma**. La luz se rompe al tocar el obstáculo. La carrocería cede durante 65 a 95 milisegundos y las molduras vibran hasta asentarse. Con movimiento reducido se ve directamente el resultado.
+
 ## Al volante
 
 Sube a un carro parqueado con `Y`. Acelera con `W`, gira con `A` y `D` y usa `S` para frenar y dar reversa. Con las flechas puedes mirar a los lados. En tercera persona, la vista se abre poco a poco al ganar velocidad y se inclina brevemente en la dirección de un golpe. Si activas la reducción de movimiento del sistema, el encuadre se mantiene estable.
+
+Si la puerta del conductor está bloqueada y hay paso libre al otro lado, el personaje intenta subir por la puerta del acompañante. Ya al volante, `V` alterna la cabina, la vista desde arriba y la cámara exterior. En la cabina, mantén `Shift` para mirar atrás.
 
 1. **Frenar en una curva.** Con algo de velocidad, gira y pulsa `Espacio`. Si pierdes agarre, las ruedas dejan dos trazos de caucho que siguen el giro y se van borrando. El sonido de las llantas baja cuando recuperas el control.
 2. **Acercarte a un cruce.** Pita con `G` desde cierta distancia. Los peatones tienen más tiempo para mirar y apartarse. Calculan por dónde va el carro incluso si derrapa o va de reversa. Si hay espacio, buscan una salida y esperan a que pase la parte trasera. Si te quedas en mitad del paso, pueden cambiar de ruta.
@@ -28,6 +32,8 @@ Sube a un carro parqueado con `Y`. Acelera con `W`, gira con `A` y `D` y usa `S`
 | ![Aviso de frente hundido y distancia a la gasolinera](images/reacciones/conduccion.webp) | ![Bajo la marquesina se puede elegir cómo pagar](images/reacciones/taller.webp) |
 
 La velocidad relativa de los dos vehículos y el ángulo del contacto determinan la fuerza. Ambos carros pueden quedar marcados. Un choque fuerte puede interrumpir una conversación o atraer curiosos. Cuando una persona no alcanza a salir de la trayectoria, el frenado de emergencia evita que el carro la atraviese.
+
+Si golpeas un carro estacionado, puede correrse hasta 90 cm y girar hasta 7 grados según la masa, la fuerza y el lugar donde lo alcanzas. Un choque centrado lo empuja casi recto. Uno en la esquina también lo hace girar. Si tiene detrás un poste, un vecino o el borde del piso, el recorrido se acorta. Los fragmentos salen del área de contacto, rebotan sobre la calzada y se quedan allí aunque el vehículo se aleje. El viento se lleva el vapor del capó.
 
 Cada carro conserva sus propias abolladuras al bajar y volver a subir. El taller recupera la forma, los vidrios y las luces. La carrocería se deforma sobre un chasis rígido y las colisiones siguen usando cajas orientadas. Las marcas duran mientras existe ese vehículo en la partida y se pierden al recargar.
 

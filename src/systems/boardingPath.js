@@ -11,7 +11,7 @@ export function distanceToCarBody(point, car) {
 const horizontal = (a, b) => Math.hypot(b.x - a.x, b.z - a.z);
 
 /** Camina directo si cabe. Desde el otro lado compara el paso por el capó y por el baúl. */
-export function pathToDriverDoor(car, from, door, groundAt) {
+export function pathToDriverDoor(car, from, door, groundAt, side = car.vehicle?.driverDoor?.side ?? -1) {
   const clearance = Math.max(.12, Math.min(.4, distanceToCarBody(from, car), distanceToCarBody(door, car)) - .01);
   const point = new Vector3();
   function clear(points) {
@@ -30,7 +30,6 @@ export function pathToDriverDoor(car, from, door, groundAt) {
   }
   if (clear([door])) return [door];
 
-  const side = car.vehicle?.driverDoor?.side ?? -1;
   const halfWidth = car.width / 2 + .46, halfLength = car.length / 2 + .46;
   let shortest = Infinity, best = null;
   for (const end of [-halfLength, halfLength]) {

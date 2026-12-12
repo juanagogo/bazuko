@@ -11,6 +11,9 @@ const TURN = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
 const { clamp, smoothstep } = THREE.MathUtils;
 const SUPPORT_REACH = .11;
+// La planta lleva un bisel en los extremos. Los cuatro puntos interiores
+// comprimen un milímetro al recibir el peso, igual en las dos tallas límite.
+const PAD_COMPRESSION = .001;
 
 // Debajo de un viaducto el suelo de las patas y el del cuerpo deben seguir
 // al mismo nivel. Consultar la cota superior haría saltar al perro al tablero.
@@ -31,7 +34,7 @@ export class DogStride {
         rest: group.worldToLocal(paw.getWorldPosition(new THREE.Vector3())),
         sole: paw.worldToLocal(group.localToWorld(new THREE.Vector3(i % 2 ? -.081 : .081, .003, i < 2 ? .206 : -.238))),
         soleRotation: paw.getWorldQuaternion(new THREE.Quaternion()).premultiply(inverseRotation),
-        toe: i < 2 ? .087 : .102, heel: i < 2 ? -.032 : -.016,
+        toe: i < 2 ? .086 : .102, heel: i < 2 ? -.039 : -.054,
         anchor: new THREE.Vector3(), planted: false, releasing: false, contactYaw: 0,
       };
     });
@@ -55,38 +58,48 @@ export class DogStride {
     for (const leg of this.legs) leg.planted = leg.releasing = false;
   }
 
-  samplePawContacts(out) {
+  samplePawContacts(out, lie = 0) {
     const size = this.group.scale.x;
     this.group.updateWorldMatrix(true, true);
     for (let i = 0; i < this.legs.length; i++) {
       const leg = this.legs[i], contact = out[i];
       contact.center.copy(leg.sole).applyMatrix4(leg.paw.matrixWorld);
-      contact.width = .084 * size;
-      contact.length = .11 * size;
       contact.yaw = leg.planted ? leg.contactYaw : this.group.rotation.y;
+      // Al echarse, esta misma huella alcanza el codo y el pecho. En
+      // un bordillo la sombra del tronco puede estar en el piso de abajo.
+      const forearm = i < 2 ? .175 * size * lie : 0;
+      if (forearm) {
+        contact.center.x -= Math.sin(contact.yaw) * forearm;
+        contact.center.z -= Math.cos(contact.yaw) * forearm;
+      }
+      contact.width = .114 * size + forearm * .53;
+      contact.length = .146 * size + forearm;
       contact.valid = true;
     }
   }
 
-  restOffset(district, dx, dz, along, move) {
+  groundOffset(district, dx, dz, along, move) {
     const p = this.group.position, x = p.x + dx * along, z = p.z + dz * along;
     const height = Math.max(
       dogGround(district, x + dz * .08, z - dx * .08, p.y),
       dogGround(district, x - dz * .08, z + dx * .08, p.y)
     ) - p.y;
-    return Math.abs(height) <= .14 ? (1 - move) * height / this.group.scale.x : 0;
+    // Al subir se dobla la pata que ya alcanzó el andén sin estirar la
+    // otra más allá de su apoyo. La grupa sí baja hasta la pata retrasada.
+    return Math.abs(height) <= .14 ? height * (height > 0 ? 1 - move : 1) / this.group.scale.x : 0;
   }
 
-  // En reposo puede apoyar los codos en la acera y la grupa en el pasto.
+  // Al subir y bajar bordillos el andén y el pasto difieren hasta 12 cm.
+  // Se consulta más adelante y atrás al andar para dar recorrido a la zancada.
   // Inclina solo el tramo cadera–pecho. Las cuatro patas y la cola conservan
   // su orientación respecto del suelo en cada extremo.
-  supportRest(dog, sit, lie, move) {
+  supportBody(dog, sit, lie, move) {
     const district = dog.navigation?.district;
-    if (!district || move > .97 || dog._hop > 0) return;
+    if (!district || dog._hop > 0) return;
     const { rotation, scale } = this.group;
     const dx = Math.sin(rotation.y) * scale.x, dz = Math.cos(rotation.y) * scale.x;
-    const front = this.restOffset(district, dx, dz, .21 + .34 * lie - .06 * sit, move);
-    const rear = this.restOffset(district, dx, dz, -.23, move);
+    const front = this.groundOffset(district, dx, dz, .21 + .34 * lie - .06 * sit + .08 * move, move);
+    const rear = this.groundOffset(district, dx, dz, -.23 - .09 * move, move);
     if (!front && !rear) return;
     // En reposo los centros de estos dos huesos distan 23 cm, con el
     // pecho 1 cm por debajo de la cadera antes de sentarse.
@@ -101,6 +114,13 @@ export class DogStride {
     dog._rig.get('raiz').bone.position.y += offsetHip;
     dog._rig.get('pecho').bone.position.addScaledVector(this.axis, offsetChest);
     dog._rig.get('cola_1').bone.position.addScaledVector(this.axis, (rear - offsetHip + .03 * pitch) * lie);
+    if (lie) {
+      // Conserva la proyección horizontal del pecho para que el vientre
+      // no se recoja contra la pared del borde al quedar la grupa arriba.
+      const inset = .23 * (Math.cos(slope) - Math.cos(slope + pitch));
+      this.axis.copy(axes[2]).applyAxisAngle(axes[0], hip + pitch);
+      dog._rig.get('pecho').bone.position.addScaledVector(this.axis, inset * lie);
+    }
     dog._turn('pelvis', -pitch);
     dog._turn('pecho', pitch);
     dog._turn('muslo_L', pitch);
@@ -108,12 +128,18 @@ export class DogStride {
     dog._turn('cola_1', pitch);
   }
 
-  apply(phase, offsets, stridePerRadian, weight, district, advance) {
-    if (weight < .02) { this.reset(); return; }
+  apply(phase, offsets, stridePerRadian, weight, district, advance, brace = 0, backstep = false) {
+    if (weight < .02) {
+      this.reset();
+      if (brace < .02) return;
+      // Flexiona los codos sin hundir las patas ni iniciar otra zancada.
+      advance = false;
+    }
     const body = this.group;
     const yaw = body.rotation.y, size = body.scale.x;
     const reach = SUPPORT_REACH * size;
     const half = reach / stridePerRadian;
+    const clearance = .048 + .038 * smoothstep(stridePerRadian / size, .06, .17);
     body.updateWorldMatrix(true, true);
     this.pole.set(Math.sin(yaw), 0, Math.cos(yaw));
 
@@ -128,6 +154,7 @@ export class DogStride {
       this.goal.copy(this.rest).addScaledVector(this.pole, travel);
       if (stance) {
         if (!leg.planted) {
+          if (district) this.landOnStep(leg, size, district);
           leg.anchor.copy(this.goal);
           leg.contactYaw = yaw;
         }
@@ -135,7 +162,7 @@ export class DogStride {
         leg.releasing = false;
       } else {
         if (leg.planted) leg.releasing = true;
-        if (leg.releasing) this.goal.lerp(leg.anchor, 1 - smoothstep(swing, 0, .35));
+      if (leg.releasing) this.goal.lerp(leg.anchor, 1 - smoothstep(backstep ? 1 - swing : swing, 0, .35));
       }
       leg.planted = stance;
 
@@ -144,11 +171,24 @@ export class DogStride {
       this.goal.x = THREE.MathUtils.lerp(this.ankle.x, this.goal.x, weight);
       this.goal.z = THREE.MathUtils.lerp(this.ankle.z, this.goal.z, weight);
       const ground = this.floorAtPaw(leg, footYaw, size, district);
-      const floor = ground + (leg.rest.y + .005) * size;
-      const lift = advance && !stance ? Math.sin(Math.PI * clamp(swing, 0, 1)) * .086 * size : 0;
+      const floor = ground + (leg.rest.y - PAD_COMPRESSION) * size;
+      const lift = advance && !stance ? Math.sin(Math.PI * clamp(swing, 0, 1)) * clearance * size : 0;
       this.goal.y = Math.max(floor, THREE.MathUtils.lerp(this.ankle.y, floor + lift, weight));
       this.solve(leg, footYaw, size, district);
     });
+  }
+
+  // Si quedaría medio pie en el aire, al subir adelanta la punta. Al
+  // bajar apoya en el lado que alcanzó la muñeca. Conserva luego el ancla.
+  landOnStep(leg, size, district) {
+    const { x, z } = this.goal, y = this.group.position.y;
+    const dx = this.pole.x * size, dz = this.pole.z * size;
+    const toe = dogGround(district, x + dx * leg.toe, z + dz * leg.toe, y);
+    const heel = dogGround(district, x + dx * leg.heel, z + dz * leg.heel, y);
+    const step = Math.abs(toe - heel);
+    if (step <= .046 || step >= .14) return;
+    const shift = toe > heel ? leg.toe - .02 : dogGround(district, x, z, y) < heel ? .062 : -.062;
+    this.goal.addScaledVector(this.pole, shift * size);
   }
 
   floorAtPaw(leg, yaw, size, district) {
@@ -179,7 +219,7 @@ export class DogStride {
       this.axis.z *= lateralReach / horizontal;
       // Al acortar el paso una pata puede quedar del otro lado de un bordillo.
       this.goal.copy(this.hip).add(this.axis);
-      const floor = this.floorAtPaw(leg, yaw, size, district) + (leg.rest.y + .005) * size;
+      const floor = this.floorAtPaw(leg, yaw, size, district) + (leg.rest.y - PAD_COMPRESSION) * size;
       this.axis.y = clamp(Math.max(this.axis.y, floor - this.hip.y), -maxReach, maxReach);
       this.axis.clampLength(0, maxReach);
     }

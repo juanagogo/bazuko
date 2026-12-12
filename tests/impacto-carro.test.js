@@ -286,6 +286,64 @@ test('el golpe de reversa deja el capó intacto, el roce de parqueo no cuenta y 
   assert.ok(Math.abs(chapa(car).rotation.z - inicio) < 1e-6);
 });
 
+test('se desprenden por tandas y dejan libre el otro lado de una pared, incluso en un viaducto', t => {
+  const car = auto(t), fx = new RastrosChoque(new Scene());
+  t.after(() => fx.dispose());
+  const contacto = { ...frente(car), x: 2, y: 6, z: -1, nx: -1, nz: 0 };
+  const piso = { getMovementGroundHeight: (_x, _z, actual) => actual > 5 ? 6 : 0 };
+  fx.emitir(car, contacto, 1);
+  fx.update(1 / 120, piso);
+  const activas = fx.piezas.filter(p => p.vida > 0);
+  const primera = activas.filter(p => !p.espera);
+  assert.ok(primera.length >= 5 && primera.length < activas.length);
+  assert.ok(new Set(primera.map(p => p.x.toFixed(2))).size > 4);
+  assert.ok(activas.some(p => p.vy < 0) && activas.some(p => p.vy > 0));
+  for (let i = 0; i < 22; i++) {
+    fx.update(.1, piso);
+    assert.ok(activas.every(p => p.x <= 2 && p.y >= 6 && !p.espera));
+  }
+  assert.ok(activas.every(p => p.quieto && p.y <= 6.01 && p.vuelco === 0));
+});
+
+test('entre dos carros los restos se abren hacia ambos lados y rebotan lo mismo a 20, 60 y 120 Hz', t => {
+  const car = auto(t), otro = auto(t, { x: 4 });
+  const contacto = { ...frente(car), x: 2, y: 0, z: 0, nx: -1, nz: 0, otro };
+  let base;
+  for (const hz of [20, 60, 120]) {
+    const fx = new RastrosChoque(new Scene());
+    t.after(() => fx.dispose());
+    fx.emitir(car, contacto, 1);
+    const todas = fx.piezas.filter(p => p.vida > 0);
+    assert.ok(todas.some(p => p.vx > 0) && todas.some(p => p.vx < 0));
+    for (let j = 0; j < hz * 2; j++) fx.update(1 / hz);
+    const finales = todas.map(p => new Vector3(p.x, p.y, p.z));
+    base ??= finales;
+    assert.ok(todas.every(p => p.quieto));
+    assert.ok(finales.every((p, i) => p.distanceTo(base[i]) < 1e-6));
+  }
+});
+
+test('el vapor queda en el aire al mover el capó y deriva con el viento a la misma cadencia', t => {
+  const car = auto(t), contacto = { ...frente(car), x: 2, y: 0, z: 0, nx: -1, nz: 0 };
+  function observar(hz, wind) {
+    const fx = new RastrosChoque(new Scene());
+    t.after(() => fx.dispose());
+    car.group.position.z = 0;
+    fx.emitir(car, contacto, .95);
+    fx.update(1 / hz, null, wind);
+    car.group.position.z = 2;
+    for (let i = 1; i < hz; i++) fx.update(1 / hz, null, wind);
+    assert.equal(fx.nubes.filter(h => h.visible).length, 7);
+    assert.ok(fx.nubes[6].position.z - fx.nubes[0].position.z > 1);
+    return fx.nubes.filter(h => h.visible).map(h => h.position);
+  }
+  const base = observar(20, { x: -.5, y: 0 });
+  const lento = observar(60, { x: -.5, y: 0 });
+  const opuesto = observar(120, { x: .5, y: 0 });
+  assert.ok(base.every((p, i) => p.distanceTo(lento[i]) < 1e-6));
+  assert.ok(opuesto[0].x - base[0].x > 1);
+});
+
 test('los restos se reciclan, caen al suelo, se congelan en pausa y el vapor se disipa', t => {
   const car = auto(t), scene = new Scene(), fx = new RastrosChoque(scene);
   const contacto = { ...frente(car), x: 2.1, y: 0, z: 0, nx: -1, nz: 0 };
