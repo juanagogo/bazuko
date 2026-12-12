@@ -1,5 +1,6 @@
 // src/systems/StatsSystem.js
 import { DECAY, MENTAL_DECAY_NIGHT, STAT_THRESHOLDS, SURVIVAL_DAMAGE, WITHDRAWAL, XP_PER_LEVEL } from '../utils/constants.js';
+import { alResguardo } from './ExposicionLluvia.js';
 
 /** Necesidades del jugador (0-100, 100 = satisfecha) */
 export const NEEDS = ['hambre', 'sed', 'energia', 'salud', 'higiene', 'animo', 'vicio'];
@@ -60,7 +61,7 @@ export class StatsSystem {
     this.diseaseSystem = ds;
   }
 
-  update(dt, player, diseaseSystem = null, clock = null, talentSystem = null, weather = null) {
+  update(dt, player, diseaseSystem = null, clock = null, talentSystem = null, weather = null, sheltered = null) {
     if (diseaseSystem) this.diseaseSystem = diseaseSystem;
     const ds = diseaseSystem ?? this.diseaseSystem;
     // ===== Efectos agregados de enfermedades =====
@@ -80,7 +81,7 @@ export class StatsSystem {
     if (this.calor > 0) {
       this.calor = Math.max(0, this.calor - dt);
     }
-    const isCold = !!(clock?.isNight && weather?.isRaining) && this.calor <= 0;
+    const isCold = !!(clock?.isNight && weather?.isRaining) && this.calor <= 0 && !(sheltered ?? alResguardo(player));
     this.isFreezing = isCold;
     if (isCold) {
       // El frío nocturno con lluvia cala los huesos y desgasta la energía

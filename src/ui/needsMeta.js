@@ -41,9 +41,10 @@ const URGENCIAS = [
 const AGUANTE = 8; // lo que hay que ganarle al retazo que ya está, para que no vaya y venga entre dos parecidos
 
 /** El estado más urgente de ahora, o null. `previo` es el id del que ya está en pantalla. */
-export function masUrgente(stats, previo = null) {
+export function masUrgente(stats, previo = null, descansando = false) {
   let mejor = null, pesoMejor = 0, pesoPrevio = 0;
   for (const u of URGENCIAS) {
+    if (descansando && u.id === 'energia') continue;
     const peso = u.peso(stats);
     if (u.id === previo) pesoPrevio = peso;
     if (peso > pesoMejor) { pesoMejor = peso; mejor = u; }

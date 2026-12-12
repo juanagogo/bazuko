@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 
 const cache = new Map();
 const loader = new GLTFLoader();
@@ -66,7 +67,7 @@ export async function createImportedModel(kind, { ownMaterials = false } = {}) {
     instance.traverse(object => {
       if (!object.isMesh) return;
       const clone = material => {
-        if (!materials.has(material)) materials.set(material, material.clone());
+        if (!materials.has(material)) materials.set(material, withVisualRandom(() => material.clone()));
         return materials.get(material);
       };
       object.material = Array.isArray(object.material) ? object.material.map(clone) : clone(object.material);

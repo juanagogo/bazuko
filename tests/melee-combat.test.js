@@ -40,7 +40,10 @@ test('el golpe anticipa, conecta al terminar windup y solo entrega un contacto d
   assert.equal(combat.phase, 'windup');
   assert.equal(npc.hits, 0, 'no hay daño antes de extender el brazo');
   const result = combat.update(.01, player, [npc]);
-  assert.deepEqual(result, { target: npc, reward: 300, hits: [{ target: npc, reward: 300 }] });
+  assert.equal(result.target, npc);
+  assert.equal(result.reward, 300);
+  assert.deepEqual(result.hits, [{ target: npc, attacker: player, reward: 300, previousHealth: null, health: null,
+    wasAggressor: false, attackId: combat.attack.id, weapon: 'punos', damage: 12, position: { x: 0, y: 0, z: 1 } }]);
   assert.equal(combat.phase, 'active');
   assert.equal(player.audio.hits, 1);
   assert.equal(player.stats.dinero, 1000, 'el controlador devuelve la recompensa y Player la acredita');
@@ -114,6 +117,19 @@ test('las paredes y vehiculos bloquean el golpe, pero un suelo o tablero encima 
   assert.equal(contact(new MeleeCombat(), player, [npc]).target, npc, 'el anden no bloquea el brazo');
   collisions.dynamicColliders.push({ box: new THREE.Box3(new THREE.Vector3(-1, 0, .4), new THREE.Vector3(1, 2, .6)) });
   assert.equal(contact(new MeleeCombat(), player, [npc]), null, 'un vehiculo interpuesto bloquea el contacto');
+});
+
+test('el golpe del jugador solo conecta si el brazo pasa al lado o por encima del tronco', () => {
+  const collisions = new CollisionSystem();
+  collisions.addFallObstacle(-.25, -.25, .25, .25, 0, 3, .25);
+  for (const [x, y, hits] of [[0, 0, 0], [.45, 0, 1], [0, 4, 1]]) {
+    const player = attacker(), npc = target(x, y, .62);
+    player._lastCollisions = collisions;
+    player.position.set(x, y, -.62);
+    contact(new MeleeCombat(), player, [npc]);
+    assert.equal(npc.hits, hits);
+    assert.equal(player.audio.hits, hits);
+  }
 });
 
 test('el obstaculo de un bus usa su caja orientada y no toda la envolvente diagonal', () => {

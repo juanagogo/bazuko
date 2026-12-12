@@ -40,13 +40,15 @@ export class Maqueta {
   }
 
   /** Suma una geometría pintada de un color; `tono` es cuánto cambia la luz de una cara a otra. */
-  pon(geometry, color, { en = [0, 0, 0], giro = [0, 0, 0], escala = 1, tono = .07, polvo = null } = {}) {
+  pon(geometry, color, { en = [0, 0, 0], giro = [0, 0, 0], escala = 1, tono = .07, polvo = null, conUV = false } = {}) {
     const part = geometry.index ? geometry.toNonIndexed() : geometry;
     if (part !== geometry) geometry.dispose();
     _scale.set(...(Array.isArray(escala) ? escala : [escala, escala, escala]));
     _matrix.compose(_position.set(...en), _quaternion.setFromEuler(_euler.set(...giro)), _scale);
     part.applyMatrix4(_matrix);
-    for (const name of Object.keys(part.attributes)) if (name !== 'position') part.deleteAttribute(name);
+    for (const name of Object.keys(part.attributes)) {
+      if (name !== 'position' && !(conUV && name === 'uv')) part.deleteAttribute(name);
+    }
     part.computeVertexNormals();
     const count = part.attributes.position.count, colors = new Float32Array(count * 3), normals = part.attributes.normal;
     for (let i = 0; i < count; i += 3) {
@@ -100,7 +102,7 @@ export class Maqueta {
    * pinta por punto y no por cuadro, para degradados. `sombra(u, v, y)` oscurece por punto: la mugre de la orilla y
    * la sombra de lo que toca el piso.
    */
-  tela(nu, nv, punto, color, { tono = .09, suave = false, sombra = null } = {}) {
+  tela(nu, nv, punto, color, { tono = .09, suave = false, sombra = null, cubierta = false } = {}) {
     const positions = [], normals = [], colors = [], grid = [];
     for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
       const u = i / nu, v = j / nv, p = punto(u, v);
@@ -127,6 +129,7 @@ export class Maqueta {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    if (cubierta) geometry.userData.rainCover = true;
     this.partes.push(geometry);
     return this;
   }
@@ -144,7 +147,13 @@ export class Maqueta {
   /** Une todo en una geometría y suelta las partes. */
   geometria() {
     const merged = mergeGeometries(this.partes, false);
-    for (const part of this.partes) part.dispose();
+    let start = 0;
+    for (const part of this.partes) {
+      const end = start + part.attributes.position.count;
+      if (part.userData.rainCover) (merged.userData.rainRanges ??= []).push([start, end]);
+      start = end;
+      part.dispose();
+    }
     this.partes = [];
     merged.computeBoundingBox();
     merged.computeBoundingSphere();

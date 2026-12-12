@@ -87,6 +87,11 @@ export class InteractionSystem {
 
   update(dt, input, clock) {
     this.stealPrompt = null;
+    if (this.bench?.active) {
+      this.currentTarget = this.bench;
+      this.currentTargetType = 'bench';
+      return;
+    }
     // Encontrar target más cercano
     let nearest = null;
     let nearestType = null;
@@ -97,8 +102,11 @@ export class InteractionSystem {
     for (const t of this.targets) {
       // Un carro sin nada que robar ni limpiar no da aviso ni le quita el turno a lo que tenga al lado.
       if (t.stealable === false && !t.cleanable) continue;
-      if (rebuscando && (typeof t.steal === 'function' || typeof t.cleanWindshield === 'function')) continue;
-      // Un carro se alcanza también desde sus espejos; lo demás, desde su centro.
+      const car = typeof t.steal === 'function' || typeof t.cleanWindshield === 'function';
+      // Al bajarse del propio carro sigue disponible Y para volver a subir.
+      // Se liberan E y Q para la gente, los negocios y los objetos cercanos.
+      if (car && (rebuscando || this.isOwnCar?.(t))) continue;
+      // En algunos destinos cuentan también los espejos o el punto de atención.
       const d = t.interactDistance?.(this.player.position) ?? t.position.distanceTo(this.player.position);
       if (d < nearestDist) {
         nearestDist = d;
@@ -106,6 +114,7 @@ export class InteractionSystem {
         // Determinar tipo por `kind` o por métodos disponibles
         if (t.kind === 'shop') nearestType = 'shop';
         else if (t.kind === 'comedor') nearestType = 'comedor';
+        else if (t.kind === 'plazaStall') nearestType = 'plazaStall';
         else if (t.kind === 'cambuche') nearestType = 'cambuche';
         else if (t.kind === 'dog') nearestType = 'dog';
         else if (t.kind === 'cart') nearestType = 'cart';
@@ -118,13 +127,18 @@ export class InteractionSystem {
         else if (t.kind === 'hogar') nearestType = 'hogar';
         else if (t.kind === 'transit') nearestType = 'transit';
         else if (typeof t.harvest === 'function') nearestType = 'pickup';
-        else if (typeof t.steal === 'function' || typeof t.cleanWindshield === 'function') nearestType = 'car';
+        else if (car) nearestType = 'car';
         else if (typeof t.sellSubstances === 'function') nearestType = 'dealer';
         else if (t instanceof Object && typeof t.sell === 'function') nearestType = 'sell';
       }
     }
+    if (this.bench && this.bench.distance(this.player.position) < nearestDist) {
+      nearest = this.bench;
+      nearestType = 'bench';
+    }
     // Con una persona más cerca que el carro, el aviso y la E son del cosquilleo. Basura, tiendas y demás conservan su turno.
     if ((nearestType === 'car' || nearestType === 'dog') && this.personCloserThan?.(nearestDist)) nearest = nearestType = null;
+    if (nearestType === 'plazaStall' && this.currentTarget !== nearest) this.plazaFavor?.greet();
     this.currentTarget = nearest;
     this.currentTargetType = nearestType;
 
@@ -174,7 +188,11 @@ export class InteractionSystem {
           window.dispatchEvent(new CustomEvent('open-shop', { detail: { target: nearest } }));
           break;
         case 'comedor':
-          window.dispatchEvent(new CustomEvent('open-comedor'));
+          if (this.plazaFavor?.canDeliver()) this.plazaFavor.deliver();
+          else window.dispatchEvent(new CustomEvent('open-comedor'));
+          break;
+        case 'plazaStall':
+          this.plazaFavor?.atStall();
           break;
         case 'cambuche':
           window.dispatchEvent(new CustomEvent('open-cambuche'));
@@ -197,6 +215,9 @@ export class InteractionSystem {
         case 'dog':
           this._interactDog(nearest);
           break;
+        case 'bench':
+          nearest.sit();
+          return;
         case 'cart':
           nearest.toggleGrab(this.player, this.inventory);
           break;
@@ -233,6 +254,9 @@ export class InteractionSystem {
     // === Q en la fogata: compartir comida; Q en la pila: llenar la botella ===
     if (nearestType === 'fireBarrel' && input.consumePress('KeyQ')) this.street?.shareFood();
     if (nearestType === 'pila' && input.consumePress('KeyQ')) this.street?.fillBottle('pila');
+    if (nearestType === 'comedor' && this.plazaFavor?.atDeliveryCounter() && input.consumePress('KeyQ')) {
+      window.dispatchEvent(new CustomEvent('open-comedor'));
+    }
 
     // === Comprar producto / Abrir tienda del dealer (Q) ===
     if (nearestType === 'dealer' && input.consumePress('KeyQ')) {
@@ -279,7 +303,7 @@ export class InteractionSystem {
         detail: { text: 'Le pedí a El Chato que cuidara el cambuche. De noche espanta a los ladrones.', type: 'info' }
       }));
     } else {
-      if (!dog.pet()) return;
+      if (!dog.pet(this.player)) return;
       this.stats.saludMental = Math.min(100, this.stats.saludMental + 5);
       window.dispatchEvent(new CustomEvent('dog-interacted', { detail: { action: 'pet' } }));
       window.dispatchEvent(new CustomEvent('toast', {
@@ -389,8 +413,9 @@ export class InteractionSystem {
     const result = target.steal(caughtMult);
     if (!result) return;
     if (result.items.includes('retrovisor')) {
-      if (target.traffic) this.audio?.playMovingTheft?.(target);
-      else this.audio?.playCarAlarm?.(target);
+      if (target.traffic) {
+        if (target.driverAvailable !== false) this.audio?.playMovingTheft?.(target);
+      } else this.audio?.playCarAlarm?.(target);
       // El juego decide si el conductor del carro en circulación se baja a perseguirte.
       window.dispatchEvent(new CustomEvent('mirror-stolen', { detail: { car: target } }));
     }
@@ -413,7 +438,8 @@ export class InteractionSystem {
       return;
     }
 
-    if (result.caught) {
+    const caught = result.caught && target.driverAvailable !== false;
+    if (caught) {
       this.stats.salud = Math.max(0, this.stats.salud - STEAL_CAUGHT_PENALTY);
       this.stats.danoPor = 'pelea';
       this.stats.dinero = Math.max(0, this.stats.dinero - STEAL_CAUGHT_MONEY);
@@ -424,7 +450,7 @@ export class InteractionSystem {
     }
 
     window.dispatchEvent(new CustomEvent('steal', {
-      detail: { added, caught: result.caught, police: false, chase: false }
+      detail: { added, caught, police: false, chase: false }
     }));
   }
 
@@ -570,8 +596,9 @@ export class InteractionSystem {
       return;
     }
 
-    // Verificar si hay peatones a menos de 7 metros
+    // Solo quien está despierto y consciente puede contestar.
     const nearbyPedestrians = (this.pedestrians ?? []).filter(npc => {
+      if (npc._disposed || npc.koState || npc.stance === 'dormido') return false;
       const pos = npc.position ?? npc.group?.position;
       return pos && pos.distanceTo(this.player.position) <= 7.0;
     });
@@ -603,7 +630,7 @@ export class InteractionSystem {
       this.stats.animo = Math.max(0, this.stats.animo - 2);
       this.audio?.play('empty');
       for (const npc of nearbyPedestrians) {
-        if (!npc.isVendor && !npc.koState && typeof npc._fleeFrom === 'function') {
+        if (!npc.isVendor && typeof npc._fleeFrom === 'function') {
           npc._fleeFrom(this.player.position);
           npc.fleeTimer = 4.0;
         }

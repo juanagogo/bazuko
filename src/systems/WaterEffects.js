@@ -83,15 +83,20 @@ export class WaterEffects {
   _splash(position, surfaceY, intensity) {
     this._ring(position.x, surfaceY, position.z, intensity, .25);
     this._ring(position.x, surfaceY + .003, position.z, intensity * .65, .5);
+    this.spray(position.x, surfaceY, position.z, intensity);
+  }
+
+  /** Gotas del mismo depósito para el lago y el agua que la rueda lanza hacia su costado. */
+  spray(x, surfaceY, z, intensity, pushX = 0, pushZ = 0) {
     const count = Math.round(8 + intensity * 24);
     for (let i = 0; i < count; i++) {
       const drop = this.dropPool[this._dropIndex++ % DROPS];
       const angle = i * 2.39996323, spread = .35 + (i % 7) / 7;
       drop.active = true; drop.age = 0; drop.life = .35 + intensity * .35;
-      drop.x = position.x + Math.cos(angle) * .18; drop.y = surfaceY + .04;
-      drop.z = position.z + Math.sin(angle) * .18;
-      drop.vx = Math.cos(angle) * spread * (1 + intensity);
-      drop.vz = Math.sin(angle) * spread * (1 + intensity);
+      drop.x = x + Math.cos(angle) * .18; drop.y = surfaceY + .04;
+      drop.z = z + Math.sin(angle) * .18;
+      drop.vx = Math.cos(angle) * spread * (1 + intensity) + pushX;
+      drop.vz = Math.sin(angle) * spread * (1 + intensity) + pushZ;
       drop.vy = .7 + intensity * 2 + spread * .4;
       drop.floor = surfaceY; drop.size = .045 + intensity * .045;
     }
@@ -102,7 +107,8 @@ export class WaterEffects {
     dt = Math.max(0, Math.min(.1, Number.isFinite(dt) ? dt : 0));
     if (dt === 0) return;
     const inWater = !!water?.inWater && Number.isFinite(water.surfaceY) && !!player?.position;
-    if (inWater && !this._wasInWater) {
+    // Un salto corto puede sacar y volver a meter los pies entre dos cuadros de vadeo.
+    if (inWater && (!this._wasInWater || (water.exited && water.entered))) {
       this._splash(player.position, water.surfaceY, THREE.MathUtils.clamp(water.entryIntensity ?? .2, .1, 1));
     }
     if (inWater && player.speed > .15) {

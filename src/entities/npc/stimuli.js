@@ -37,6 +37,7 @@ export class StimulusBus {
     this.count = 0; // estímulos emitidos desde el principio: el número del siguiente
     this.kind = new Array(CAPACITY).fill(null);
     this.x = new Float32Array(CAPACITY);
+    this.y = new Float32Array(CAPACITY);
     this.z = new Float32Array(CAPACITY);
     this.radius = new Float32Array(CAPACITY);
     this.intensity = new Float32Array(CAPACITY);
@@ -46,7 +47,7 @@ export class StimulusBus {
     // `slots` y `slots2`: los puestos tomados de cada fila del corrillo (awareness.js); `outMask`, `outX` y `outZ`: los
     // de quienes miran desde el anillo de afuera, cada uno donde quedó; `born`: cuándo empezó; `hits`: cuántos
     // estímulos lleva (un golpe suelto no es todavía una pelea).
-    this.scenes = Array.from({ length: SCENES }, () => ({ kind: null, x: 0, z: 0, until: -Infinity, origin: null, slots: 0, slots2: 0,
+    this.scenes = Array.from({ length: SCENES }, () => ({ kind: null, x: 0, y: NaN, z: 0, until: -Infinity, origin: null, slots: 0, slots2: 0,
       outMask: 0, outX: new Float32Array(OUTER), outZ: new Float32Array(OUTER), watchers: 0, id: 0, born: 0, hits: 0 }));
     this._sceneIds = 0;
   }
@@ -55,17 +56,17 @@ export class StimulusBus {
    * Deja un estímulo. `radio`: hasta dónde llega (m; 0 = el de su tipo). `intensidad`: 0..1. `origen`: quién lo
    * causó (el agente del jugador, un NPC, un carro) o null. `time`: el reloj de las mentes.
    */
-  emit(tipo, x, z, radio, intensidad, origen, time) {
+  emit(tipo, x, z, radio, intensidad, origen, time, y = NaN) {
     const spec = STIMULI[tipo];
     if (!spec) return -1;
     const id = this.count++, i = id % CAPACITY;
     this.kind[i] = tipo;
-    this.x[i] = x; this.z[i] = z;
+    this.x[i] = x; this.y[i] = y; this.z[i] = z;
     this.radius[i] = radio || Math.max(spec.sound, 16);
     this.intensity[i] = intensidad;
     this.born[i] = time;
     this.origin[i] = origen ?? null;
-    if (spec.scene) this._scene(tipo, x, z, time + spec.scene, origen, time);
+    if (spec.scene && (tipo !== 'choque' || intensidad >= .45)) this._scene(tipo, x, z, time + spec.scene, origen, time, y);
     return id;
   }
 
@@ -81,10 +82,13 @@ export class StimulusBus {
 
   slot(id) { return id % CAPACITY; }
 
-  _scene(kind, x, z, until, origin, time) {
+  _scene(kind, x, z, until, origin, time, y) {
     // La misma escena si sigue viva y es cerca: se alarga y se corre con quien pelea.
     for (const scene of this.scenes) {
       if (!scene.kind || scene.until < time || hypot(scene.x - x, scene.z - z) > SCENE_MERGE) continue;
+      // Un choque junto a una pelea no convierte el accidente en otra agresión ni mueve a sus testigos.
+      if ((scene.kind === 'choque') !== (kind === 'choque') || Math.abs(scene.y - y) > 1.5) continue;
+      if (Number.isFinite(y)) scene.y = y;
       scene.x = x; scene.z = z; scene.until = Math.max(scene.until, until); scene.hits++;
       if (origin) scene.origin = origin;
       return scene;
@@ -92,16 +96,16 @@ export class StimulusBus {
     // Una nueva, en el puesto de la que se acaba primero (o ya se acabó).
     let scene = this.scenes[0];
     for (const other of this.scenes) if (other.until < scene.until) scene = other;
-    scene.kind = kind; scene.x = x; scene.z = z; scene.until = until; scene.origin = origin ?? null;
+    scene.kind = kind; scene.x = x; scene.y = y; scene.z = z; scene.until = until; scene.origin = origin ?? null;
     scene.slots = 0; scene.slots2 = 0; scene.outMask = 0; scene.watchers = 0; scene.id = ++this._sceneIds; scene.born = time; scene.hits = 1;
     return scene;
   }
 
   /** La escena vigente más cercana a (x, z) dentro de `reach` m, o null. */
-  sceneNear(x, z, reach, time) {
+  sceneNear(x, z, reach, time, y = NaN) {
     let best = null, bestD = reach;
     for (const scene of this.scenes) {
-      if (!scene.kind || scene.until < time) continue;
+      if (!scene.kind || scene.until < time || Math.abs(scene.y - y) > 1.5) continue;
       const d = hypot(scene.x - x, scene.z - z);
       if (d < bestD) { bestD = d; best = scene; }
     }

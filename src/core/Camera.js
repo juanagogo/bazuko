@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { GRAPHICS_PROFILES } from './GraphicsQuality.js';
+import { CameraDeck } from './cameraDeck.js';
+import { DriverCamera, hasCabin } from './DriverCamera.js';
+import { wallDistance } from './cameraWalls.js';
 import { criticalSpring, followSpring, snapSpring, spring } from '../character/springs.js';
 import { hardDip, hardLanding, landingDepth, landingDrop, smoothstep } from '../character/jumpMotion.js';
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
 
 // Brazo de cámara con el que el cuerpo tapa la vista; al salir pide más, para que no parpadee en el límite.
 const INSIDE_BODY_IN = .75, INSIDE_BODY_OUT = 1;
+// Distancia al cielo raso y franja exterior para recuperar la inclinación al dejar una cubierta.
+const CEILING_CLEARANCE = .22, CEILING_APPROACH = 1.75;
+const COVER_MARGIN = .14, COVER_MIN_ARM = INSIDE_BODY_OUT + .08;
 // Altura: subiendo sigue solo parte del salto y con algo de retardo; cayendo rápido, todo el cuerpo y como
 // mucho `maxFallLag` por encima; al aterrizar baja unos centímetros (de 6 a 8 en un golpe fuerte). Al caer al
 // agua frena `waterBrake` s con el resorte de las caídas.
@@ -15,9 +22,6 @@ export const CAMERA_HEIGHT = Object.freeze({
 });
 // Subpaso del resorte en el aire (s): el retraso no cambia con los FPS.
 const CAMERA_SUBSTEP = 1 / 240;
-// Una sola consulta (como PsychosisSystem): pedirla cada cuadro crearía un objeto por cuadro.
-let motionQuery;
-const reducedMotion = () => (motionQuery ??= globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') ?? { matches: false }).matches;
 
 // Temblor por trauma: los golpes suman trauma (0–1) y el temblor crece con su cuadrado, así uno leve casi no se nota.
 const TRAUMA_DECAY = 1.3;                 // trauma que se pierde por segundo: un golpe fuerte dura ~0,35 s
@@ -25,9 +29,6 @@ const TRAUMA_DECAY = 1.3;                 // trauma que se pierde por segundo: u
 const SHAKE_MAX = { yaw: .095, pitch: .07125, roll: .095 }; // radianes con trauma 1
 // Ruido suave y determinista: suma de senos con frecuencias que no se repiten pronto.
 const shakeNoise = (t, seed) => (Math.sin(t * 1.0 + seed) + Math.sin(t * 2.31 + seed * 1.7) * .5 + Math.sin(t * 4.17 + seed * 2.9) * .25) / 1.75;
-// Movimiento reducido del sistema: una sola consulta, no una por golpe.
-let shakeMotionQuery;
-const prefersCalm = () => (shakeMotionQuery ??= globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') ?? { matches: false }).matches;
 
 export class CameraRig {
   constructor(scene, canvas) {
@@ -43,6 +44,10 @@ export class CameraRig {
     this.yaw = -Math.PI / 2; // Mira a lo largo de la calle al comenzar.
     this.pitch = 0.22;
     this.distance = 5.5;
+    this._arm = spring();
+    this._sweep = 0;
+    this._deck = new CameraDeck();
+    this._driver = new DriverCamera();
     this._look = new THREE.Vector3();
     this._desired = new THREE.Vector3();
     this._direction = new THREE.Vector3();
@@ -93,7 +98,7 @@ export class CameraRig {
 
   /** Suma trauma (0–1). El temblor decae solo y no mueve la posición: no atraviesa paredes. */
   addTrauma(amount = 0) {
-    if (!this.shakeEnabled || (this.reducedMotion ?? prefersCalm()) || !Number.isFinite(amount) || amount <= 0) return this.trauma;
+    if (!this.shakeEnabled || (this.reducedMotion ?? prefiereMovimientoReducido()) || !Number.isFinite(amount) || amount <= 0) return this.trauma;
     this.trauma = Math.min(1, this.trauma + amount);
     return this.trauma;
   }
@@ -104,6 +109,7 @@ export class CameraRig {
    */
   _applyShake(dt) {
     if (this.trauma <= 0) return;
+    if (this.reducedMotion ?? prefiereMovimientoReducido()) { this.trauma = 0; return; }
     // Se resta antes de tomar el ruido: así el pico no depende de las imágenes por segundo.
     this.trauma = Math.max(0, this.trauma - TRAUMA_DECAY * dt);
     this._shakeTime += dt * 28;
@@ -113,14 +119,18 @@ export class CameraRig {
     this.camera.rotateZ(SHAKE_MAX.roll * shake * shakeNoise(this._shakeTime, 4.6));
   }
 
-  toggle(facing = 0) {
-    this.mode = this.mode === 'third-person' ? 'isometric' : 'third-person';
+  toggle(facing = 0, cabin = false) {
+    // La cabina es temporal. El próximo arranque y la vista a pie conservan la preferencia exterior.
+    if (this.mode === 'third-person' && cabin) this.mode = 'driver';
+    else this.mode = this.mode === 'isometric' ? 'third-person' : 'isometric';
     // Al entrar, la cámara queda detrás de la dirección del personaje (+Z local).
     if (this.mode === 'third-person') this.yaw = facing + Math.PI;
     this.camera.userData.cameraMode = this.mode;
     this._snap = true;
     this.releaseControls();
-    try { localStorage.setItem('bazuko.camera', this.mode); } catch { /* sin almacenamiento */ }
+    if (this.mode !== 'driver') {
+      try { localStorage.setItem('bazuko.camera', this.mode); } catch { /* sin almacenamiento */ }
+    }
     return this.mode;
   }
 
@@ -132,12 +142,14 @@ export class CameraRig {
   }
 
   orbit(dx, dy) {
+    if (this.mode === 'driver') return this._driver.orbit(dx, dy);
     this.yaw -= dx * 0.005;
     this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.005, 0.05, 0.65);
     this._targetRoll = THREE.MathUtils.clamp(-dx * 0.0004, -0.022, 0.022);
   }
 
   zoom(delta) {
+    if (this.mode === 'driver') return this._driver.zoomBy(delta);
     this.distance = THREE.MathUtils.clamp(this.distance + delta * 0.005, 2.5, 9);
   }
 
@@ -157,7 +169,7 @@ export class CameraRig {
 
   _bindControls(canvas) {
     this.canvas = canvas;
-    const active = () => this.mode === 'third-person' && (this.canControl?.() ?? true);
+    const active = () => this.mode !== 'isometric' && (this.canControl?.() ?? true);
     canvas.addEventListener('contextmenu', (e) => { if (active()) e.preventDefault(); });
 
     canvas.addEventListener('pointerdown', (e) => {
@@ -238,7 +250,8 @@ export class CameraRig {
   }
 
   updateControls(dt, input) {
-    if (this.mode !== 'third-person' || !(this.canControl?.() ?? true)) return;
+    if (this.mode === 'isometric' || !(this.canControl?.() ?? true)) return;
+    if (this.mode === 'driver') this._driver.rear = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
     const look = input.look ?? { x: 0, y: 0 };
     this.orbit(
       ((input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0) + look.x) * dt * 250,
@@ -278,7 +291,7 @@ export class CameraRig {
     const landed = !airborne && this._wasAirborne;
     const y0 = this._lastY;
     this._lastY = y;
-    const calm = this.reducedMotion ?? reducedMotion(); // la preferencia del sistema, salvo que se fije aquí
+    const calm = this.reducedMotion ?? prefiereMovimientoReducido(); // la preferencia del sistema, salvo que se fije aquí
     let height;
     if (!airborne && !landed && motion.swimming && this._brake > 0) {
       // Sigue frenando del chapuzón.
@@ -360,21 +373,137 @@ export class CameraRig {
     return dt > brake ? criticalSpring(h, y, CAMERA_HEIGHT.groundOmega, dt - brake) : h.x;
   }
 
-  follow(targetPos, dt = 1 / 60, collisions = null, speed = 0, isRunning = false, motion = null) {
-    // 1. FOV dinámico al correr
+  _pitchBelowCeilings(target, collisions, dx, dz) {
+    const ceilings = collisions?.cameraCeilings;
+    if (!ceilings?.size) return this.pitch;
+    let pitch = this.pitch;
+    const { x, z } = this._look, endX = x + dx * this.distance, endZ = z + dz * this.distance;
+    roofs: for (const { min, max } of ceilings) {
+      if (target.y >= max.y) continue;
+      const rise = max.y - CEILING_CLEARANCE - this._look.y;
+      if (rise >= this.distance * Math.sin(pitch)) continue;
+      const outside = Math.max(min.x - x, x - max.x, min.z - z, z - max.z, 0);
+      if (outside >= this.distance + CEILING_APPROACH) continue;
+      const limit = Math.asin(THREE.MathUtils.clamp(rise / this.distance, -1, 1));
+      const influence = 1 - smoothstep(0, CEILING_APPROACH, outside);
+      pitch = Math.min(pitch, THREE.MathUtils.lerp(this.pitch, limit, influence));
+      if (!outside || rise < 0) continue;
+      // Si la cubierta tiene volumen propio (las lonas del mercado),
+      // _distanceBeforeCovers ya resuelve los bordes y sus faldones.
+      if (collisions.cameraOccluders?.size) {
+        for (const { box } of collisions.cameraOccluders) {
+          if (box.min.y === max.y && box.min.x === min.x && box.max.x === max.x &&
+              box.min.z === min.z && box.max.z === max.z) continue roofs;
+        }
+      }
+      // Al salir de espaldas, el foco ya está a cielo abierto y la cámara
+      // puede seguir dentro. Medir también el tramo bajo la cubierta.
+      const offset = Math.abs((min.x + max.x - 2 * x) * dz - (min.z + max.z - 2 * z) * dx);
+      const width = Math.abs(dz) * (max.x - min.x) + Math.abs(dx) * (max.z - min.z);
+      const gap = Math.max(min.x - Math.max(x, endX), Math.min(x, endX) - max.x,
+        min.z - Math.max(z, endZ), Math.min(z, endZ) - max.z,
+        (offset - width) / (2 * (Math.abs(dx) + Math.abs(dz))), 0);
+      if (gap >= CEILING_APPROACH) continue;
+      const pad = Math.max(gap, CEILING_CLEARANCE);
+      const end = Math.min(dx ? ((dx > 0 ? max.x + pad : min.x - pad) - x) / dx : Infinity,
+        dz ? ((dz > 0 ? max.z + pad : min.z - pad) - z) / dz : Infinity);
+      const safe = Math.max(limit, Math.atan2(rise, end));
+      pitch = Math.min(pitch, THREE.MathUtils.lerp(safe, this.pitch, smoothstep(CEILING_CLEARANCE, CEILING_APPROACH, gap)));
+    }
+    return pitch;
+  }
+
+  _cameraOcclusionAt(box, padding) {
+    const volume = this._box.copy(box).expandByScalar(COVER_MARGIN);
+    volume.min.x -= padding; volume.min.z -= padding;
+    volume.max.x += padding; volume.max.z += padding;
+    if (volume.containsPoint(this._look)) return Infinity;
+    const hit = this._ray.intersectBox(volume, this._hit);
+    return hit ? this._look.distanceTo(hit) : Infinity;
+  }
+
+  _distanceBeforeCovers(distance, covers) {
+    if (!covers?.size) return distance;
+    let visible = distance;
+    const { x, z } = this._look;
+    for (const { box, approach, minimumArm = COVER_MIN_ARM } of covers) {
+      const outside = Math.max(box.min.x - x, x - box.max.x, box.min.z - z, z - box.max.z, 0);
+      if (outside > distance + COVER_MARGIN + approach) continue;
+      // Cada pieza deja margen para mantener visible al jugador. Las paredes sólidas conservan su distancia.
+      const minimum = Math.min(distance, Math.max(minimumArm, INSIDE_BODY_IN));
+      const hit = this._cameraOcclusionAt(box, 0);
+      if (hit < distance) {
+        visible = Math.min(visible, Math.max(minimum, hit - .05));
+        continue;
+      }
+      let grazing = this._cameraOcclusionAt(box, approach);
+      if (grazing >= distance) continue;
+      // Al girar, empieza a recoger el brazo antes de alcanzar el borde de la lona.
+      // La distancia converge al punto de contacto al desaparecer la holgura lateral.
+      let low = 0, high = approach;
+      for (let i = 0; i < 6; i++) {
+        const middle = (low + high) / 2, next = this._cameraOcclusionAt(box, middle);
+        if (next >= distance) low = middle;
+        else { high = middle; grazing = next; }
+      }
+      const influence = 1 - smoothstep(0, approach, high);
+      visible = Math.min(visible, Math.max(minimum, THREE.MathUtils.lerp(distance, grazing - .05, influence)));
+    }
+    return visible;
+  }
+
+  // En tercera persona, proyectar el impulso sobre los ejes de la vista.
+  // Solo gira la cámara al final del cuadro, sin alterar su brazo ni el ratón.
+  _reboteCarro({ nx, nz, t, fuerza }) {
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const rebote = fuerza * Math.sin(20 * t) * Math.exp(-8 * t);
+    this.camera.rotateX(-.026 * (nx * s + nz * c) * rebote);
+    this.camera.rotateZ(.021 * (nx * c - nz * s) * rebote);
+  }
+
+  follow(targetPos, dt = 1 / 60, collisions = null, speed = 0, isRunning = false, motion = null, manejo = null) {
+    const calm = this.reducedMotion ?? prefiereMovimientoReducido();
+    if (this.mode === 'driver') {
+      if (hasCabin(manejo)) {
+        this.yaw = this._driver.follow(this.camera, manejo, dt, calm, this._drag);
+        this.insideBody = false;
+        if (dt > 0) this._applyShake(dt);
+        this.camera.updateMatrixWorld();
+        this._snap = false;
+        return;
+      }
+      // Al bajarse, ser detenido o perder el carro, la cámara deja libre la vista de la puerta.
+      this.mode = this.camera.userData.cameraMode = 'third-person';
+      this._snap = true;
+      this.cancelDrag();
+    }
+    this._driver.restore(this.camera, this.baseFov);
+    // Al volante el encuadre se abre con la velocidad real. Shift y las
+    // pisadas del jugador solo tienen sentido a pie.
+    const vistaDinamica = manejo && this.mode === 'third-person' && !calm;
+    if (manejo || calm || this._snap) this._bobAmount = 0;
+    if (calm || this._snap) this.roll = this._targetRoll = 0;
     if (this.mode === 'third-person' && dt > 0) {
-      const wantFov = (isRunning && speed > 2.5) ? 61 : this.baseFov;
-      if (Math.abs(this.camera.fov - wantFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, wantFov, 1 - Math.exp(-6 * dt));
+      let wantFov = !calm && !manejo && isRunning && speed > 2.5 ? 61 : this.baseFov;
+      if (vistaDinamica) wantFov += 4 * smoothstep(4, 15, Math.hypot(manejo.speed ?? speed, manejo.velocidadLateral ?? 0));
+      if (this.camera.fov !== wantFov) {
+        const ajustar = Math.abs(this.camera.fov - wantFov) <= .05 || calm;
+        this.camera.fov = ajustar ? wantFov : THREE.MathUtils.lerp(this.camera.fov, wantFov, 1 - Math.exp(-6 * dt));
         this.camera.updateProjectionMatrix();
       }
     } else if (this.camera.fov !== this.baseFov) {
       this.camera.fov = this.baseFov;
       this.camera.updateProjectionMatrix();
     }
+    const lastX = this._look.x, lastZ = this._look.z;
     this._look.copy(targetPos).add(this.lookOffset);
     this._look.y = this.followHeight(targetPos.y, dt, motion) + this.lookOffset.y;
-    if (this.mode === 'third-person' && dt > 0 && speed > 0.4) {
+    // Al sentarse baja el punto de mira, sin mover el suelo usado por las colisiones.
+    if (this.mode === 'third-person' && !manejo && motion?.benchWeight) this._look.y -= .43 * motion.benchWeight;
+    if (this.mode === 'third-person' && !manejo && motion?.espacioLibre < 1.92) {
+      this._look.y -= (1.92 - motion.espacioLibre) * .88;
+    }
+    if (!calm && !manejo && this.mode === 'third-person' && dt > 0 && speed > 0.4) {
       this._bobTime += dt * (isRunning ? 13 : 8.5);
       const targetBob = isRunning ? 0.038 : 0.018;
       this._bobAmount = THREE.MathUtils.lerp(this._bobAmount, targetBob, 1 - Math.exp(-6 * dt));
@@ -388,27 +517,35 @@ export class CameraRig {
       if (this._snap) this.camera.position.copy(this._desired);
       else this.camera.position.lerp(this._desired, 1 - Math.exp(-this.lerpSpeed * dt));
     } else {
-      this._direction.set(
-        Math.sin(this.yaw) * Math.cos(this.pitch),
-        Math.sin(this.pitch),
-        Math.cos(this.yaw) * Math.cos(this.pitch)
-      );
-      // Acorta el brazo de cámara antes de una pared; el margen protege el plano cercano.
+      const dx = Math.sin(this.yaw), dz = Math.cos(this.yaw);
+      const patio = motion?.cambuche || 0;
+      const ceiling = this._pitchBelowCeilings(targetPos, collisions, dx, dz) * (1 - .68 * patio);
+      // Proteger también las esquinas del plano cercano en monitores ultrapanorámicos.
+      const half = Math.tan(this.camera.fov * Math.PI / 360);
+      const margin = Math.max(.2, this.camera.near * Math.sqrt(1 + half * half * (1 + this.camera.aspect ** 2)));
+      const brazo = THREE.MathUtils.lerp(this.distance, Math.min(2.25, this.distance), patio);
+      const reach = this._deck.limit(this.world?.active, this._look, dx, dz, brazo, ceiling, margin);
+      const pitch = this._deck.pitch, horizontal = Math.cos(pitch);
+      // Anticipar solo el barrido lateral. Ir recto por un pasillo estrecho
+      // no debe hacer que la vista se acerque por cada columna a los lados.
+      const side = (this._look.x - lastX) * dz - (this._look.z - lastZ) * dx;
+      const turn = dx * this._direction.z - dz * this._direction.x;
+      const sweep = this._snap || !(dt > 0) ? 0 : Math.abs(side + turn * reach * .5) / dt;
+      const approach = this._snap || !(dt > 0) ? 0 :
+        THREE.MathUtils.lerp(this._sweep, Math.min(reach * .45, sweep * .42), 1 - Math.exp(-18 * dt));
+      this._sweep = approach;
+      this._direction.set(dx * horizontal, Math.sin(pitch), dz * horizontal);
       this._ray.set(this._look, this._direction);
-      let distance = this.distance;
-      const endX = this._look.x + this._direction.x * distance, endZ = this._look.z + this._direction.z * distance;
-      const candidates = collisions?.queryStatic?.(Math.min(this._look.x, endX) - .2, Math.min(this._look.z, endZ) - .2,
-        Math.max(this._look.x, endX) + .2, Math.max(this._look.z, endZ) + .2) ?? collisions?.colliders ?? [];
-      for (const { box } of candidates) {
-        this._box.copy(box).expandByScalar(0.2);
-        if (this._box.containsPoint(this._look)) { distance = 0; break; }
-        if (this._ray.intersectBox(this._box, this._hit)) {
-          distance = Math.min(distance, Math.max(0, this._look.distanceTo(this._hit) - 0.05));
-        }
+      let distance = wallDistance(this._look, this._direction, reach, margin, Math.max(.35, approach), collisions, patio);
+      distance = this._distanceBeforeCovers(distance, collisions?.cameraOccluders);
+      // Al despejarse la vista, recuperar desde reposo. La respuesta del resorte
+      // es la misma a cada frecuencia y nunca puede rebasar un nuevo obstáculo.
+      if (!this._snap && distance > this._armDistance) {
+        this._arm.x = this._armDistance;
+        criticalSpring(this._arm, distance, 12, dt);
       }
-      // Se acerca de inmediato ante obstáculos y vuelve suavemente al alejarse.
-      if (this._snap || distance < this._armDistance) this._armDistance = distance;
-      else this._armDistance = THREE.MathUtils.lerp(this._armDistance, distance, 1 - Math.exp(-8 * dt));
+      if (this._snap || this._arm.x >= distance) snapSpring(this._arm, distance);
+      this._armDistance = this._arm.x;
       this.camera.position.copy(this._look).addScaledVector(this._direction, this._armDistance);
     }
     this.insideBody = this.mode === 'third-person' && this._armDistance < (this.insideBody ? INSIDE_BODY_OUT : INSIDE_BODY_IN);
@@ -421,6 +558,7 @@ export class CameraRig {
       this.roll = THREE.MathUtils.lerp(this.roll, this._targetRoll, 1 - Math.exp(-12 * dt));
       this.camera.rotation.z = this.roll;
     }
+    if (dt > 0 && vistaDinamica && this.shakeEnabled && manejo.impulsoVista) this._reboteCarro(manejo.impulsoVista);
     if (dt > 0) this._applyShake(dt);
     this.camera.updateMatrixWorld();
     this._snap = false;
