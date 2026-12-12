@@ -788,6 +788,7 @@ export class StreetMinds {
     this.sight = sightRange();
     this.reportAt = -Infinity;
     this.greetAfter = 0;
+    this.splashAfter = 0;
     this.addressingPlayer = null;
     this.benchNeighbor = null;
     this._sirenAt = -Infinity;

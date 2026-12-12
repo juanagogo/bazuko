@@ -196,6 +196,32 @@ export class Cambuche {
     // La luz de adentro es la de la vela, y solo se nota si hay paredes que la encierren.
     const assembled = !!this.model && STRUCTURE.every((id) => built[id]);
     this._conLuz = !!built.vela && (assembled || !!built.paredes);
+    this.refreshRainCover();
+  }
+
+  /** Solo el cambuche del mundo se conecta a la lluvia, nunca su vista previa. */
+  bindRainCover(cover) {
+    this._releaseRain?.();
+    this._releaseRain = null;
+    this._rainRoof = null;
+    this._rainCover = cover;
+    this.refreshRainCover();
+  }
+
+  refreshRainCover() {
+    if (!this._rainCover) return;
+    const imported = !!this.model?.visible;
+    const roof = imported ? this.model : this.pieces.techo.visible ? this.pieces.techo : null;
+    if (roof) this.group.updateWorldMatrix(true, false);
+    if (roof === this._rainRoof && (!roof || this._rainMatrix.equals(this.group.matrixWorld))) return;
+    this._releaseRain?.();
+    this._rainRoof = roof;
+    if (roof) (this._rainMatrix ??= new THREE.Matrix4()).copy(this.group.matrixWorld);
+    // El GLB es una sola malla. La franja baja trae el piso, los bultos y
+    // la cama. Del modelo solo proyectamos la parte alta y el alero añadido.
+    this._releaseRain = imported
+      ? this._rainCover.attach([this.encima], this.model, this.group.matrixWorld.elements[13] + 1.1)
+      : roof ? this._rainCover.attach([roof]) : null;
   }
 
   update(dt) {
@@ -222,6 +248,7 @@ export class Cambuche {
 
   dispose() {
     this._disposed = true;
+    this.bindRainCover(null);
     if (this.model) disposeImportedInstance(this.model);
     this.scene.remove(this.group);
     this.group.traverse((o) => {

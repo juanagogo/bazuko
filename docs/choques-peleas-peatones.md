@@ -51,6 +51,22 @@ En una prueba a 60 Hz frente al Portal, nuestro sedán iba a 12 m/s y el de adel
 
 ![El capó del sedán rojo y el baúl del blanco a una décima de segundo del inicio del ensayo](images/reacciones/alcance.webp)
 
+## Salpicaduras en La Candelaria
+
+Mira la cuneta cuando llueve. Una rueda que pisa un charco levanta agua hacia el andén. Si llega a tus piernas, te encoges, levantas el brazo y te sacudes. Los vecinos también miran hacia la calle y a veces protestan sin dejar de caminar.
+
+| La rueda pisa el charco | El agua alcanza la pierna | El jugador se sacude |
+| --- | --- | --- |
+| ![El eje delantero del sedán ya pasó sobre el agua](images/reacciones/rueda.webp) | ![Gotitas sobre la bota al borde de la calle](images/reacciones/anden.webp) | ![El personaje vuelve la cara y sube el brazo](images/reacciones/salpicadura.webp) |
+
+En esta secuencia el sedán va a 11,9 m/s. El agua tarda 0,45 s en recorrer los dos metros desde la rueda delantera hasta el personaje. Si la rueda pasa por fuera del charco, o un obstáculo corta el chorro, puedes seguir tranquilo.
+
+| Antes de la salpicadura | En la pierna que da a la calle |
+| --- | --- |
+| ![Las dos botas y el pantalón secos](images/reacciones/jean-seco.webp) | ![Tela más oscura y gotas sobre una sola bota](images/reacciones/jean-salpicado.webp) |
+
+Prueba a pasar bajo un toldo después del aguacero. [La ropa tarda en secarse](clima.md#dónde-escampar) aunque ya no te caiga agua.
+
 ## El comedor del parque
 
 Busca el letrero rojo de **Comedor comunitario** en el parque Tercer Milenio y acércate por el lado de la olla. Pulsa `E` cuando aparezca «Almorzar». La carta calcula cuánto recuperas con tus barras actuales. Elige **Recibir almuerzo** para que don Álvaro te sirva sancocho, arroz con tajada y aguapanela con limón. Puedes cerrar la carta con `Esc` en cuanto recibes la ración.

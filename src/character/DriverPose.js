@@ -6,6 +6,8 @@ const limit = (x, k = 1) => Math.max(-k, Math.min(k, x));
 const { smoothstep } = MathUtils;
 const up = new Vector3(0, 1, 0), side = new Vector3(1, 0, 0), front = new Vector3(0, 0, 1);
 const seatHeight = model => model.interior.floor + (model.id === 'suv' ? .225 : .25);
+// Distancia longitudinal del tobillo al tablero en las cabinas de fondo corto.
+const pedalSetback = { buseta: .29, cajaSetentera: .236, pickup: .218, furgon: .201 };
 
 // La cabeza grande del modelo ligero necesita sitio para la visera y el pelo.
 // En la SUV el techo baja sobre los costados justo encima de la silla.
@@ -42,14 +44,24 @@ export class CabinFit {
     this.wheel = new Vector3(wheel.x, wheel.y, wheel.z);
     this.radius = wheel.radius;
     this.wheelTilt = wheel.tilt;
-    // En el furgón el aro queda bajo. Las rodillas se separan para salvarlo.
-    this.knee = model.id === 'furgon' ? .22 : 0;
-    this.pedalY = model.interior.floor + .035;
+    // El piso de las sillas está 8 cm sobre el del habitáculo, salvo en la
+    // buseta. El tablero clásico y el de la pick-up dejan menos fondo.
+    const van = model.id === 'furgon', bus = model.id === 'buseta';
+    this.pedalX = model.interior.dash - (pedalSetback[model.id] ?? .193);
+    this.pedalY = model.interior.floor - (bus ? 0 : .08);
+    this.pedalPitch = -.82;
+    // En el furgón los pies se desplazan hacia el centro, entre los dos
+    // pasos de rueda. Las rodillas pasan a cada lado del aro bajo.
+    this.pedalHalfWidth = van ? .086 : .11;
+    this.pedalShift = van ? .116 : 0;
+    this.knee = van ? .12 : .095;
+    this.kneeShift = van ? .17 : 0;
     this.axis = new Quaternion();
     this.rim = new Quaternion();
     this.layers = [];
     if (!inst) {
       this.height = Math.min(scale.y, lightScale(model));
+      this.pedalY += .1 * this.height;
       return;
     }
     const seat = seatPosition(model, new Vector3());
@@ -73,6 +85,9 @@ export class CabinFit {
     const height = Math.max(.67, crown - pelvis);
     const clearance = model.id === 'suv' ? .084 : model.id === 'citadino' ? .05 : .022;
     this.height = Math.min(scale.y, (model.driver.h - seat.y - clearance) / height);
+    const shoe = inst.real?.calzado;
+    const heel = shoe === 'botas' ? .105 : shoe === 'descalzo' ? .083 : inst.real?.sexo === 'mujer' ? .08 : .098;
+    this.pedalY += heel * this.height;
     // El pulgar se opone al resto del puño y los dedos de los extremos rodean el aro sin cruzarse.
     const fists = this.rig.action.fists;
     const closed = new Map([...(fists?.L ?? []), ...(fists?.R ?? [])].map(({ name, rotation }) => [name, rotation]));
@@ -291,13 +306,14 @@ export class DriverPose {
       action._armTo(leg, leg.wristTarget, 1, 0, .35);
       rig.orient(leg.hand, orientation);
       // Rodillas bajo el tablero y pie derecho encima del pedal, dentro del piso del carro.
-      rig.goal.set(this.wheel.x + .235, this.fit.pedalY, this.hips.z - leg.side * .11);
+      const fit = this.fit, knee = fit.knee * leg.side - fit.kneeShift;
+      rig.goal.set(fit.pedalX - this.seat.position.x, fit.pedalY, this.hips.z + fit.pedalShift - leg.side * fit.pedalHalfWidth);
       this.seat.localToWorld(rig.goal);
-      action._forward.addScaledVector(action._side, this.fit.knee * leg.side);
+      action._forward.addScaledVector(action._side, knee);
       action._legTo(leg, rig.goal.y, 1, 0, rig.goal);
-      action._forward.addScaledVector(action._side, -this.fit.knee * leg.side);
-      // Al pisar el freno hasta el fondo la punta se queda a ras del piso.
-      rig.tilt(leg.foot, -.24 + (leg.side < 0 ? Math.min(.24, pitch) : 0), leg.side * .065);
+      action._forward.addScaledVector(action._side, -knee);
+      // Con el talón apoyado basta una pequeña rotación para frenar.
+      rig.tilt(leg.foot, fit.pedalPitch + (leg.side < 0 ? Math.min(.132, pitch * .55) : 0), leg.side * .065);
     }
     this.inst.face?.update(h, gaze);
   }

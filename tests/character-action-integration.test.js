@@ -17,6 +17,9 @@ import { CarjackSystem } from '../src/systems/CarjackSystem.js';
 import { CAR_MODELS, CAR_MODEL_IDS } from '../src/world/bogota/carModels.js';
 import { CarBody } from '../src/world/bogota/carLoft.js';
 import { TrafficDriverDetail } from '../src/world/bogota/TrafficDriverDetail.js';
+import { Batch } from '../src/world/bogota/carParts.js';
+import { cabinFirewall } from '../src/world/bogota/cabinaCarro.js';
+import { getCarGeometry } from '../src/world/bogota/VehicleBody.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { StatsSystem } from '../src/systems/StatsSystem.js';
 import { SangreGolpes } from '../src/systems/SangreGolpes.js';
@@ -1269,6 +1272,87 @@ test('al subir se agacha, pasa un pie tras el otro y al salir por la derecha cru
     assert.equal(cruce, salidaDerecha);
     assert.equal(car.puerta, null);
     assert.ok(anterior[0].z * (salidaDerecha ? 1 : -1) > car.width / 2);
+  }
+});
+
+function footwell(model) {
+  const { spec, body, lamp, trim } = getCarGeometry(model);
+  const { interior } = spec, bottom = interior.floor - .08;
+  const floor = model === 'buseta' ? interior.floor : bottom;
+  const wall = new Batch();
+  cabinFirewall(wall, body, interior.front ?? spec.windshield[1] - .03, bottom);
+  function triangles({ index, attributes }, horizontal) {
+    const result = [];
+    for (let i = 0; i < index.count; i += 3) {
+      const ids = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+      if (horizontal && !ids.every(j => Math.abs(attributes.position.getY(j) - floor) < 1e-5)) continue;
+      result.push(new THREE.Triangle().setFromAttributeAndIndices(attributes.position, ...ids));
+    }
+    return result;
+  }
+  return { floor, ground: triangles(model === 'buseta' ? lamp : trim, true), panel: triangles(wall.toGeometry()) };
+}
+
+test('las suelas del jugador y de los civiles quedan sobre el piso y detrás del cortafuegos al frenar', async t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'loadAsync', async () => new THREE.Texture());
+  const ray = new THREE.Ray(), hit = new THREE.Vector3(), p = new THREE.Vector3(), local = new THREE.Matrix4();
+  const vehicles = CAR_MODEL_IDS.map(model => {
+    const kind = model === 'buseta' ? 'buseta' : 'carro';
+    const car = new Car(new THREE.Scene(), new THREE.Vector3(4, .12, -3), 1.3, { kind, model, traffic: true });
+    t.after(() => car.dispose());
+    return { car, model, ...footwell(model) };
+  });
+  for (const [sexo, edad, alto, calzado, lod = false] of [
+    ['hombre', 'joven', 1.06, 'botas'], ['mujer', 'adulto', .94, 'tenis'],
+    ['hombre', 'mayor', .94, 'zapatos'], ['mujer', 'joven', 1.06, 'tenis-rotos'],
+    ['hombre', 'joven', 1, 'descalzo', true], ['mujer', 'adulto', 1, 'descalzo', true]
+  ]) {
+    const real = { sexo, edad, calzado, talla: { alto, ancho: alto > 1 ? 1.1 : alto }, ropa: sexo === 'mujer' ? 'blusa' : 'buzo' };
+    const character = await createRealisticCharacter({ real }, { lod, acabadoCivil: lod, poseBicicleta: true });
+    const feet = [];
+    character.group.traverseVisible(mesh => {
+      if (!mesh.isSkinnedMesh || !['skin', 'fabric', 'shoes'].includes(mesh.material.userData.streetSurface)) return;
+      const { attributes, index } = mesh.geometry;
+      const vertices = [];
+      for (const id of new Set(index.array)) {
+        const bone = mesh.skeleton.bones[attributes.skinIndex.getX(id)].name;
+        // Algunos talones de las botas están ligados a la pantorrilla.
+        if (/Foot|Toe/.test(bone) || mesh.material.userData.streetSurface === 'shoes' || attributes.position.getY(id) < .08)
+          vertices.push({ id, side: bone.includes('Right') ? 1 : 0 });
+      }
+      if (vertices.length) feet.push({ mesh, vertices });
+    });
+    for (const { car, model, floor, ground, panel } of vehicles) {
+      const label = [model, sexo, alto, calzado].join(' ');
+      for (const brake of [false, true]) {
+        const impact = brake ? { fuerza: 1, nx: -1, nz: 0, t: .061 } : null;
+        character.drivePose(car.driver, car, 1 / 30, brake ? 0 : 3, impact);
+        car.group.updateMatrixWorld(true);
+        local.copy(car.vehicle.bodyVisual.matrixWorld).invert();
+        const heels = [new THREE.Vector3(0, Infinity), new THREE.Vector3(0, Infinity)];
+        let clearance = Infinity;
+        for (const { mesh, vertices } of feet) {
+          mesh.skeleton.update();
+          for (const { id, side } of vertices) {
+            mesh.getVertexPosition(id, p).applyMatrix4(mesh.matrixWorld).applyMatrix4(local);
+            if (p.y < heels[side].y) heels[side].copy(p);
+            ray.origin.set(car.driverCabin.interior.seat, p.y, p.z);
+            ray.direction.set(1, 0, 0);
+            for (const { a, b, c } of panel) if (ray.intersectTriangle(a, b, c, false, hit))
+              clearance = Math.min(clearance, hit.x - p.x);
+          }
+        }
+        assert.ok(clearance > 0 && Number.isFinite(clearance), label + ' separación del panel ' + clearance);
+        for (const heel of heels) {
+          assert.ok(heel.y >= floor && heel.y < floor + .03, label + ' altura del talón ' + (heel.y - floor));
+          ray.origin.copy(heel);
+          ray.direction.set(0, -1, 0);
+          assert.ok(ground.some(({ a, b, c }) => ray.intersectTriangle(a, b, c, false, hit)), label + ' sin apoyo');
+        }
+      }
+      character.leaveDriver(car.driver);
+    }
+    character.dispose();
   }
 });
 

@@ -4,10 +4,11 @@ import * as THREE from 'three';
 import { sinGastarAzar } from '../world/bogota/carUso.js';
 import { molduraSinPlegar } from '../world/bogota/antenaCarro.js';
 import { vincularRecorte } from '../world/bogota/abolladuras.js';
+import { agregarMarcos, bajoPuerta } from './marcoPuerta.js';
 
 const cache = new WeakMap();
 
-function separar(geometria, body, burlete, { molde = geometria, admite, espejo = false } = {}) {
+function separar(geometria, body, burlete, { molde = geometria, admite, espejo = false, cabina } = {}) {
   const [x0, x1] = body.spec.gaps.doors[0];
   const campos = Object.entries(geometria.attributes).map(([nombre, attr]) =>
     ({ nombre, n: attr.itemSize, datos: Array.from(attr.array), tipo: attr.array.constructor, normalizado: attr.normalized }));
@@ -35,8 +36,7 @@ function separar(geometria, body, burlete, { molde = geometria, admite, espejo =
     const altura = THREE.MathUtils.clamp((y - body.belt(x)) / Math.max(.05, body.edge(x) - body.belt(x)), 0, 1);
     const junta = burlete / 4;
     // La parte baja delantera recorta el paso de rueda en el furgón y en los capós cortos.
-    const s = body.spec, bajo = admite ? Math.max(body.bottom0(x) + (s.sillCut ?? (s.rocker ?? .085) + .025),
-      body.yBottom(x) + .025) : body.bottom0(x) + .035 + burlete;
+    const bajo = admite ? bajoPuerta(body, x) : body.bottom0(x) + .035 + burlete;
     return [x - x0 - junta - (body.pillarSweep?.(x0) ?? 0) * altura, x1 - junta - x,
       y - bajo, body.edge(x) - .008 - .625 * burlete - y, lado * z - body.sideZ(x, y) + .045 + burlete];
   };
@@ -67,6 +67,7 @@ function separar(geometria, body, burlete, { molde = geometria, admite, espejo =
     }
     abanico(lado < 0 ? izquierda : derecha, dentro.map(p => p.v));
   }
+  const marco = cabina && agregarMarcos(cabina, campos);
   const atributos = campos.map(({ nombre, n, datos, tipo, normalizado }) =>
     [nombre, new THREE.BufferAttribute(new tipo(datos), n, normalizado)]);
   const vista = indices => {
@@ -78,14 +79,24 @@ function separar(geometria, body, burlete, { molde = geometria, admite, espejo =
     g.boundingSphere = geometria.boundingSphere?.clone() ?? null;
     return g;
   };
-  const fija = sinGastarAzar(() => [geometria, vista([...fijos, ...derecha]), vista([...fijos, ...izquierda]), vista(fijos)]);
-  return { fija, hoja: { [-1]: vista(izquierda), [1]: vista(derecha) }, cruces };
+  const [izq, der] = marco?.indices ?? [[], []];
+  const fija = sinGastarAzar(() => [geometria, vista([...fijos, ...derecha, ...izq]), vista([...fijos, ...izquierda, ...der]), vista(fijos)]);
+  if (marco && cruces) ajustarMarco(fija[1], marco.puntos);
+  return { fija, hoja: { [-1]: vista(izquierda), [1]: vista(derecha) }, cruces, puntos: marco?.puntos };
+}
+
+function ajustarMarco(fija, puntos) {
+  const p = fija.attributes.position.array;
+  for (let i = 0; i < puntos.length; i += 2) {
+    const a = puntos[i], b = puntos[i + 1];
+    p[a] = p[b]; p[a + 1] = p[b + 1]; p[a + 2] = p[b + 2];
+  }
 }
 
 // Al bajar justo después del choque o del pago, el panel sigue moviéndose.
 // La hoja y el resto comparten atributos. El prefijo conserva sus índices y
 // cada cruce se reconstruye en el mismo orden del corte, sin volver a recortar.
-function seguirSuperficie(original, fija, cruces) {
+function seguirSuperficie(original, fija, { cruces, puntos }) {
   const campos = [];
   for (const nombre of ['position', 'normal', 'color', 'roce']) {
     const origen = original.attributes[nombre];
@@ -105,6 +116,7 @@ function seguirSuperficie(original, fija, cruces) {
         const a = cruces[i] * n, b = cruces[i + 1] * n, t = cruces[i + 2];
         for (let j = 0; j < n; j++) datos[k++] = datos[a + j] + (datos[b + j] - datos[a + j]) * t;
       }
+      if (puntos && destino === fija.attributes.position) ajustarMarco(fija, puntos);
       destino.needsUpdate = true;
     }
   });
@@ -128,14 +140,15 @@ export function hojasDeCarro(malla, geo, molde, lado, burlete) {
   const propia = original !== molde;
   if (!hojas) {
     const t = geo.batches.trim;
-    const admite = molde === geo.trim || molde === geo.parkedTrim
+    const cabina = molde === geo.trim || molde === geo.parkedTrim;
+    const admite = cabina
       ? i => i < t.habitaculo[0] || (i >= t.habitaculo[1] && i < t.I.length) || (i >= t.forro[0] && i < t.forro[1])
       : () => true;
-    hojas = separar(original, geo.body, burlete, { molde, admite, espejo: molde === geo.mirror });
+    hojas = separar(original, geo.body, burlete, { molde, admite, espejo: molde === geo.mirror, cabina: cabina && geo });
     if (!propia) civiles.set(original, hojas);
   }
   const fija = hojas.fija[lado < 0 ? 1 : 2];
-  const soltar = propia && seguirSuperficie(original, fija, hojas.cruces);
+  const soltar = propia && seguirSuperficie(original, fija, hojas);
   malla.geometry = fija;
   return {
     geometria: hojas.hoja[lado],

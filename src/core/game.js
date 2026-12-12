@@ -76,7 +76,7 @@ import { RadioSystem } from '../systems/RadioSystem.js';
 import { PoopSystem } from '../systems/PoopSystem.js';
 import { PsychosisSystem } from '../systems/PsychosisSystem.js';
 import { RoadRageSystem } from '../systems/RoadRageSystem.js';
-import { CarjackSystem } from '../systems/CarjackSystem.js';
+import { CARJACK, CarjackSystem } from '../systems/CarjackSystem.js';
 import { BenchRest } from '../systems/BenchRest.js';
 import { LimpiezaSocialSystem } from '../systems/LimpiezaSocialSystem.js';
 import { PoliceFootSystem } from '../systems/PoliceFootSystem.js';
@@ -100,6 +100,8 @@ import { PerformanceHUD } from '../ui/PerformanceHUD.js';
 import { PhotoMode } from '../ui/PhotoMode.js';
 import { WaterEffects } from '../systems/WaterEffects.js';
 import { EstelasLlantas } from '../systems/EstelasLlantas.js';
+import { AguaLlantas } from '../systems/AguaLlantas.js';
+import { alResguardo, mojarRopa } from '../systems/ExposicionLluvia.js';
 import { RastrosChoque } from '../systems/RastrosChoque.js';
 import { HuellasFrenada } from '../systems/HuellasFrenada.js';
 import { PolvoGolpes } from '../systems/PolvoGolpes.js';
@@ -120,6 +122,7 @@ import { openTransit, openHogar } from '../ui/streetMenus.js';
 import { openMissionsModal } from '../ui/MissionsModal.js';
 import { DEFAULT_LOOK, normalizeLook } from '../character/look.js';
 import { streetWetness } from '../character/streetMaterials.js';
+import { createClothingMoisture } from '../character/clothingMoisture.js';
 import { ITEMS, COSTAL_BONUS, isForSale } from '../data/items.js';
 import { SLEEP } from '../data/cambuche.js';
 import { cop } from '../utils/money.js';
@@ -168,11 +171,14 @@ export class Game {
     // Mundo + jugador
     this.world = new World(this.sceneMgr.scene);
     this.cameraRig.world = this.world;
-    this.player = new Player(this.sceneMgr.scene, this.input, this.stats, this.audio, { animaciones });
+    this.player = new Player(this.sceneMgr.scene, this.input, this.stats, this.audio, {
+      animaciones, clothingMoisture: createClothingMoisture()
+    });
     this.player.polvoGolpes = new PolvoGolpes(this.sceneMgr.scene);
     this.sangre = new SangreGolpes(this.sceneMgr.scene, this.world, this.player);
     this.waterEffects = new WaterEffects(this.sceneMgr.scene);
     this.estelasLlantas = new EstelasLlantas(this.sceneMgr.scene);
+    this.aguaLlantas = new AguaLlantas(this.sceneMgr.scene, CARJACK.maxSpeed);
     this.rastrosChoque = new RastrosChoque(this.sceneMgr.scene);
     this.huellasFrenada = new HuellasFrenada(this.sceneMgr.scene);
     this.contactShadows = new ContactShadows(this.sceneMgr.scene);
@@ -439,6 +445,7 @@ export class Game {
     this.traffic?.setBus?.(district?.busServices ?? district?.busService);
     if (this.cambuche) this.cambuche.group.position.y = district?.getGroundHeightUnder?.(this.cambuche.group)
       ?? district?.getGroundHeight?.(this.cambuche.position.x, this.cambuche.position.z) ?? 0;
+    this.cambuche?.refreshRainCover?.();
     // Calcular los límites después de preparar los modelos y sus piezas móviles.
     this._registerRenderGroups();
 
@@ -700,6 +707,7 @@ export class Game {
     this.mecanica = null;
     this.dog?.destroy();
     this.estelasLlantas?.reset();
+    this.aguaLlantas?.reset();
     this.rastrosChoque?.reset();
     this.huellasFrenada?.reset();
     this.audio?.actualizarDerrape?.(0);
@@ -948,6 +956,7 @@ export class Game {
     this.cambuche.group.position.y = district.getGroundHeightUnder?.(this.cambuche.group)
       ?? district.getGroundHeight?.(bedX, bedZ) ?? 0;
     this.cambuche.setBuilt(this.built);
+    district.bindRainShelter?.(this.cambuche);
     this.interaction.register(this.cambuche);
     this.dog = new Dog(this.sceneMgr.scene, new THREE.Vector3(bedX + 2, 0, bedZ + 3));
     this.dog.navigation = new CompanionNavigation(district, this.collisions);
@@ -999,6 +1008,7 @@ export class Game {
         new THREE.Vector3(0, 1.1, 0)
       );
     }
+    district.bindRainCanopies?.(this.comedor, this.shop, this.sellPoint);
     this.plazaFavor?.bind(district.favorStall, this.comedor);
     if (district.favorStall && this.comedor) this.interaction.register(district.favorStall);
     this._spawnStreetLife(district);
@@ -1545,7 +1555,10 @@ export class Game {
     this.player.action = null;
     this.player.actionTimer = this.player.actionProgress = 0;
     this.waterEffects?.reset();
+    this.player.clothingMoisture?.reset();
+    this.player._nextSplash = 0;
     this.estelasLlantas?.reset();
+    this.aguaLlantas?.reset();
     this.rastrosChoque?.reset();
     this.huellasFrenada?.reset();
     this.audio?.actualizarDerrape?.(0);
@@ -1815,7 +1828,9 @@ export class Game {
     this.profiler?.mark?.('jugadorCamaraColisiones');
 
     // 4. Stats
-    this.stats.update(dt, this.player, this.diseases, this.clock, this.talents, this.weather);
+    const aCubierto = !!this.weather?.isRaining && alResguardo(this.player, this.world.active);
+    mojarRopa(dt, this.player, this.weather, aCubierto);
+    this.stats.update(dt, this.player, this.diseases, this.clock, this.talents, this.weather, aCubierto);
     this.radio?.update(dt, this.stats, this.dog);
     if (this._handleDeath()) return;
 
@@ -1907,13 +1922,15 @@ export class Game {
 
     this.weather?.update(dt, this.player.position, this.world.active, this.clock);
     this.estelasLlantas?.update(dt, this);
+    this.aguaLlantas?.update(dt, this);
     this.rastrosChoque?.update(dt, this.world.active, this.weather?.wind);
     const derrape = this.huellasFrenada?.update(dt, this.carjack) ?? 0;
     this.audio.actualizarDerrape?.(derrape);
     this.world.active?.streetPuddles?.updateFootfalls(this.player, wasOnFoot && !driving);
     streetWetness.value = this.weather?.wetness ?? 0;
     mojarCarton(streetWetness.value);
-    this.audio.setRainLevel?.(this.weather?.isRaining ? this.weather.rainIntensity : 0, this.weather?.wetness ?? 0);
+    this.audio.setRainLevel?.(this.weather?.isRaining ? this.weather.rainIntensity : 0, this.weather?.wetness ?? 0,
+      aCubierto ? (this.player.atWheel ? 1 : .65) : 0, dt);
 
     // 9. Entidades
     this._updatePickups(dt);
@@ -2234,6 +2251,7 @@ export class Game {
     this.sangre?.dispose();
     this.waterEffects?.dispose();
     this.estelasLlantas?.dispose();
+    this.aguaLlantas?.dispose();
     this.rastrosChoque?.dispose();
     this.huellasFrenada?.dispose();
     this.renderer?.disposeEnvironment?.();

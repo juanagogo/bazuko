@@ -361,7 +361,8 @@ export class ActionPose {
       + Math.abs(stride.step) + stride.brace + stride.exertion + (stride.shoulder ?? 0) > .002);
     const reply = !this.procedural && !action && !attack && !combatGuard && movement.reply;
     const taller = !this.procedural && movement.taller;
-    const gestures = transfer || taller || reply?.hand || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
+    const splash = !this.guardWeight && !movement.reply && !startle && basuco == null && stride?.splash;
+    const gestures = transfer || splash || taller || reply?.hand || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
     // El LOD mantiene animación barata salvo una reacción de combate visible.
     if (this.lod && !punch && !hit && !gestures && !this.greetWeight && !this.warmWeight && !footSupport) return;
     const swimTarget = swim ? Math.min(3, Math.max(0, finite(speed))) : 0;
@@ -393,6 +394,7 @@ export class ActionPose {
       this._weightTransfer(stride);
       if (stride.brace) this._braceHands(stride);
     }
+    if (splash) this._splash(splash);
     if (baseGuardia && !movement.avisoPuno) this._pasoGuardia(smooth(0, 1, baseGuardia), movement.guardSide || 0);
     if ((baseGuardia && (movement.guardImpact || movement.avisoPuno)) || (attack?.weapon === 'punos' && movement.avisoPuno)) {
       apoyarDefensa(this, movement);
@@ -471,6 +473,31 @@ export class ActionPose {
       contact.width = .104 * scale.x;
       contact.length = .182 * scale.z;
     }
+  }
+
+  /** Recoge el hombro del chorro, mira la manga y se sacude el agua sin alterar la pisada. */
+  _splash({ time: t, side, weight, calm }) {
+    const amplitude = weight * (calm ? .28 : 1);
+    const flinch = smooth(0, calm ? .21 : .13, t) * (1 - smooth(.21, .44, t));
+    const inspect = smooth(.22, .47, t) * (1 - smooth(.64, .95, t));
+    const flick = calm ? 0 : smooth(.48, .59, t) * (1 - smooth(.6, .73, t))
+      - .32 * smooth(.63, .73, t) * (1 - smooth(.73, .84, t));
+    this._rotate('spine', .08 * flinch + .095 * inspect, side * (-.17 * flinch + .08 * inspect),
+      side * (.23 * flinch - .03 * inspect - .025 * flick), amplitude);
+    this._rotate('head', .12 * flinch + .31 * inspect, side * (-.33 * flinch + .39 * inspect),
+      side * (.14 * flinch - .08 * inspect), amplitude);
+
+    // El codo se adelanta primero, la muñeca sale al costado al soltar el agua.
+    const wet = this._legs[side > 0 ? 0 : 1], other = this._legs[side > 0 ? 1 : 0];
+    const lift = amplitude * smooth(.015, calm ? .24 : .18, t) * (1 - smooth(.7, 1, t));
+    const cover = 1 - smooth(.19, .47, t);
+    const upper = this._jumpUpper, fore = this._jumpFore;
+    this._armDirections(side, 24 + 27 * cover - 8 * flick, 26 + 26 * cover + 10 * flick,
+      72 + 39 * cover - 35 * flick, 18 + 18 * cover - 12 * flick, upper, fore);
+    this._aim(wet.arm, upper.x, upper.y, upper.z, lift);
+    this._aim(wet.foreArm, fore.x, fore.y, fore.z, lift);
+    this._rotate(wet.handKey, .1 + .28 * flick, side * .12, side * .16 * flick, lift);
+    this._rotate(other.arm, -.14, 0, -side * .24, amplitude * flinch);
   }
 
   /** El empuje nace en el pie. Los hombros compensan el giro y los brazos se separan para equilibrar. */

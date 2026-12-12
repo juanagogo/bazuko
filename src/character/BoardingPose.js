@@ -92,6 +92,7 @@ export function fitBoarding(rig, tr, progress, inst) {
   rig.tilt(j.head, .23 * bend + .04 + .19 * stretch, twist * 1.3);
 
   fit.alignRim();
+  const inwardSign = lado < 0 ? 1 : 1 - 2 * across;
   for (let i = 0; i < rig.legs.length; i++) {
     const leg = rig.legs[i];
     const outer = leg.side === -lado;
@@ -102,11 +103,11 @@ export function fitBoarding(rig, tr, progress, inst) {
     const lift = Math.sin(raise * Math.PI);
     const ankle = rig.short ? .101 : .09;
     const support = lerp(outside.x, Math.max(outside.x, borde - .075), smoothstep(q, .02, .36));
-    goal.set(lerp(support + (outer ? .02 : .09), wheel.x + .235, step),
+    goal.set(lerp(support + (outer ? .02 : .09), fit.pedalX, step),
       lerp(outside.y + ankle, fit.pedalY, raise) + lift * (outer ? .34 : .255),
-      lerp(outside.z + lado * (outer ? .02 : -.126), seatZ - leg.side * .11, step));
+      lerp(outside.z + lado * (outer ? .02 : -.126), seatZ + fit.pedalShift * inwardSign - leg.side * fit.pedalHalfWidth, step));
     goal.y += .016 * stretch;
-    goal.x = Math.min(goal.x, lerp(borde + .57, wheel.x + .235, smoothstep(step, .38, 1)));
+    goal.x = Math.min(goal.x, lerp(borde + .57, fit.pedalX, smoothstep(step, .38, 1)));
     body.localToWorld(goal);
     // Cuando el tobillo cruza a la altura de la cadera, usar solo el frente
     // como guía de la rodilla puede invertir el plano de flexión.
@@ -117,10 +118,11 @@ export function fitBoarding(rig, tr, progress, inst) {
     const orient = smoothstep(q, .04, outer ? .56 : .26);
     action._forward.set(lerp(offset.x, Math.cos(h), orient), .79 * smoothstep(step, 0, .46),
       lerp(offset.z, -Math.sin(h), orient)).lerp(offset, seated);
-    action._forward.addScaledVector(action._side, fit.knee * leg.side * step * (1 + 3 * bend + .85 * stretch));
+    const knee = fit.knee * leg.side * (1 + 3 * bend + .85 * stretch) - fit.kneeShift * inwardSign * seated;
+    action._forward.addScaledVector(action._side, knee * step);
     action._legTo(leg, goal.y, 1, 0, goal);
     action._forward.copy(offset);
-    if (leg.foot) rig.tilt(leg.foot, -.24 * step + .215 * lift, leg.side * .065);
+    if (leg.foot) rig.tilt(leg.foot, lerp(-.24, fit.pedalPitch, seated) * step + .215 * lift, leg.side * .065);
     if (!leg.hand) continue;
 
     // La mano interior busca el volante. La otra toma el apoyabrazos para jalar la puerta.

@@ -54,6 +54,10 @@ Las placas se reparten por turno dentro de su clase. La flota dispone de 48 plac
 
 ## Cómo está hecha una carrocería
 
+Al abrir la puerta se ven el umbral, el piso y el panel que cierra el espacio bajo el tablero. Las piernas del conductor se acomodan al asiento y a la altura del piso de cada carro. En el furgón, la cabina deja sitio para la rueda delantera al girar.
+
+![Umbral y paso de rueda en la puerta abierta del furgón](images/reacciones/furgon-cabina.webp)
+
 Cada modelo es un juego de curvas: techo, cantos, cintura, hombro, piso y planta. Con ellas se arma una rejilla de secciones (`carLoft.js`) y sobre esa rejilla se decide qué es chapa, vidrio, pilar o moldura. Los faros, parrillas, stops y franjas son piezas proyectadas sobre la chapa (`carParts.js`, `carModels.js`). Se dibujan con la profundidad un poco adelantada hacia la cámara: así la chapa no los atraviesa en las esquinas y no parpadean de lejos. Las placas son láminas rectas para que no se vean torcidas sobre una nariz curva. Sobre el eje central la carrocería es su propio espejo: la normal de la chapa y la de las piezas en espejo no tienen allí componente lateral, y las estaciones que cierran nariz y cola salen exactamente en el eje, de modo que capó, techo y cola no se parten en dos tonos ni dejan rendija.
 
 Las juntas de puertas, capó y baúl, las sombras de los pasos de rueda y las franjas de la buseta van en una textura por modelo que multiplica el esmalte (`carDetail.js`); con mipmaps se funden a la distancia sin titilar. El taxi y cada ruta de buseta tienen además la suya, con su librea, y el taxi y la patrulla en sedán otra con el polvo de su edad. Las líneas son finas y de poco contraste: una junta real se ve por su sombra, no por un trazo negro. Rines, placas, ópticas, tapicerías y tableros salen de un solo atlas (`carAtlas.js`). El amarillo particular y el blanco de servicio público llevan un canto estampado y cuatro tornillos. Las letras destacan sobre la lámina y el municipio figura debajo.

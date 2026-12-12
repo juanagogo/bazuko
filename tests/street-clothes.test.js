@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRealisticCharacter, loadCatalog, normalizeReal, optionsFor } from '../src/character/RealisticCharacter.js';
 import { GARMENTS, streetMaterialSeed, streetWetness } from '../src/character/streetMaterials.js';
+import { createClothingMoisture } from '../src/character/clothingMoisture.js';
 import { STREET_CANE_GRIP, STREET_CANE_LENGTH } from '../src/character/streetCane.js';
 import { DEFAULT_LOOK, PALETTES } from '../src/character/look.js';
 import { Player } from '../src/entities/Player.js';
@@ -527,6 +528,99 @@ test('el uniforme azul comparte sus gráficos entre agentes y LOD, y deja intact
     civilian?.dispose();
     if (oldDocument === undefined) delete globalThis.document;
     else globalThis.document = oldDocument;
+  }
+});
+
+// Comprobar el signo del salpique contra los huesos que mueven cada lado,
+// en los vértices visibles de la pantorrilla y del calzado.
+function checkSplashSides(player, kind, clothes) {
+  const legs = new Set(), p = new THREE.Vector3();
+  for (const mesh of meshesOf(player, kind)) {
+    const { uniforms } = compiled(mesh.material);
+    assert.equal(uniforms.uStreetWet, clothes.wetUniform);
+    assert.equal(uniforms.uStreetSplash, clothes.splashUniform);
+    const { position, skinIndex, streetZone } = mesh.geometry.attributes;
+    for (const i of new Set(mesh.geometry.index.array)) {
+      p.fromBufferAttribute(position, i).applyMatrix4(uniforms.uStreetRestMatrix.value);
+      if (p.y > .25 || Math.abs(p.x) < .03) continue;
+      if (kind === 'fabric') assert.ok(streetZone.getX(i) > .5);
+      const side = p.x > 0 ? 'Left' : 'Right';
+      assert.ok(mesh.skeleton.bones[skinIndex.getX(i)].name.includes(side), kind + ' ' + side);
+      legs.add(side);
+    }
+  }
+  assert.equal(legs.size, 2, kind);
+}
+
+test('la misma prenda puede estar mojada en el jugador, seca en el creador y bajo la lluvia en la calle', async () => {
+  const weather = streetWetness.value;
+  const look = { ...DEFAULT_LOOK, real: { ...SIMPLE, pelo: 'corto', sexo: 'hombre', edad: 'adulto', ropa: 'saco' } };
+  const clothes = createClothingMoisture();
+  const owner = new Player(new THREE.Scene(), {}, null, null, { clothingMoisture: clothes });
+  owner.setLook(look);
+  await owner.setModel('realista');
+  const player = owner.character;
+  const preview = await createRealisticCharacter(look, { acabadoCivil: true, clothingMoisture: createClothingMoisture() });
+  const neighbor = await createRealisticCharacter(look);
+  try {
+    const materials = [];
+    for (const kind of ['fabric', 'shoes', 'skin', 'hair']) {
+      const [a, b, c] = [player, preview, neighbor].map(person => meshesOf(person, kind)[0]);
+      // La cara sí necesita vértices propios para articular los labios.
+      if (kind === 'fabric' || kind === 'shoes') assert.equal(a.geometry.attributes.position, b.geometry.attributes.position);
+      assert.equal(a.material.map, b.material.map);
+      assert.equal(a.material.customProgramCacheKey(), c.material.customProgramCacheKey());
+      const [worn, dry, street] = [a, b, c].map(mesh => compiled(mesh.material));
+      assert.equal(worn.fragmentShader, street.fragmentShader);
+      assert.equal(worn.uniforms.uStreetWet, clothes.wetUniform);
+      assert.equal(street.uniforms.uStreetWet, streetWetness);
+      if (kind !== 'hair') {
+        assert.equal(worn.uniforms.uStreetSplash, clothes.splashUniform);
+        assert.match(worn.fragmentShader, /streetSplash\(p, surfaceNoise\)/);
+      } else assert.equal(worn.uniforms.uStreetSplash, undefined);
+      materials.push({ material: a.material, version: a.material.version, worn, dry, street });
+    }
+    const sack = player.group.getObjectByName('prop-costal-jugador');
+    player.update(0, { load: .6 });
+    const color = sack.material.color.r;
+    streetWetness.value = 1;
+    player.update(0, { load: .6 });
+    assert.equal(sack.material.color.r, color, 'el pavimento mojado no empapa el costal');
+    clothes.update(6, .72);
+    owner.game = { cameraRig: { reducedMotion: false } };
+    owner.root.rotation.y = Math.PI / 2;
+    owner.reactToSplash(owner.position.x, owner.position.z + 1, .45);
+    owner.root.rotation.y = -Math.PI / 2;
+    player.update(.1, { speed: 1, load: .6 });
+    assert.ok(sack.material.color.r < color);
+    for (const { material, version, worn, dry, street } of materials) {
+      assert.equal(material.version, version, 'la humedad no recompila el programa');
+      assert.equal(worn.uniforms.uStreetWet.value, clothes.wetness);
+      assert.equal(dry.uniforms.uStreetWet.value, 0);
+      assert.equal(street.uniforms.uStreetWet.value, 1);
+      if (!worn.uniforms.uStreetSplash) continue;
+      assert.equal(worn.uniforms.uStreetSplash.value.x, 0);
+      assert.ok(worn.uniforms.uStreetSplash.value.y > 0, 'el agua sigue en la derecha al darse la vuelta');
+      assert.equal(street.uniforms.uStreetSplash.value.lengthSq(), 0);
+      assert.equal(dry.uniforms.uStreetSplash.value.lengthSq(), 0);
+    }
+    await owner.setModel('procedural');
+    clothes.update(4, 0);
+    await owner.setLook({ ...look, real: { ...look.real, ropa: 'chaqueta', calzado: 'botas' } });
+    await owner.setModel('realista');
+    assert.equal(owner.character, player);
+    checkSplashSides(player, 'fabric', clothes);
+    checkSplashSides(player, 'shoes', clothes);
+    await owner.setLook({ ...look, real: { ...look.real, sexo: 'mujer', ropa: 'short', calzado: 'descalzo' } });
+    checkSplashSides(player, 'skin', clothes);
+    clothes.reset();
+    assert.equal(materials[0].worn.uniforms.uStreetWet.value, 0);
+    assert.equal(streetWetness.value, 1);
+  } finally {
+    streetWetness.value = weather;
+    owner.dispose();
+    preview.dispose();
+    neighbor.dispose();
   }
 });
 

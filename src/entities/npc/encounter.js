@@ -10,6 +10,7 @@ import { AVOID } from './steering.js';
 const HELLO = ['Buenas, veci.', '¿Qué más, vecino?', '¿Cómo me le va?', 'Quiubo, ¿bien o qué?'];
 const AGAIN = ['¿Otra vez por aquí, veci?', '¡Nos volvimos a encontrar!', '¿Cómo siguió, vecino?'];
 const WET = ['Se nos vino el agua, veci.', '¡Pilas, que está resbaloso!'];
+const SPLASH = ['¡Uy, quedé sopa!', '¡Qué baño, sumercé!', '¡Juepucha, me mojé!'];
 const BENCH = ['Descanse un ratico, veci.', 'Qué bueno sentarse un rato, ¿cierto?', 'Aquí sí se descansa, sumercé.'];
 const BENCH_AGAIN = ['Volvió por su puesto, veci.', '¿Cómo siguió, sumercé?', 'Qué bueno volver a verlo por acá.'];
 const BENCH_WET = ['A ver si escampa, veci.', 'Nos cogió la lluvia, sumercé.'];
@@ -109,7 +110,7 @@ export class Encounter {
   constructor(mind, random) {
     this.mind = mind;
     this.random = random;
-    this.lastHello = this.lastBump = -Infinity;
+    this.lastHello = this.lastBump = this.lastSplash = -Infinity;
     this.space = 0;
     this.reset();
   }
@@ -128,6 +129,7 @@ export class Encounter {
   interrupt() {
     // Solo calla su propio saludo o aviso, nunca una frase urgente que ya lo reemplazó.
     if (this.line) this.mind.npc.callar?.(this.line);
+    if (this.kind === 'salpicadura' && this.mind.startledUntil === this.since + .52) this.mind.startledUntil = 0;
     this.line = null;
     this.other = null;
     if (this.mind.system?.addressingPlayer === this) this.mind.system.addressingPlayer = null;
@@ -142,6 +144,7 @@ export class Encounter {
     if (!(seconds > 0)) return;
     this.lastHello -= seconds;
     this.lastBump -= seconds;
+    this.lastSplash -= seconds;
   }
 
   _look(other, kind, now, seconds, nodDelay = Infinity) {
@@ -169,6 +172,34 @@ export class Encounter {
 
   room(now) {
     return now - this.lastBump < 18 ? this.space : 0;
+  }
+
+  // El agua llegó a las piernas. Un carro que se le viene encima, el cruce o una
+  // conversación tienen prioridad. La prueba de alcance y altura la hace la rueda.
+  canReactToSplash() {
+    const m = this.mind, n = m.npc, sys = m.system, now = sys.time;
+    return n.mind === m && m.seenFrame === sys.frame && now >= sys.splashAfter && now - this.lastSplash >= RETURN_GAP &&
+      !!n.moving && !n.fijo && !n.isVendor && !n.poseParams && !n._bubbleEl && !(n._bubbleTimer > 0 || n.staggerTimer > 0) &&
+      !BUSY.has(n.stance) && !LOW_STANCES.has(n.stance) && (!this.other || now >= this.until) &&
+      !(sys.driven.car && sys.driven.warning) && m.startledUntil <= now && free(m) && onSidewalk(n);
+  }
+
+  splashed(x, z) {
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !this.canReactToSplash()) return false;
+    const m = this.mind, n = m.npc, sys = m.system, now = sys.time;
+    // Mira hacia donde saltó el agua, sin señalar a un conductor ni desviar los pies.
+    const source = this._splash ??= { position: {} };
+    source.position.x = x; source.position.y = n.position.y; source.position.z = z;
+    this._look(source, 'salpicadura', now, 1.05);
+    m.startledUntil = now + .52;
+    this.lastSplash = now;
+    sys.splashAfter = now + HELLO_GAP;
+    // La misma persona tiene su expresión. No consume el azar del barrio, la marcha ni los saludos.
+    if (now >= sys.greetAfter) {
+      this.speak(SPLASH[((n.mindSeed ?? m.id) >>> 0) % SPLASH.length], 1.7);
+      this.spoken = true;
+    }
+    return true;
   }
 
   get warning() { return this.kind === 'aviso' || this.kind === 'escucha'; }
@@ -208,7 +239,7 @@ export class Encounter {
     if (d2 > 36) this.arrived = this.greeted = false;
     if (this.other && now >= this.until) this.other = null;
     if (this.other && this.kind === 'gracias') return; // al cruzar se comprueba cada cuadro
-    if (this.other && this.kind === 'banca') {
+    if (this.other && (this.kind === 'banca' || this.kind === 'salpicadura')) {
       if (!this.target()) this.interrupt();
       return;
     }
@@ -274,6 +305,10 @@ export class Encounter {
   target() {
     const m = this.mind, other = this.other, now = m.system.time;
     if (!other || now < this.since || now >= this.until) return null;
+    if (this.kind === 'salpicadura') {
+      const n = m.npc;
+      return free(m) && !BUSY.has(n.stance) && (!n._bubbleEl || n._bubbleEl.textContent === this.line) ? other : null;
+    }
     if (this.kind === 'banca') {
       if (m.npc._bubbleEl && m.npc._bubbleEl.textContent !== this.line) return null;
       return sharingBench(m, other.player) ? other : null;

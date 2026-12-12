@@ -272,6 +272,7 @@ export function buildMarket(m) {
   const batch = new Batch(), f = batch.frame(4, 0);
   const finishes = createMarketFinish();
   const produce = new MarketProduce();
+  const rainPanels = [];
   /**
    * Lona por paños entre cuatro esquinas, con la tela caída hacia el medio y las rayas seguidas. `rectAt(i, j)` dice de
    * qué tela es cada paño (remiendos), `fall(s)` cuánto se descuelga el borde de abajo a lo largo y `fold(s)` el pliegue
@@ -283,7 +284,9 @@ export function buildMarket(m) {
     for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
       const s0 = i / cols, s1 = (i + 1) / cols, t0 = j / rows, t1 = (j + 1) / rows;
       const [u0, v0, u1, v1] = rectAt(i, j);
-      f.quadUV(finishes, at(s0, t0), at(s1, t0), at(s1, t1), at(s0, t1),
+      const corners = [at(s0, t0), at(s1, t0), at(s1, t1), at(s0, t1)];
+      rainPanels.push(corners.map(p => new THREE.Vector3(...p)));
+      f.quadUV(finishes, ...corners,
         [u0 + (u1 - u0) * s0, v0 + (v1 - v0) * t0, u0 + (u1 - u0) * s1, v0 + (v1 - v0) * t0, u0 + (u1 - u0) * s1, v0 + (v1 - v0) * t1, u0 + (u1 - u0) * s0, v0 + (v1 - v0) * t1]);
     }
   };
@@ -455,5 +458,5 @@ export function buildMarket(m) {
   batch.finish(group, { name: 'Puestos de mercado', castShadow: true, visualOnly: [finishes] });
   group.children.find(mesh => mesh.material === m.detail).name = 'Soportes del surtido';
   produce.finish(group);
-  return { group, colliders, blockedTiles, cameraCovers, cameraDisplays, basketBase };
+  return { group, colliders, blockedTiles, cameraCovers, cameraDisplays, basketBase, rainPanels };
 }

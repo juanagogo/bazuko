@@ -20,11 +20,10 @@ export { SKIN_ALBEDO };
 
 const KINDS = new Set(['skin', 'fabric', 'shoes', 'hair', 'beard', 'eyes']);
 
-/**
- * Humedad de la calle, de 0 a 1: un solo objeto compartido por todos los materiales, que Game actualiza
- * con la del clima. Es una aproximación global: quien está bajo techo también se ve mojado.
- */
+// El entorno y los peatones siguen el pavimento. El protagonista trae su
+// propia humedad, que depende de cuánta lluvia le cayó y cuánto se ha secado.
 export const streetWetness = { value: 0 };
+const NO_SPLASH = { value: new THREE.Vector2() };
 
 // Color lineal medio de la textura de piel de cada cuerpo (medido sobre sus triángulos): en toda la
 // piel y solo en la cara, que en estas texturas es más oscura y rojiza que los brazos.
@@ -335,8 +334,44 @@ float streetStripe(float s, float duty, float w) {
 }
 `;
 
+// El salpique queda pegado al tejido y conserva el lado al girar o cruzar
+// las piernas. Aprovechar el grano de la prenda para romper el borde del
+// agua y separar gotas por encima de la mancha, sin otro mapa de ruido.
+const WHEEL_SPLASH = /* glsl */ `
+uniform vec2 uStreetSplash;
+float streetSplash(vec3 p, float grain) {
+  if (max(uStreetSplash.x, uStreetSplash.y) <= 0.) return 0.;
+  float pixel = length(fwidth(p));
+  float amount = p.x > 0. ? uStreetSplash.x : uStreetSplash.y;
+  if (amount <= 0. || p.y >= .42) return 0.;
+  float outside = smoothstep(.018, .088, abs(p.x));
+  float edge = .13 + .095 * amount + .065 * outside + .25 * (grain - .5);
+  float spray = 1. - smoothstep(edge - .026, edge + .024, p.y);
+  float drops = .85 * smoothstep(.56, .69, grain);
+  // Gotas sueltas en el borde, cada una con centro y tamaño distintos.
+  // Cuando la pierna ocupa unos pocos píxeles solo queda la mancha grande.
+  if (p.y > .11 && pixel < .01) {
+    vec2 grid = vec2(p.x * 66. + p.z * 51. + p.y * 14., p.y * 54. - p.z * 19.) + uStreetSeed;
+    float h = streetHash(floor(grid));
+    vec2 center = .5 + .36 * (fract(h * vec2(19., 37.)) - .5);
+    float radius = .13 + .12 * fract(h * 13.);
+    float drop = 1. - smoothstep(radius - .08, radius + .08, length(fract(grid) - center));
+    drops = max(drops, drop * step(.68, h) * (1. - smoothstep(.004, .01, pixel)));
+  }
+  drops *= 1. - smoothstep(.29, .42, p.y);
+  float patchy = .47 + .53 * smoothstep(.31, .58, grain);
+  return amount * (.44 + .56 * outside) * mix(drops, patchy, spray);
+}
+`;
+
 const SURFACES = {
-  skin: SKIN_FINISH,
+  skin: /* glsl */ `
+    ${SKIN_FINISH}
+    // En la pantorrilla descubierta se nota más el brillo que el cambio de color.
+    float splash = streetSplash(p, surfaceNoise);
+    diffuseColor.rgb *= 1. - splash * .105;
+    streetRoughness *= 1. - splash * .36;
+  `,
   fabric: /* glsl */ `
     #ifdef USE_MAP
     if (uStreetClothUniform > .5) {
@@ -410,11 +445,13 @@ const SURFACES = {
     ${RECYCLER_VEST_CLOTH}
     float soiled = uStreetHygiene * (.32 + .62 * max(hem, abrasion)) * smoothstep(.22, .72, surfaceNoise);
     diffuseColor.rgb *= mix(vec3(1.), vec3(.58, .52, .48), soiled);
-    // Lluvia primero en los hombros y salpicaduras en los bajos.
+    // Los hombros y el bajo se empapan antes. El agua recién salpicada
+    // deja una película más brillante incluso sobre un jean ya húmedo.
     float exposure = max(hem, smoothstep(.723, .825, p.y));
     float wet = clamp(uStreetWet * (.61 + .46 * exposure + .52 * surfaceNoise), 0., 1.);
-    diffuseColor.rgb *= 1. - wet * .44;
-    streetRoughness = clamp(streetRoughness * (1. - wet * .21), .34, .99);
+    float splash = step(.5, vStreetZone) * streetSplash(p, surfaceNoise);
+    diffuseColor.rgb *= (1. - wet * .44) * (1. - splash * (.61 - wet * .13));
+    streetRoughness = clamp(streetRoughness * (1. - wet * .21) * (1. - splash * .39), .34, .99);
   `,
   shoes: /* glsl */ `
     float sole = 1.0 - smoothstep(.025, .065, p.y);
@@ -448,8 +485,9 @@ const SURFACES = {
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.2126, .7152, .0722))) * vec3(.34, .32, .3), underside);
     streetRoughness = clamp(.82 + use * .12 + surfaceNoise * .035, .80, .98);
     ${CIVIL_SHOES}
-    diffuseColor.rgb *= 1. - uStreetWet * .3;
-    streetRoughness = mix(streetRoughness, streetRoughness * .72, uStreetWet);
+    float splash = streetSplash(p, surfaceNoise);
+    diffuseColor.rgb *= (1. - uStreetWet * .3) * (1. - splash * .36);
+    streetRoughness = mix(streetRoughness, streetRoughness * .72, uStreetWet) * (1. - splash * .36);
   `,
   hair: HAIR_FINISH,
   beard: BEARD_FINISH
@@ -503,7 +541,7 @@ ${RECYCLER_VEST_FIT}
  * `leather` y `shoeTone`, del zapato de cuero, que nadie lleva del naranja de su textura.
  */
 export function applyStreetMaterial(material, mesh, {
-  kind, frame, wear = 2, seed = 0, detailTexture = null, stubble = 0, faceTint = null, brows = null, bodyId, iris, beardTone, curl = 0, curlRelief = 0,
+  kind, frame, clothingMoisture = null, wear = 2, seed = 0, detailTexture = null, stubble = 0, faceTint = null, brows = null, bodyId, iris, beardTone, curl = 0, curlRelief = 0,
   tonos = null, garment = null, clothUniform = false, leather = false, shoeTone = null, civilian = false, vecino = null, textiles = null, shoeFinish = null, workwear = 0, recyclerVest = 0
 } = {}) {
   if (!KINDS.has(kind)) throw new Error(`Superficie de personaje desconocida: ${kind}`);
@@ -568,7 +606,7 @@ export function applyStreetMaterial(material, mesh, {
     Object.assign(u, {
       uStreetRestMatrix: { value: restMatrix },
       uStreetSeed: { value: seed },
-      uStreetWet: streetWetness
+      uStreetWet: clothingMoisture?.wetUniform ?? streetWetness
     });
     if (kind === 'hair' || kind === 'beard' || kind === 'skin') u.uStreetEyes = { value: frame.eyes };
     if (kind === 'hair') Object.assign(u, {
@@ -578,6 +616,7 @@ export function applyStreetMaterial(material, mesh, {
     });
     if (kind === 'beard') u.uStreetScruff = { value: scruff ? 1 : 0 };
     if (relief || kind === 'shoes') Object.assign(u, {
+      uStreetSplash: clothingMoisture?.splashUniform ?? NO_SPLASH,
       uStreetWear: { value: THREE.MathUtils.clamp(wear / 2, 0, 1) },
       uStreetHygiene: frame.hygieneDirt,
       uStreetCivil: { value: civilSurface ? 1 : 0 }
@@ -636,6 +675,7 @@ export function applyStreetMaterial(material, mesh, {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         ${COMMON}${reliefVarying}
+        ${relief || kind === 'shoes' ? WHEEL_SPLASH : ''}
         ${kind === 'skin' ? 'uniform vec4 uStreetFaceProfile; uniform vec4 uStreetBeardTone;' : ''}
         ${kind === 'beard' ? 'uniform float uStreetScruff;' : ''}
         ${kind === 'hair' ? 'uniform vec3 uStreetScalp; varying float vStreetRoot;' : ''}
@@ -664,7 +704,7 @@ export function applyStreetMaterial(material, mesh, {
           normal = normalize(normal - sign(area) * gradient / max(abs(area), 1e-9));
         }`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|street:v8:${kind}`;
+  material.customProgramCacheKey = () => `${previousKey}|street:v9:${kind}`;
   chainSunField(material);
   material.needsUpdate = true;
 }

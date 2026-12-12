@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createRealisticCharacter } from '../character/RealisticCharacter.js';
+import { createClothingMoisture } from '../character/clothingMoisture.js';
 import { el } from './dom.js';
 import { icon, setIcon } from './icons.js';
 
@@ -83,7 +84,8 @@ export function createCreatorPreview(root, resizeName) {
         await char.setLook(look);
         if (pose) char.applyMotion(pose);
       } else {
-        char = await createRealisticCharacter(look, { acabadoCivil: true });
+        // Al probarse una prenda se ve seca incluso si está lloviendo en la partida.
+        char = await createRealisticCharacter(look, { acabadoCivil: true, clothingMoisture: createClothingMoisture() });
         scene.add(char.group);
       }
       eyeHeight = char.eyePosition(eye)?.y ?? 1.68;

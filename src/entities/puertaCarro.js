@@ -3,6 +3,7 @@ import { getCarGeometry } from '../world/bogota/VehicleBody.js';
 import { Batch, COLOR, bar, box } from '../world/bogota/carParts.js';
 import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 import { hojasDeCarro } from './hojasPuerta.js';
+import { bajoPuerta } from './marcoPuerta.js';
 
 const GIRO = 1.215, BURLETE = .027;
 const remates = new WeakMap();
@@ -17,7 +18,7 @@ function remate(body, lado) {
   const [atrás, frente] = s.gaps.doors[0], largo = frente - atrás;
   const z = (x, y, menos) => lado * (body.sideZ(x, y) - menos);
   const marco = (x, y) => [x, y, z(x, y, .018)];
-  const bajo = x => Math.max(body.bottom0(x) + (s.sillCut ?? (s.rocker ?? .085) + .025), body.yBottom(x) + .025);
+  const bajo = x => bajoPuerta(body, x);
   const puntos = [marco(atrás + .012, bajo(atrás)), marco(atrás + .012, body.belt(atrás))];
   for (let i = 0; i <= 9; i++) {
     const x = atrás + .012 + (largo - .024) * i / 9;

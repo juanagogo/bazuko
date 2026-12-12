@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AudioSystem } from '../src/systems/AudioSystem.js';
+import { LlantasEnCharcos } from '../src/systems/LlantasEnCharcos.js';
 import { createFakeAudioContext } from './helpers/fake-audio-context.js';
 
 class Sample {
@@ -144,6 +145,118 @@ test('el agua que queda en el asfalto aumenta los agudos, la voz baja Tráfico y
   tick([v]);
   assert.equal(bus.gain.value, 0);
   assert.equal(road.active.size, 0);
+});
+
+test('los dos ejes de un carro civil producen una sola salpicadura de Tráfico al cruzar una cuneta', t => {
+  const { audio, tick, master, sources } = fixture(t);
+  tick([]);
+  const charcos = { surfaceAt: x => x >= 3 && x <= 3.22 ? 1 : 0, step() {} };
+  const game = { audio, weather: { wetness: .9 }, world: { active: { streetPuddles: charcos } } };
+  const cruzar = speed => {
+    const v = car(0, 0, speed);
+    Object.assign(v.car, { length: 4, width: 1.8, group: { rotation: { y: 0 } } });
+    const ruedas = new LlantasEnCharcos(v, 15);
+    for (let frame = 0; frame < 48; frame++) {
+      v.car.position.x = frame * speed / 30;
+      ruedas.actualizarTrafico(game, 1 / 30, frame);
+    }
+  };
+  cruzar(4);
+  assert.equal(sources().length, 0);
+  audio.setMix('effects', 0);
+  cruzar(12);
+  assert.equal(sources().length, 1);
+  const [voz] = audio._wheelSplashes;
+  assert.ok(voz.pan.pan.value > .7);
+  assert.deepEqual(voz.gain.connections, [audio._trafficBus]);
+  assert.deepEqual(audio._trafficBus.connections, [master]);
+  audio.setMix('traffic', .5);
+  assert.equal(audio._trafficBus.gain.value, .5);
+  audio.vehicles.externalVoiceActive = () => true;
+  for (let i = 0; i < 10; i++) tick([]);
+  assert.ok(audio._trafficBus.gain.value < .25);
+});
+
+test('el chapoteo cambia de lado con la cámara, pierde fuerza con la distancia y no reserva voces lejanas', t => {
+  const { audio, tick, camera, listener, sources } = fixture(t);
+  assert.equal(audio.playWheelSplash(.4, 3, 0, 0), false);
+  listener.x = 10;
+  tick([]);
+  for (const p of [[.4, 38, 0, 0], [.4, 10, 35, 0], [.62, 36, 0, 0], [NaN, 8, 0, 0], [.4, NaN, 0, 0]]) {
+    assert.equal(audio.playWheelSplash(...p), false);
+  }
+  assert.equal(sources().length, 0);
+  assert.equal(audio._wheelSplashBuffers.length, 0);
+  assert.ok(audio.playWheelSplash(.4, 13, 0, 0));
+  const [cerca] = audio._wheelSplashes;
+  assert.ok(cerca.pan.pan.value > .7);
+  cerca.source.onended();
+  assert.ok([cerca.source, cerca.gain, cerca.pan].every(n => !n.connections.length));
+  camera.matrixWorld.elements[0] = -1;
+  assert.ok(audio.playWheelSplash(.4, 25, 0, 0));
+  const [lejos] = audio._wheelSplashes;
+  assert.ok(lejos.pan.pan.value < -.7);
+  assert.ok(lejos.gain.gain.value < cerca.gain.gain.value / 3);
+});
+
+test('dos tomas breves de rueda, sin azar del mundo, con cola de gotas y margen al superponerlas', t => {
+  const { audio, tick, sources } = fixture(t);
+  tick([]);
+  t.mock.method(Math, 'random', () => { throw new Error('azar del juego'); });
+  assert.ok(audio.playWheelSplash(.62, 3, 0, 0));
+  assert.ok(audio.playWheelSplash(.62, -3, 0, 0));
+  assert.equal(audio.playWheelSplash(.62, 0, 0, 3), false);
+  assert.equal(sources().length, 2);
+  const [a, b] = audio._wheelSplashes;
+  assert.ok(a.source.buffer !== b.source.buffer && b.gain.gain.value < a.gain.gain.value);
+  let sumaPicos = 0;
+  for (const { source, gain } of [a, b]) {
+    const data = source.buffer.getChannelData(0), duration = source.buffer.duration / source.playbackRate.value;
+    const rms = x => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
+    const frente = rms(data.subarray(0, data.length / 4)), gotas = rms(data.subarray(-data.length / 4));
+    assert.ok(duration > .37 && duration < .5 && !source.loop);
+    assert.ok(frente > .15 && gotas > .009 && gotas < frente * .25);
+    assert.ok(data[0] === 0 && data.at(-1) === 0);
+    sumaPicos += data.reduce((max, v) => Math.max(max, Math.abs(v)), 0) * gain.gain.value;
+  }
+  assert.ok(sumaPicos < .5);
+  a.source.onended();
+  b.source.onended();
+  assert.ok(audio.playWheelSplash(.27, 3, 0, 0));
+  const [lenta] = audio._wheelSplashes;
+  assert.equal(lenta.source.buffer, a.source.buffer);
+  assert.ok(lenta.gain.gain.value < a.gain.gain.value && lenta.source.playbackRate.value < a.source.playbackRate.value);
+});
+
+test('la salpicadura de rueda se suelta en pausa, silencio y ocultación sin afectar el agua del jugador', t => {
+  const { audio, tick, sources, ctx } = fixture(t);
+  tick([]);
+  const sonar = () => audio.playWheelSplash(.5, 2, 0, 2);
+  for (const cortar of [
+    v => audio.setPaused(v),
+    v => audio.setMuted(v),
+    v => audio.setVolume(v ? 0 : .7),
+    v => audio.setMix('traffic', v ? 0 : 1),
+    v => { document.hidden = v; document.dispatchEvent(new Event('visibilitychange')); }
+  ]) {
+    assert.ok(sonar());
+    const [voz] = audio._wheelSplashes, n = sources().length;
+    cortar(true);
+    assert.equal(voz.source.stopAt, 0);
+    assert.equal(voz.source.connections.length, 0);
+    assert.equal(sonar(), false);
+    cortar(false);
+    tick([]);
+    assert.equal(sources().length, n);
+    assert.equal(audio._wheelSplashes.size, 0);
+  }
+  ctx.state = 'suspended';
+  assert.equal(sonar(), false);
+  ctx.state = 'running';
+  audio.setMix('traffic', 0);
+  audio.playWaterSplash(.5);
+  assert.equal(sources().at(-1).buffer, audio._splashBuffer);
+  assert.ok(audio._effectsBus.gain.value > 0);
 });
 
 test('el extremo cercano del articulado rueda junto al andén y el freno libera aire una vez al parar', t => {

@@ -95,7 +95,7 @@ export function buildColpatria({ createSign = null } = {}) {
   }
   // Acceso norte: marquesina, vestíbulo de vidrio oscuro entre las costillas y una puerta en cada uno de los dos
   // vanos del centro. El vestíbulo lee de la fachada una muestra propia: vidrio oscuro y, de noche, luz tibia tenue.
-  box(8, .3, 1.6, x, 4.3, z - d / 2 - .3, stone, 'Marquesina de acceso');
+  box(8, .3, 1.6, x, 4.3, z - d / 2 - .3, stone, 'Marquesina de acceso').userData.rainCover = true;
   const vano = (w - .8) / 8 - .72, puerta = side => box(vano, .12, .1, x + side * (w - .8) / 16, 2.5, z - d / 2 - .14, frame, 'Dintel de puerta');
   puerta(-1);
   const vestibulo = box(w - .8, 4.9, .04, x, 2.45, z - d / 2 - .1, glass, 'Vestíbulo de acceso');

@@ -3,6 +3,7 @@ import { Howl, Howler } from 'howler';
 import { VehicleAudio } from './VehicleAudio.js';
 import { CarDoorAudio } from './CarDoorAudio.js';
 import { LunchAudio } from './LunchAudio.js';
+import { wheelSplashBuffer } from './WheelSplashAudio.js';
 import { FootstepAudio, STEP_SPRITES } from './FootstepAudio.js';
 import { STREET_VOICES, StreetVoices } from './StreetVoices.js';
 import { setPan, voicePan } from './voiceVariety.js';
@@ -125,6 +126,9 @@ export class AudioSystem {
     this.streetVoiceSounds = Object.fromEntries(STREET_VOICES.map(clip => [clip.key,
       sound(clip.file, { volume: 0, loop: false, pool: 1, onplayerror: stopBlockedVoice })]));
     this._theftVoices = new Map();
+    this._wheelSplashes = new Set();
+    this._wheelSplashBuffers = [];
+    this._nextWheelSplash = 0;
     this.vehicles = new VehicleAudio(this.vehicleSounds, Math.random, this.driverSounds, () => this._fx('traffic'));
     this._syncRoad();
     this.streetVoices = new StreetVoices({ bank: this.streetVoiceSounds });
@@ -311,7 +315,10 @@ export class AudioSystem {
 
   _syncRoad() {
     const enabled = !this.muted && this.volume > 0 && this.mix.traffic > 0;
-    if (!enabled) this._activeTransit?.stop(true);
+    if (!enabled) {
+      this._activeTransit?.stop(true);
+      this._stopWheelSplashes();
+    }
     this.vehicles.setRoadEnabled(enabled);
   }
 
@@ -632,6 +639,7 @@ export class AudioSystem {
       this._feet.stop();
       this._doorAudio?.stop();
       this._stopLunch();
+      this._stopWheelSplashes();
       this.updateSteps(false, false); this.updateBoost(false);
       this.actualizarDerrape(0);
       if (this._ambientId !== undefined) this.sounds.ambient.pause(this._ambientId);
@@ -692,6 +700,8 @@ export class AudioSystem {
     this._feet.dispose();
     this._doorAudio?.stop();
     this._doorAudio = null;
+    this._stopWheelSplashes();
+    this._wheelSplashBuffers.length = 0;
     this._trafficBus?.disconnect?.();
     this._trafficBus = null;
     this.actualizarDerrape(0);
@@ -982,6 +992,56 @@ export class AudioSystem {
     } catch {}
   }
 
+  /** Agua de las llantas del tráfico, situada en el charco que cruzó la rueda. */
+  playWheelSplash(intensity, x, y, z) {
+    const listener = this._listenerPosition;
+    if (!listener || !this.vehicles.road?.enabled || this._paused || globalThis.document?.hidden ||
+        this._wheelSplashes.size >= 2 || !Number.isFinite(intensity) || intensity <= 0) return false;
+    const distance = Math.hypot(x - listener.x, y - (listener.y ?? 0), z - listener.z);
+    if (!(distance < 28)) return false;
+    const force = Math.min(.62, intensity), near = Math.min(1, (28 - distance) / 25);
+    const level = (.045 + .46 * force) * near * near * (this._wheelSplashes.size ? .73 : 1);
+    // Ahorrar también las tomas casi inaudibles en el borde del alcance.
+    if (level < .016) return false;
+    const fx = this._fx('traffic');
+    if (!fx?.ctx.createBuffer || !fx.ctx.createBufferSource) return false;
+    const { ctx, out } = fx;
+    try {
+      const variant = this._nextWheelSplash;
+      const buffer = this._wheelSplashBuffers[variant] ??= wheelSplashBuffer(ctx, variant);
+      const source = ctx.createBufferSource(), pan = ctx.createStereoPanner?.(), gain = ctx.createGain();
+      source.buffer = buffer;
+      if (source.playbackRate) source.playbackRate.value = .8 + .51 * force + .04 * variant;
+      gain.gain.value = level;
+      source.connect(pan ?? gain);
+      if (pan) {
+        pan.pan.value = 2.25 * voicePan(listener, this.vehicles.camera, { x, z });
+        pan.connect(gain);
+      }
+      gain.connect(out);
+      const voice = { source, pan, gain };
+      source.onended = () => {
+        source.onended = null;
+        source.disconnect();
+        pan?.disconnect();
+        gain.disconnect();
+        this._wheelSplashes.delete(voice);
+      };
+      this._wheelSplashes.add(voice);
+      try { source.start(ctx.currentTime); }
+      catch { source.onended(); return false; }
+      this._nextWheelSplash = 1 - variant;
+      return true;
+    } catch { return false; }
+  }
+
+  _stopWheelSplashes() {
+    for (const { source } of this._wheelSplashes) {
+      source.stop();
+      source.onended?.();
+    }
+  }
+
   /** Salpicadura breve reutilizable; sigue el canal de efectos, silencio y pausa. */
   playWaterSplash(intensity = .5) {
     if (!this.volume || !this._level('effects') || globalThis.document?.hidden) return;
@@ -1156,10 +1216,20 @@ export class AudioSystem {
   }
 
   /** Volumen del bucle de lluvia según la intensidad del clima (llovizna suave, tormenta fuerte). */
-  setRainLevel(level = 0, wetness = level) {
+  setRainLevel(level = 0, wetness = level, cover = 0, dt = 0) {
     if (this.vehicles?.road) this.vehicles.road.wetness = Math.max(0, Math.min(1, wetness));
-    const scale = .4 + .6 * Math.max(0, Math.min(1, level));
-    if (scale === this._rainScale || (scale > .4 && scale < 1 && Math.abs(scale - this._rainScale) < .01)) return;
+    // Suena el agua en la calle aunque el jugador haya alcanzado el toldo. El
+    // cambio de volumen tarda un instante para evitar saltos al cruzar el borde.
+    const target = 1 - .62 * Math.max(0, Math.min(1, cover));
+    const start = this._rainCoverGain ?? 1, delta = target - start;
+    const blend = dt > 0 && Math.abs(delta) > .001 ? start + delta * -Math.expm1(-dt * 6) : target;
+    this._rainCoverGain = blend;
+    const scale = (.4 + .6 * Math.max(0, Math.min(1, level))) * blend;
+    // La mezcla llega al valor exacto al terminar de cruzar un alero, incluso
+    // en llovizna. La deriva del clima no debe escribir en Howler a cada cuadro.
+    const llego = blend === target && start !== target;
+    const estable = blend === target && (level <= 0 || level >= 1);
+    if (scale === this._rainScale || (!llego && !estable && Math.abs(scale - this._rainScale) < .01)) return;
     this._rainScale = scale;
     this._applyRainLevel(this._level('ambient'));
   }

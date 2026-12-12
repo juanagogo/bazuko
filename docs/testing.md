@@ -327,6 +327,19 @@ La prueba larga de tráfico monta el tráfico como una partida: ciudad completa,
 
 `motos-domicilio.test.js` cuida las motos de reparto (`motos.js`): con cajón gastan del azar del juego lo mismo que antes de tenerlo; la mitad de los grupos del juego es de domicilio y cada cajón va sobre su moto, y la moto con su cajón cabe en la huella que choca y no pasa de su tope de triángulos; la llanta va marcada como caucho y con poco polvo, la placa lleva trazos finos y el casco es gris con borde.
 
+## Aguacero, charcos y ropa
+
+Usa el mismo encuadre y hora en ambas capturas. En La Candelaria, la calle de este a oeste que bordea la plaza tiene una acumulación de agua cerca de X 310,14 y Z 33,75. En las pruebas, la rueda del lado del andén de un sedán que avanza hacia +X a 11,9 m/s pasa por ese punto. El protagonista está a pie en el andén, en X 310,4 y Z 35,8.
+
+1. Comprueba el retardo entre el contacto de la primera rueda y la reacción. A 60 Hz deben pasar unos 27 cuadros en esta escena. El segundo eje deja otro abanico de gotas. Se ve un único sobresalto y el personaje conserva el equilibrio.
+2. Repite con un peatón en movimiento. Sigue su ruta y mira hacia el origen del agua. En seco se conserva el paso sin salpicadura. Comprueba también con sombrilla y bolsa de mercado.
+3. Camina desde X 154 y Z 89 hacia la cubierta de la gasolinera de noche, en aguacero y sin calor. Al cruzar el borde se corta el frío y el volumen baja suavemente. Comprueba que el pantalón sigue mojado y empieza a secarse.
+4. Repite debajo y encima del viaducto, en el borde de un puesto y en el cambuche antes y después de poner la lona. La altura de la cámara no debe cambiar la exposición del jugador.
+
+```sh
+node --experimental-test-module-mocks --test --test-concurrency=1 tests/{agua-llantas,salpicaduras-llantas,salpicadura-jugador,npc-salpicadura,clothing-moisture,exposicion-lluvia,cubiertas-lluvia,pedalera}.test.js
+```
+
 ## Comedor y taller
 
 Para probar las dos paradas en escritorio, ejecuta las pruebas en serie desde la raíz del proyecto.

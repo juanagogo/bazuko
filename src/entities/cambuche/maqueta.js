@@ -102,7 +102,7 @@ export class Maqueta {
    * pinta por punto y no por cuadro, para degradados. `sombra(u, v, y)` oscurece por punto: la mugre de la orilla y
    * la sombra de lo que toca el piso.
    */
-  tela(nu, nv, punto, color, { tono = .09, suave = false, sombra = null } = {}) {
+  tela(nu, nv, punto, color, { tono = .09, suave = false, sombra = null, cubierta = false } = {}) {
     const positions = [], normals = [], colors = [], grid = [];
     for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
       const u = i / nu, v = j / nv, p = punto(u, v);
@@ -129,6 +129,7 @@ export class Maqueta {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    if (cubierta) geometry.userData.rainCover = true;
     this.partes.push(geometry);
     return this;
   }
@@ -146,7 +147,13 @@ export class Maqueta {
   /** Une todo en una geometría y suelta las partes. */
   geometria() {
     const merged = mergeGeometries(this.partes, false);
-    for (const part of this.partes) part.dispose();
+    let start = 0;
+    for (const part of this.partes) {
+      const end = start + part.attributes.position.count;
+      if (part.userData.rainCover) (merged.userData.rainRanges ??= []).push([start, end]);
+      start = end;
+      part.dispose();
+    }
     this.partes = [];
     merged.computeBoundingBox();
     merged.computeBoundingSphere();

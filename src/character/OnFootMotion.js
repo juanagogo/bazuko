@@ -70,6 +70,7 @@ export class OnFootMotion {
   reset(keepEffort = false) {
     this.drive = this.brake = this.bank = this.slope = this.step = 0;
     this.bump = this.brace = this.side = this.shoulder = 0;
+    this.splash = null;
     this._person = false;
     this.contact.resident = null;
     this.contact.person = false;
@@ -151,6 +152,10 @@ export class OnFootMotion {
     const hands = t >= .46 ? this._approach(player)
       : (this._prepared + (this._strength - this._prepared) * smoothstep(0, .14, t)) * release;
     this.brace = this._person && t < .46 ? 0 : Math.max(hands, this.brace - 6 * dt);
+    if (this.splash) {
+      this.splash.time += dt;
+      if (this.splash.time >= 1 - 1e-8 || this.bump || this.brace) this.splash = null;
+    }
     return this;
   }
 }

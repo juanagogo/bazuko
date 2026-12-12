@@ -44,25 +44,33 @@ function crearMalla() {
       void main() {
         float edad = max(0., uTiempo - aAgua.x), t = edad / ${VIDA};
         float fuerza = aAgua.y, semilla = aAgua.z, gota = step(.5, aGota);
-        vec3 azar = fract(semilla * vec3(.56, .37, .83) + aGota * vec3(.618, .414, .732));
+        // Desfasar el tamaño y la salida. Si todas nacen a la vez se ven estrellas
+        // blancas a intervalos regulares entre la rueda y la bruma.
+        vec3 azar = fract((aGota + semilla * 37.) * vec3(.1031, .11369, .13787));
+        azar += dot(azar, azar.yxz + 19.19);
+        azar = fract((azar.xxy + azar.yzz) * azar.zyx);
         vec2 atras = aSalida.xy, fuera = vec2(-atras.y, atras.x) * aSalida.z;
         float apertura = mix(.76, .12 + azar.y * 1.9, gota);
         vec2 velocidad = (atras * (1. + azar.x * 2.2) + fuera * apertura) * (.5 + fuerza * .94);
-        float ascenso = mix(.42 + fuerza * .62, 1.2 + azar.z * 1.5, gota);
-        float gravedad = mix(1.4, 8.2, gota);
-        vec2 deriva = velocidad * edad + uViento * edad * edad * mix(.27, .05, gota);
-        float altura = .09 + edad * (ascenso - .5 * gravedad * edad);
+        float ascenso = mix(.32 + fuerza * .5, .96 + azar.z * 1.51, gota);
+        float gravedad = mix(1.4, 9.81, gota);
+        float demora = gota * .039 * azar.y;
+        float vuelo = max(0., edad - demora);
+        vec2 deriva = velocidad * vuelo + uViento * vuelo * vuelo * mix(.27, .05, gota);
+        deriva -= atras * demora * (2. + 8. * fuerza);
+        float altura = .065 + vuelo * (ascenso - .5 * gravedad * vuelo);
         vec3 centro = aOrigen + vec3(deriva.x, max(.035, altura), deriva.y);
         vec4 vista = viewMatrix * vec4(centro, 1.);
-        vec3 trayectoria = mat3(viewMatrix) * vec3(velocidad.x, ascenso - gravedad * edad, velocidad.y);
+        vec3 trayectoria = mat3(viewMatrix) * vec3(velocidad.x, ascenso - gravedad * vuelo, velocidad.y);
         vec2 eje = trayectoria.xy / max(.001, length(trayectoria.xy));
         vec2 normal = vec2(-eje.y, eje.x);
-        float ancho = mix(.115 + edad * (.58 + fuerza * .55), .009 + .008 * azar.y, gota);
-        float largo = mix(.3 + edad * (.68 + fuerza * .7), .035 + .028 * azar.x, gota);
+        float ancho = mix(.115 + edad * (.58 + fuerza * .55), .003 + .0055 * azar.y, gota);
+        float largo = mix(.3 + edad * (.68 + fuerza * .7), ancho + length(trayectoria.xy) * (.002 + .0025 * azar.x), gota);
         vista.xy += eje * position.x * largo + normal * position.y * ancho;
         gl_Position = projectionMatrix * vista;
         vUv = position.xy; vGota = gota; vSemilla = semilla;
-        vAlfa = fuerza * (1. - smoothstep(.35, 1., t)) * mix(.53, .65 * smoothstep(0., .06, altura), gota);
+        float brillo = (.22 + .31 * azar.z) * smoothstep(0., .018, vuelo) * smoothstep(0., .06, altura);
+        vAlfa = fuerza * (1. - smoothstep(.27, 1., t)) * mix(.43, brillo, gota);
       }
     `,
     fragmentShader: /* glsl */ `

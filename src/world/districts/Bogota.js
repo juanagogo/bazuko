@@ -320,7 +320,8 @@ export class Bogota {
     this._buildExtensions();
     this._buildLakePark();
     this._buildGreenery();
-    this.group.add(buildAvenueOverpass());
+    const overpass = buildAvenueOverpass();
+    this.group.add(overpass);
     const gasStation = buildGasStation({ createSign: signTexture });
     this.group.add(gasStation);
     this._releaseGasCameraCeiling = collisions?.addCameraCeiling?.(gasStation.userData.cameraCeiling);
@@ -335,7 +336,9 @@ export class Bogota {
     // Viaducto y tren de pruebas de la Caracas.
     const metro = buildMetroBogota({ pavement: this.groundMaterials.road, waterBottomAt: (x, z) => this.getWaterInfo(x, z)?.bottomY });
     this.group.add(metro);
-    this.rainCover = buildRainCover(viaduct, this.stationGroup, gasStation, metro, this.shopAwnings);
+    this.rainCover = buildRainCover(viaduct, this.stationGroup, gasStation, metro, overpass, tower,
+      [...this.shopAwnings, ...this._eastMarket.rainPanels]);
+    this._eastMarket.rainPanels.length = 0;
     this.lakeWater.material.userData.setRainCover(this.rainCover);
     attachLakeBridgeReflection(this.lakeWater, LAKE_PARK, viaduct, metro, {
       backdrop: this.backdrop, buildings: this.buildingVisibility, tower, getQuality: () => this.graphicsQuality
@@ -1993,7 +1996,25 @@ export class Bogota {
     this.group.updateWorldMatrix(true, true);
   }
 
-  /** Comprueba si la cabeza queda debajo de una cubierta de paso o del paño inclinado de un comercio. */
+  /** Cualquier cubierta real sobre la cabeza, también un tablero a otro nivel. */
+  coversRainAt(x, z, groundY = 0) {
+    const head = groundY + 1.6;
+    return this.rainCover?.coversPoint?.(x, head, z) ??
+      ((this.rainCover?.heightAt?.(x, z) ?? -Infinity) > head || this.isRoofedAt(x, z, groundY));
+  }
+
+  bindRainShelter(shelter) {
+    this._rainShelter?.bindRainCover(null);
+    this._rainShelter = shelter;
+    shelter?.bindRainCover(this.rainCover);
+  }
+
+  bindRainCanopies(...stalls) {
+    this._releaseStallRain?.();
+    this._releaseStallRain = this.rainCover?.attach(stalls.map(stall => stall?.group));
+  }
+
+  /** Cubiertas de paso y paños de los comercios. Mantiene la distinción entre la isla y sus rampas. */
   isRoofedAt(x, z, groundY = 0) {
     const head = groundY + 1.6;
     if (underTerminalRoof(x, z, head) || underGasCanopy(x, z, head)) return true;
@@ -2068,6 +2089,9 @@ export class Bogota {
       setStreetLightLevel(scene, false, 0);
       setStreetLampTwilight(null);
     }
+    this.bindRainShelter(null);
+    this._releaseStallRain?.();
+    this._releaseStallRain = null;
     this.rainCover?.dispose();
     this.rainCover = null;
     this._releaseStationCameraCeiling?.();

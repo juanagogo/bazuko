@@ -31,7 +31,7 @@ export function buildAvenueOverpass() {
     box(1.1, 2.2, .06, x, 1.2, b.z - 2.34, dark);
     for (const y of [4, 7.4, 9.5]) box(1.3, 1.25, .06, x, y, b.z - 2.34, glass);
   }
-  box(b.x1 - b.x0, .4, 3.5, 75, b.clearance + .2, b.z, concrete);
+  box(b.x1 - b.x0, .4, 3.5, 75, b.clearance + .2, b.z, concrete).userData.rainCover = true;
   for (const z of [b.z - 1.7, b.z + 1.7]) {
     box(40, .18, .16, 75, 10, z, steel);
     box(42, .18, .16, 75, 7, z, steel);

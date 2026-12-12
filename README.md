@@ -10,6 +10,7 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 ## Características
 
+- Cuando una rueda pisa un [charco junto al andén](docs/choques-peleas-peatones.md#salpicaduras-en-la-candelaria), el agua puede alcanzarte a ti o a un vecino. Busca un [techo para escampar](docs/clima.md#dónde-escampar) y deja que la ropa se seque.
 - Entra al carro con `Y` y cambia a la cabina con `V`. Las gotas y las plumillas siguen la lluvia. Mira el cruce en los espejos o mantén `Shift` para ver la calle detrás de ti. El [GPS](docs/gps-en-carro.md) te da una ruta para conducir y otra para llegar a pie desde donde te bajas.
 - Los vecinos comparten las bancas del parque. Si El Chato te acompaña, busca un sitio a tu lado y se echa mientras recuperas fuerzas. [Descanso en el parque](docs/choques-peleas-peatones.md#descansar-en-el-parque).
 - Pasa por el [comedor del parque](docs/choques-peleas-peatones.md#el-comedor-del-parque). Don Álvaro te sirve un sancocho con seco y te muestra cuándo puedes volver por otra ración.

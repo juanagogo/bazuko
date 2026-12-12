@@ -14,15 +14,18 @@ export function cabinRoof(batch, body, back) {
   const { windshield, backlight, windows } = body.spec;
   const x0 = backlight?.[1] ?? back, x1 = windshield[0];
   const roof = (x, z) => [x, Math.max(body.belt(x), body.topY(x, z) - .032), z];
-  addGrid(batch, 3, 2, (i, j) => {
-    const x = THREE.MathUtils.lerp(x0, x1, i / 3);
+  // En la buseta el paño trasero es casi plano. Se conserva el quiebre
+  // delantero y se reutilizan cuatro triángulos en el cortafuegos.
+  const bus = body.spec.id === 'buseta';
+  addGrid(batch, bus ? 2 : 3, 2, (i, j) => {
+    const x = THREE.MathUtils.lerp(x0, x1, (bus && i ? i + 1 : i) / 3);
     return roof(x, (j - 1) * (body.edgeZ(x) - .013));
   }, { color: COLOR.headliner, mirror: false, out: [0, -1, 0] });
   const pillar = (top, foot, side) => addGrid(batch, 1, 1, (i, j) => {
     const x = j ? top : foot;
     return roof(x, body.edgeZ(x) - (i ? .013 : .092));
   }, { color: COLOR.plasticLight, out: [side, -1, -1] });
-  if (body.spec.id === 'buseta') {
+  if (bus) {
     // La esquina delantera de la buseta es ancha y vertical. Detrás de ella nacen los brazos del espejo.
     addGrid(batch, 1, 1, (i, j) => {
       const x = i ? body.spec.mirror.x - .025 : j ? x1 : body.spec.interior.front;
@@ -43,32 +46,73 @@ export function cabinRoof(batch, body, back) {
 export function cabinFloor(batch, body, back, front, y) {
   const { axleF, axleR, archR } = body.spec;
   const inner = Math.max(.25, Math.min(body.hw(axleF), body.hw(axleR)) - .34);
+  const start = batch.count;
   addGrid(batch, 1, 1, (i, j) => [i ? front : back, y, j ? inner : -inner],
     { color: COLOR.plastic, mirror: false, out: [0, 1, 0] });
   const x0 = Math.max(back, axleR + archR + .02), x1 = Math.min(front, axleF - archR - .02);
   if (x0 < x1) addGrid(batch, 1, 1, (i, j) => [i ? x1 : x0, y, j ? body.sideZ(i ? x1 : x0, y) - .018 : inner],
     { color: COLOR.plastic, out: [0, 1, 0] });
+  if (body.spec.id === 'furgon') batch.pisoPedalera = { start, end: batch.count, inner };
 }
 
 // La base del panorámico se adelanta varios centímetros en el centro. El cortafuegos
 // comparte toda esa curva con el vidrio para que no asome la calle bajo el limpiabrisas.
 export function cabinFirewall(batch, body, front, floor) {
   const { interior, axleF, archR, windshield, windshieldFrit = .03 } = body.spec;
-  const foot = Math.max(interior.seat + .31, Math.min(interior.dash - .04, axleF - archR - .04));
-  const width = body.sideZ(foot, floor) - .015;
+  let upperEdge;
+  let foot = Math.max(interior.seat + .31, Math.min(interior.dash - .04, axleF - archR - .04));
   if (body.spec.id === 'buseta') {
-    // El frente vertical de la buseta termina detrás del cristal, por debajo de los relojes.
+    // En la buseta el eje queda detrás de los pedales. El frente del puesto
+    // se cierra junto al extremo de la tarima, detrás del cristal.
+    foot = interior.dash - .126;
+    const width = body.sideZ(foot, floor) - .073;
     const top = interior.belt + .104, half = body.sideZ(front, Math.min(body.belt(front), top)) - .015;
-    addGrid(batch, 1, 1, (i, j) => [j ? front : foot, j ? top : floor, (i ? 1 : -1) * (j ? half : width)],
+    const inner = body.hw(axleF) - .425;
+    batch.pedalera = { start: batch.count, end: batch.count + 4, inner, bordeEje: axleF + archR,
+      limite: { x: foot + .028, y: floor, pendiente: .45, z: width + .02 } };
+    addGrid(batch, 3, 1, (i, j) => [j ? front : foot, j ? top : floor,
+      (i < 2 ? -1 : 1) * (i === 1 || i === 2 ? inner : j ? half : width)],
       { color: COLOR.dash, mirror: false, out: [-1, 0, 0] });
     return;
   }
+  if (body.spec.id === 'furgon') {
+    // El furgón lleva el eje bajo el tablero. Dejar el hueco para las dos
+    // punteras solo en el centro, con un resalto sobre cada paso de rueda.
+    const inner = body.hw(axleF) - .34, back = axleF - archR - .025;
+    const base = interior.dash - .01, top = body.spec.archY + archR + .07;
+    const start = batch.count;
+    foot = interior.dash + .078;
+    const x = j => j ? foot : base, y = j => j ? top : floor;
+    // El hueco se abre junto a las pantorrillas y se estrecha sobre el eje.
+    const z = (i, j) => j ? inner + (i ? .066 : .158) : inner;
+    const outer = (x, y) => body.sideZ(x, y) - .065;
+    addGrid(batch, 1, 1, (i, j) => [x(j), y(j), i ? z(1, j) : -z(1, j)],
+      { color: COLOR.dash, mirror: false, out: [-1, 0, 0] });
+    upperEdge = batch.count - 2;
+    addGrid(batch, 1, 1, (i, j) => [back, y(j), i ? outer(back, y(j)) : z(0, j)],
+      { color: COLOR.dash, out: [-1, 0, 0] });
+    addGrid(batch, 1, 1, (i, j) => [i ? x(j) : back, y(j), z(i, j)],
+      { color: COLOR.plastic, out: [0, 0, -1] });
+    addGrid(batch, 1, 1, (i, j) => [i ? foot : back, top, j ? outer(i ? foot : back, top) : z(i, 1)],
+      { color: COLOR.plastic, out: [0, 1, 0] });
+    batch.pedalera = { start, end: batch.count, inner: z(0, 1),
+      limite: { x: foot + .035, y: top, pendiente: .4, z: inner + .26 } };
+    floor = top;
+  }
+  const width = body.sideZ(foot, floor) - (upperEdge === undefined ? .015 : .065);
   // Un abanico por lado comparte las dos esquinas del piso y el punto central del parabrisas.
   const place = (x, y, z) => batch.v(x, y, z, -1, 0, 0, undefined, undefined, ...COLOR.dash);
   const base = body.st(windshield[1] - windshieldFrit);
-  const middle = place(...body.pos(base, ROW.TC));
   const left = place(foot, floor, -width), right = place(foot, floor, width);
-  batch.tri(left, right, middle);
+  if (upperEdge !== undefined) batch.pedalera.end = batch.count;
+  const middle = place(...body.pos(base, ROW.TC));
+  if (upperEdge !== undefined) {
+    // El centro permanece fijo al abollarse los costados. Compartir sus dos
+    // vértices con el abanico evita una rendija a lo largo del resalto.
+    batch.tri(left, upperEdge, middle);
+    batch.tri(upperEdge, upperEdge + 1, middle);
+    batch.tri(upperEdge + 1, right, middle);
+  } else batch.tri(left, right, middle);
   for (const side of [-1, 1]) {
     let prev = middle;
     for (let r = ROW.TC - 1; r >= ROW.T1; r--) {

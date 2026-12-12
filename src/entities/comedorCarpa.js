@@ -24,6 +24,7 @@ function montar(grupo, nombre, dibujar, { sombra = true, metal = 0, mapa, lona, 
   });
   const malla = new THREE.Mesh(geometria, material);
   malla.name = nombre;
+  if (lona) malla.userData.rainCover = true;
   malla.castShadow = sombra;
   malla.receiveShadow = !emite;
   grupo.add(malla);

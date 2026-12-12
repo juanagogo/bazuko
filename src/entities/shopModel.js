@@ -42,6 +42,7 @@ const FRONT = 'px nx py ny nz'; // caras que se saltan cuando solo se ve el fren
  */
 export function buildShopGeometry(surtido) {
   const kit = new MeshKit({ alpha: true });
+  const rainRanges = [];
   kit.alphaValue = 0;
   const box = (x, y, z, sx, sy, sz, color, options) => kit.box(x, y, z, sx, sy, sz, color, options);
   // Lo que brilla de noche se dibuja dentro de `lit`: el alfa del vértice es cuánto.
@@ -113,6 +114,7 @@ export function buildShopGeometry(surtido) {
   box(0, FLOOR + 2.45, -.68, 2.62, .1, 1.66, C.concreto);
   // Traslapos y nervios de las chapas, con goterón al borde que da a la calle.
   const roof = { l: -1.3575, r: 1.3575, y: FLOOR + 2.54, back: -1.53, front: .17 };
+  const roofStart = kit.indices.length;
   for (let i = 0; i < 8; i++) {
     const a = roof.l + (roof.r - roof.l) * i / 8, b = roof.l + (roof.r - roof.l) * (i + 1) / 8;
     const paint = shade(i % 2 ? C.zinc : C.zincOscuro, .92 + ruido(i, 8) * .21);
@@ -121,6 +123,7 @@ export function buildShopGeometry(surtido) {
         [r, roof.y + high, roof.front], [l, roof.y + low, roof.front], shade(paint, tone), { facing: [0, 1, 0] });
     }
   }
+  rainRanges.push([roofStart, kit.indices.length]);
   box(0, roof.y - .021, -.68, roof.r - roof.l, .042, 1.7, C.zincOscuro, { skip: 'py' });
   box(0, FLOOR + 2.461, .147, 2.66, .076, .075, SHEET.deepBlue, { bottom: .61, skip: 'nx px nz ny' });
   box(-.78, FLOOR + 2.59, -1.08, .24, .1, .12, C.ladrillo, { rotation: [0, .5, 0] });
@@ -293,11 +296,13 @@ export function buildShopGeometry(surtido) {
     for (let i = 0; i < 8; i++) {
       const x0 = -1.36 + i * .34, skip = 'py' + (i < 7 ? ' px' : '') + (i > 0 ? ' nx' : '');
       box(x0 + .17, 0, length / 2, .34, .03, length, mezcla(i % 2 ? L.hueso : L.pizarra, L.mugre, .2), { bottom: .8, skip });
+      const start = kit.indices.length;
       for (let k = 0; k < 2; k++) for (let r = 0; r < ROWS; r++) {
         const xa = x0 + k * .17, xb = xa + .17, za = r / ROWS * length, zb = (r + 1) / ROWS * length;
         kit.quad([xa, .015, za], [xb, .015, za], [xb, .015, zb], [xa, .015, zb],
           [lonaEn(i, k, r), lonaEn(i, k + 1, r), lonaEn(i, k + 1, r + 1), lonaEn(i, k, r + 1)], { facing: [0, 1, 0] });
       }
+      rainRanges.push([start, kit.indices.length]);
     }
     lit(.55, () => box(0, -.018, length / 2, 2.7, .004, length - .04, shade(C.bombillo, .7), { skip: 'px nx py pz nz' }));
     for (const side of [-1, 1]) kit.tube([[side * 1.36, -.02, 0], [side * 1.36, -.02, length]], .016, 4, C.oscuro);
@@ -388,5 +393,7 @@ export function buildShopGeometry(surtido) {
   kit.tube([[.48, SIDEWALK + .7, .5], [.48, SIDEWALK + .76, .5]], .03, 6, Q.mesa);
   for (const dx of [.1, .15]) box(.5 + dx, SIDEWALK + .5, .62 - dx, .045, .06, .045, C.blanco);
 
-  return kit.geometry();
+  const geometry = kit.geometry();
+  geometry.userData.rainRanges = rainRanges;
+  return geometry;
 }

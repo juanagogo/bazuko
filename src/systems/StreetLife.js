@@ -12,6 +12,7 @@ import { wearWeapon } from './WeaponWear.js';
 import { resolveTrip, travelMinutes, PASAJE } from './Transit.js';
 import { HOGAR, checkIn, checkOut, hasRoom, isOpen, nightEffects } from './Shelter.js';
 import { isFreeSpot } from '../world/bogota/streetLifePlaces.js';
+import { alResguardo } from './ExposicionLluvia.js';
 
 export const PILA = {
   higiene: 35,
@@ -198,9 +199,10 @@ export class StreetLife {
   useBottle() {
     const g = this.game;
     const pila = this.pilaCerca();
-    const lluvia = (g.weather?.isRaining && (g.weather.rainIntensity ?? 1) >= LLUVIA_MIN) ? g.weather.rainIntensity : 0;
-    if (!pila && !lluvia) {
-      toast('La botella está vacía. Se llena con lluvia fuerte o en una pila pública del parque.', 'info');
+    const lluvia = g.weather?.isRaining && (g.weather.rainIntensity ?? 1) >= LLUVIA_MIN;
+    if (!pila && (!lluvia || alResguardo(g.player, g.world?.active))) {
+      toast(lluvia ? 'Aquí estoy bajo techo. Para llenar la botella tengo que salir a la lluvia.'
+        : 'La botella está vacía. Se llena con lluvia fuerte o en una pila pública del parque.', 'info');
       return false;
     }
     return this.fillBottle(pila ? 'pila' : 'lluvia');

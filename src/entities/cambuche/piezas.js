@@ -34,13 +34,13 @@ export function techo() {
   m.tela(8, 5, (u, v) => {
     const x = -1.9 + u * 3.62, z = -1.55 + v * 2.37;
     return [x, lona(x, z) - .03 - (Math.max(0, X0 - x) + Math.max(0, Z0 - z)) * .85, z];
-  }, (u, v) => u < .1 || v < .12 ? P.plastico : P.plasticoClaro, { tono: .1, suave: true });
+  }, (u, v) => u < .1 || v < .12 ? P.plastico : P.plasticoClaro, { tono: .1, suave: true, cubierta: true });
   // Lona azul encima, con dos remiendos de otra lona.
   m.tela(8, 6, (u, v) => {
     const x = -1.2 + u * 3, z = -1.3 + v * 2.3;
     return [x, lona(x, z) - Math.max(0, x - X1) * .9 - Math.max(0, z - Z1) * .5 - Math.max(0, Z0 - z) * .6, z];
   }, (u, v) => (u > .5 && u < .75 && v > .34 && v < .66) || (u < .125 && v > .66) ? P.lonaClara : P.lona,
-    { tono: .1, sombra: (u, v) => 1 - .3 * Math.max(0, Math.max(Math.abs(u - .5), Math.abs(v - .5)) - .4) / .1 });
+    { tono: .1, cubierta: true, sombra: (u, v) => 1 - .3 * Math.max(0, Math.max(Math.abs(u - .5), Math.abs(v - .5)) - .4) / .1 });
   // Dos tiras de cinta gris sobre una rasgadura.
   for (const [x0, z0, x1, z1] of [[-.62, -.74, -.02, -.8], [-.5, -.56, -.08, -.6]]) {
     const largo = Math.hypot(x1 - x0, z1 - z0), nx = -(z1 - z0) / largo * .09, nz = (x1 - x0) / largo * .09;

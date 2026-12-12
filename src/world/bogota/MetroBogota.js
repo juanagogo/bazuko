@@ -182,6 +182,7 @@ export function buildMetroBogota({ pavement, waterBottomAt } = {}) {
     if (roofMap) { roofMat.map = roofMap; roofMat.color.set('#ffffff'); roofMat.opacity = 1; }
     const stationRoof = new THREE.Mesh(roofCurveGeo, roofMat);
     stationRoof.name = 'Cubierta de la estación';
+    stationRoof.userData.rainCover = true;
     stationRoof.rotation.z = Math.PI / 2;
     stationRoof.rotation.y = Math.PI / 2;
     stationRoof.position.set(0, spring, (roofFrom + roofTo) / 2 - station.z);

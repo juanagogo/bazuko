@@ -167,7 +167,7 @@ function desdoblar(parte, cantidad) {
 
 // El contacto cubre todo el tramo que tocó la pared. Si fue un poste,
 // empieza a ceder desde el centro y se agota antes del otro faro.
-function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
+function doblar(parte, carroceria, golpe, fuerza, limite, pintura, cabina) {
   const { spec } = carroceria, { base, malla } = parte;
   const { position: origen, color: esmalte } = base.attributes;
   const { u, v, a, b, ancho = 0 } = golpe;
@@ -183,7 +183,7 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
   const alzada = Math.min(.25, largo * .23);
   const porton = carroceria.belt(-Math.sign(a) * spec.L / 2);
   const cantidad = limite ?? origen.count;
-  const { aro, pasos, forro } = parte;
+  const { aro, pasos, pedalera, pisoPedalera, forro } = parte;
   // En la buseta el piso viaja en el lote de las ópticas por su luz interior.
   const iluminacion = spec.id === 'buseta' && base.attributes.lamp;
   const centroLibre = spec.W / 2 - spec.wheel.width;
@@ -195,6 +195,11 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
   parte.recorrido = 0;
   for (let i = 0; i < cantidad; i++) {
     if (pasos && i >= pasos.start && i < pasos.end) continue;
+    // En los frontales cortos el apoyo de los pies se mantiene en el
+    // bastidor. Los bordes junto a la chapa sí se pliegan con el costado.
+    const panel = pedalera && i >= pedalera.start && i < pedalera.end;
+    if (panel && Math.abs(origen.getZ(i)) <= pedalera.inner + 1e-6) continue;
+    if (pisoPedalera && i >= pisoPedalera.start && i < pisoPedalera.end && Math.abs(origen.getZ(i)) <= pisoPedalera.inner + 1e-6) continue;
     if (aro && i >= aro.start && i < aro.end + 4) continue;
     if (iluminacion && iluminacion.getX(i) === LAMP.SIGN) continue;
     const x = origen.getX(i), y = origen.getY(i), z = origen.getZ(i);
@@ -285,9 +290,23 @@ function doblar(parte, carroceria, golpe, fuerza, limite, pintura) {
     const { position, color } = (parte.propia ??= copia(base)).attributes;
     cambio = true;
     const ox = position.getX(i) - x, oy = position.getY(i) - y, oz = position.getZ(i) - z;
-    const fx = clamp(ox + a * hundir * Math.max(0, avance - Math.abs(ox) / .56), -.56, .56);
+    let fx = clamp(ox + a * hundir * Math.max(0, avance - Math.abs(ox) / .56), -.56, .56);
     let fz = clamp(oz + b * hundir * Math.max(0, paso - Math.abs(oz) / .27), -.27 * paso, .27 * paso);
     const fy = clamp(oy + empujeY * (1 - Math.abs(oy) / .3), -.12 * libre, largo ? alzada + .03 : .28);
+    // El morro corto se comprime hasta el plano inclinado del cortafuegos.
+    // Sus bordes de plástico sí acompañan la arruga exterior.
+    if (panel && pedalera.bordeEje) fx = Math.max(fx, pedalera.bordeEje - x);
+    if (cabina && x >= spec.interior.seat && !panel) {
+      // El anclaje de la placa ya reparte el esfuerzo en el parachoques.
+      if (x >= spec.interior.dash - .21 && !(pedalera && soporte)) {
+        const fondoCabina = cabina.x + (y + fy - cabina.y) * cabina.pendiente;
+        fx = Math.max(fx, Math.min(0, fondoCabina - x));
+      }
+      if (Math.abs(z) >= cabina.z - .12) {
+        const holgura = Math.max(0, Math.abs(z) - cabina.z);
+        fz = z < 0 ? Math.min(fz, holgura) : Math.max(fz, -holgura);
+      }
+    }
     if (tapaInterior && y < spec.r * 2) {
       // La parte baja se pliega entre los guardabarros al acercarse al eje.
       const huecoInicial = Math.max(.08, dr - spec.r - .03);
@@ -399,6 +418,8 @@ export class Abolladuras {
     this.danos = { frente: 0, atras: 0, izquierda: 0, derecha: 0, ultimo: null, revision: 0 };
     this.molduras = pieza(molduras, baseMolduras);
     this.molduras.pasos = geo.batches.trim.wheelWells;
+    this.molduras.pedalera = geo.batches.trim.pedalera;
+    this.molduras.pisoPedalera = geo.batches.trim.pisoPedalera;
     this.molduras.forro = geo.batches.trim.hatchLiner;
     this.molduras.aro = geo.batches.trim.wheel;
     this.giro = 0;
@@ -424,7 +445,7 @@ export class Abolladuras {
     for (const pieza of this.piezas) {
       const exterior = pieza === this.chapa || pieza === this.molduras;
       const fondo = doblar(pieza, this.carroceria, punto, fuerza, pieza === this.molduras ? this.cantidad : undefined,
-        exterior ? pintura : null);
+        exterior ? pintura : null, this.molduras.pedalera?.limite);
       // La puerta plegable de la buseta y algunos parachoques van en
       // las molduras. También cuentan si el poste no alcanza el esmalte.
       if (exterior) marca = Math.max(marca, fondo);

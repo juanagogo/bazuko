@@ -20,7 +20,7 @@ const MARCO = '#406257', MARCO_SOMBRA = '#30473f', BORDE_ZINC = '#b3b6a7';
 const ACOPIO_DRAWS = 752;
 
 /** Cubiertas de acopio contra las medianeras. Entre las dos queda abierta la entrada a la báscula. */
-function cubiertaAcopio(k) {
+function cubiertaAcopio(k, rainRanges) {
   // La pendiente lleva el agua al muro. El borde interior queda alto para manipular carretas.
   for (const { lado, vuelo, frente } of [{ lado: -1, vuelo: 1.72, frente: -.37 }, { lado: 1, vuelo: 2.42, frente: .44 }]) {
     const xMuro = lado * 3.958, xLibre = lado * vuelo;
@@ -29,7 +29,9 @@ function cubiertaAcopio(k) {
       z: frente + (fondo - frente) * i / 12,
       y: i % 2 ? .027 : 0
     }));
+    const start = k.triangulos * 3;
     k.lamina([pliegue.map(p => [xMuro, yMuro + p.y, p.z]), pliegue.map(p => [xLibre, yLibre + p.y, p.z])], BORDE_ZINC);
+    rainRanges.push([start, k.triangulos * 3]);
     k.tramo([xMuro, yMuro - .018, frente], [xLibre, yLibre - .018, frente], .064, .04, '#bdc1b5');
     k.caja(.075, .10, fondo - frente, MARCO, [xLibre, yLibre - .04, (fondo + frente) / 2]);
     k.caja(.062, .065, fondo - frente, ZINC, [xMuro + lado * .011, yMuro - .021, (fondo + frente) / 2]);
@@ -154,8 +156,10 @@ export class SellPoint {
     k.disco(0.3, 9, '#66645f', [2.6, y + 0.002, -0.9], [1.2, 0.8], 1.0);
 
     // Las mallas de zinc son decorativas y sus UUID no consumen azar de la partida.
-    withVisualRandom(() => cubiertaAcopio(k));
+    const rainRanges = [];
+    withVisualRandom(() => cubiertaAcopio(k, rainRanges));
     this.bodega = k.malla(materialDePuesto());
+    this.bodega.geometry.userData.rainRanges = rainRanges;
     this.bodega.name = 'Recicladora';
     for (let i = 0; i < ACOPIO_DRAWS; i++) Math.random();
     this.group.add(this.bodega, buildRecyclerYard(PISO), buildCartContact(PISO));

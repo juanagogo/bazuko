@@ -1,4 +1,5 @@
 import { TILE_SIZE } from '../utils/constants.js';
+import { bajoCubierta } from './ExposicionLluvia.js';
 import { ShuffleBag } from './voiceVariety.js';
 import { azarDeVoces } from './voces/azar.js';
 
@@ -113,8 +114,10 @@ export class FootstepAudio {
     const pos = puddles && !landing && player.position ? support(player, puddles) : player?.position;
     groundType ??= terrain(city, pos, raised);
     const surface = GROUND[groundType] ?? GROUND.sidewalk;
-    if (wet && pos && (city?.rainCover?.heightAt?.(pos.x, pos.z) > pos.y + 1.6 || city?.isRoofedAt?.(pos.x, pos.z, pos.y))) wet = 0;
-    const puddle = wet && puddles && pos && puddles.surfaceAt?.(pos.x, pos.y, pos.z);
+    const cubierta = wet && pos && bajoCubierta(city, pos);
+    const puddle = wet && puddles && pos && (!cubierta || puddles.material?.visible)
+      && puddles.surfaceAt?.(pos.x, pos.y, pos.z);
+    if (cubierta && !puddle) wet = 0;
     // Una película de lluvia sisea. Un charco desplaza agua y deja la suela
     // mojada durante los siguientes dos o tres apoyos, incluso al entrar a cubierto.
     const film = wet * (groundType === 'grass' || groundType === 'dirt' ? .12 : .24);

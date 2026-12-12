@@ -7,9 +7,11 @@ import {
   CHARACTER_SCALE
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
+import { alResguardo, humedadAlPisar } from '../systems/ExposicionLluvia.js';
 import { advanceStride, groundStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
 import { HitLean } from '../character/HitLean.js';
 import { StreetResponse } from '../character/StreetResponse.js';
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
 import { Guardia } from '../systems/Guardia.js';
 import { CollisionSystem } from '../systems/CollisionSystem.js';
 import { BasketHandling } from '../character/BasketHandling.js';
@@ -48,7 +50,7 @@ const emit = (type, detail) => {
 const HIT_RECOVERY = .18;
 
 export class Player {
-  constructor(scene, input, stats=null, audio=null, { animaciones = 'default' } = {}) {
+  constructor(scene, input, stats=null, audio=null, { animaciones = 'default', clothingMoisture = null } = {}) {
     this.audio = audio;
     this.realisticAnimationProfile = animaciones;
     this.jumpVelocity = 0;
@@ -92,6 +94,7 @@ export class Player {
     this.velocity = new THREE.Vector3();
     this.hasInertia = true;
     this._onFoot = new OnFootMotion();
+    this._nextSplash = 0;
     this._direction = new THREE.Vector3();
     this._forward = new THREE.Vector3();
     this._right = new THREE.Vector3();
@@ -111,7 +114,8 @@ export class Player {
     this.root.position.copy(this.position);
     scene.add(this.root);
 
-    this.character = createCharacter();
+    this.clothingMoisture = clothingMoisture;
+    this.character = createCharacter(undefined, clothingMoisture);
     this.character.group.scale.setScalar(CHARACTER_SCALE);
     this.character.group.traverse((o) => {
       if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
@@ -379,7 +383,8 @@ export class Player {
     this.clearVehicleImpact();
     if (kind === 'realista') {
       const loading = this._realisticPromise ??= createRealisticCharacter(this.look ?? {}, {
-        animaciones: this.realisticAnimationProfile, andar: PLAYER_GAIT, acabadoCivil: true, costalJugador: true, poseBicicleta: true
+        animaciones: this.realisticAnimationProfile, andar: PLAYER_GAIT, acabadoCivil: true, costalJugador: true, poseBicicleta: true,
+        clothingMoisture: this.clothingMoisture
       });
       try {
         this._realistic = await loading;
@@ -422,7 +427,7 @@ export class Player {
   _updateBodyLanguage(dt, busy) {
     const energy = this.stats?.energia ?? 100, hunger = this.stats?.hambre ?? 100;
     // Bajo techo no le cae agua encima: no se encoge aunque esté lloviendo afuera.
-    const raining = !!this.game?.weather?.isRaining && !this.game.world?.active?.isRoofedAt?.(this.position.x, this.position.z, this.position.y);
+    const raining = !!this.game?.weather?.isRaining && !alResguardo(this);
     const armed = this.equippedWeapon !== DEFAULT_WEAPON;
     const tired = Math.max(0, 1 - energy / 45);
     this.bodyStyle.stoop = tired * .75 + (raining ? .25 : 0) + (hunger < 20 ? .12 : 0);
@@ -468,6 +473,31 @@ export class Player {
       !this.attack && !this.comboTimer && !this.guardia.active && this.equippedWeapon === DEFAULT_WEAPON &&
       !this.smoking && !this.basuco && !this._basket?.carrying &&
       !this._basket?.gesture && !this._basket?.release && !(this.character.sleepWeight > .01);
+  }
+
+  _canReactToSplash() {
+    const { game, movement } = this;
+    return this.hasInertia && this.canRestOnFoot() && !movement.reply && !movement.stunned &&
+      !movement.guardWeight && !movement.benchWeight && !game?.bench?.active && !game?.dog?._pet &&
+      !game?.carjack?.transition && !game?.transitRide?.active && !game?._traveling &&
+      !game?._arrestPending && !game?._deathPending;
+  }
+
+  /** El lado mojado se decide al llegar el agua, aunque luego cambie el rumbo. */
+  reactToSplash(x, z, strength) {
+    const stride = this._onFoot;
+    if (!(strength > 0) || !Number.isFinite(strength) || !Number.isFinite(x) || !Number.isFinite(z) ||
+        this.atWheel || this.inWater) return false;
+    const yaw = this.root.rotation.y;
+    const flank = (x - this.position.x) * Math.cos(yaw) - (z - this.position.z) * Math.sin(yaw);
+    const side = flank < 0 ? -1 : 1;
+    // El segundo eje también moja el pantalón, aunque no repita la sacudida.
+    this.clothingMoisture?.splash(side, strength);
+    if (stride.splash || stride.bump || stride.brace || this.time < this._nextSplash || !this._canReactToSplash()) return false;
+    const calm = this.game?.cameraRig?.reducedMotion ?? prefiereMovimientoReducido();
+    stride.splash = { time: 0, side, weight: Math.sqrt(Math.min(1, strength)), calm };
+    this._nextSplash = this.time + 1.35; // Las dos ruedas del carro provocan un solo sobresalto.
+    return true;
   }
 
   setBasketCarry(carrying) {
@@ -886,7 +916,7 @@ export class Player {
         // Sigue habiendo corrección de trayectoria en el salto. Soltar la tecla en el aire
         // conserva el impulso de salida: solo se puede clavar el pie al recuperar el suelo.
         delta = this.isGrounded
-          ? groundStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, moving, this.game?.weather?.wetness, this.load)
+          ? groundStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, moving, humedadAlPisar(this), this.load)
           : advanceStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, moving ? 17 * JUMP.airControl : 1.6, 37 * JUMP.airControl);
       } else {
         const air = !this.isGrounded && !this.waterMovement.swimming ? JUMP.airControl : 1;
@@ -1235,11 +1265,13 @@ export class Player {
     }
 
     const riding = !!this.ridingBike;
-    m.reply = walkPose && !(m.stride?.shoulder > .05) && !running && !riding && !stunned && !this.guardia.active && !this.hasCart && !this.smoking &&
+    if (m.stride?.splash && !this._canReactToSplash()) m.stride.splash = null;
+    const splashed = !!m.stride?.splash;
+    m.reply = !splashed && walkPose && !(m.stride?.shoulder > .05) && !running && !riding && !stunned && !this.guardia.active && !this.hasCart && !this.smoking &&
       this.paranoia < .05 && Math.abs(this._glance) < .05
       ? this._response.update(this, this.game?.world?.active?.minds) : null;
     const reacting = stunned && !this._impactHeavy && this.hitLean.active && this.isGrounded && !this.isSwimming && !riding && !this.atWheel;
-    const stance = this._updateBodyLanguage(dt, !!m.reply || !!this.game?.dog?._pet || riding || moving || this.speed >= .25 || stunned || !this.isGrounded || this.isSwimming
+    const stance = this._updateBodyLanguage(dt, splashed || !!m.reply || !!this.game?.dog?._pet || riding || moving || this.speed >= .25 || stunned || !this.isGrounded || this.isSwimming
       || !!this.action || this.sorting || !!this.attack || this.guardia.active || !!this.smoking || !!this.basuco);
     // El impacto se dibuja incluso cuando un cuadro largo alcanza a entrar en la recuperación.
     const ataqueVisible = hit && ataque ? { ...ataque, phase: 'active', t: 0, progress: 0 } : this.attack;

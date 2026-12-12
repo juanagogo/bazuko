@@ -154,7 +154,7 @@ function geometryFor(fit) {
 }
 
 /** Carga visual continua, con el nudo a la misma altura al cambiar de peso. */
-export function createCarrySack(fit) {
+export function createCarrySack(fit, clothingMoisture = null) {
   const mesh = new THREE.Mesh(geometryFor(fit), new THREE.MeshStandardMaterial({ map: sackTexture(), roughness: .96 }));
   mesh.castShadow = mesh.receiveShadow = true;
   const base = new THREE.Color();
@@ -176,8 +176,9 @@ export function createCarrySack(fit) {
     const morph = mesh.morphTargetInfluences;
     morph[0] = part <= 1 ? part : 2 - part;
     morph[1] = Math.max(0, part - 1);
-    mesh.material.color.copy(base).multiplyScalar(1 - streetWetness.value * .38);
-    mesh.material.roughness = .96 - streetWetness.value * .17;
+    const wet = clothingMoisture?.wetness ?? streetWetness.value;
+    mesh.material.color.copy(base).multiplyScalar(1 - wet * .38);
+    mesh.material.roughness = .96 - wet * .17;
   };
   dress();
   mesh.visible = false;

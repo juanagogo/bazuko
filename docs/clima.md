@@ -48,8 +48,16 @@ El grado de color es una curva propia sobre la fílmica de three (`src/core/grad
 - El filo del viaducto gotea cerca del jugador (`goteo.js`): hilos que cuelgan del borde real del tablero, sin gastar azar; en seco o lejos del viaducto no hay nada.
 - Las cortinas y el goteo cuelgan de las gotas (`rainParticles`), que `game.js` deja visibles mientras prepara los programas al cargar: las cortinas se compilan con ellas. El goteo, apagado lejos del viaducto, compila su programa en el primer aguacero junto a él.
 - En tormenta y, a veces, en aguacero, los relámpagos iluminan nubes, cielo y escena con un doble destello. El evento `weather-lightning` dispara un trueno sintetizado con el retraso del sonido según la distancia; pasa por `_fx()` y el volumen maestro.
-- El bucle de lluvia ajusta su volumen según la intensidad.
+- Al pasar bajo un techo se sigue oyendo el aguacero de la calle, más suave. En la cabina baja un poco más. El volumen vuelve gradualmente al salir.
 - Los bordes de la pantalla se enfrían mientras el jugador se está congelando: el frío entra de a poco, pesa más con lluvia y se va en un par de segundos junto al fuego.
+
+## Dónde escampar
+
+En una noche fría puedes recuperar el aliento bajo la cubierta de la gasolinera, en el Portal, en la plaza de mercado o bajo un toldo. Cuando se te acaba el calor, ponerte a cubierto evita la pérdida adicional de energía y ánimo por el frío. Si armas el techo del cambuche, también sirve para escampar.
+
+La protección depende del punto donde estás parado. El mismo viaducto protege a quien camina debajo y deja expuesto a quien lo cruza por arriba. En los tramos donde hay otra cubierta encima, esa segunda cubierta también cuenta. Para llenar una botella con lluvia fuerte debes salir de debajo del techo. En las pilas públicas puedes llenarla con cualquier clima.
+
+El asfalto y la tela guardan la humedad por separado. Después de nadar, tu ropa queda empapada. Al escampar empieza a secarse, aun con la calle mojada. Bajo el toldo todavía puedes pisar agua o recibir una [salpicadura de una rueda](choques-peleas-peatones.md#salpicaduras-en-la-candelaria). Se oscurece primero la pierna que recibe el agua y las últimas gotas se pierden a medida que avanzas.
 
 ## Interfaz
 

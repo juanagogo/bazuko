@@ -718,6 +718,41 @@ test('la lluvia mantiene un único bucle, respeta pausa y se detiene al despejar
   audio.dispose();assert.equal(rain.unloaded,true);
 });
 
+test('la lluvia se atenúa bajo una lona y en cabina sin cortar el bucle ni secar la calzada', () => {
+  const { audio } = fixture();
+  audio.setRainLevel(1, .8);
+  audio.setRaining(true);
+  const rain = audio.sounds.rain, voice = rain.voices.get(audio._rainId), outside = voice.volume;
+  audio.setRainLevel(1, .8, .65, 1 / 60);
+  assert.ok(voice.volume < outside && voice.volume > outside * .9);
+  for (let i = 0; i < 120; i++) audio.setRainLevel(1, .8, .65, 1 / 60);
+  const bajoToldo = voice.volume;
+  assert.ok(Math.abs(bajoToldo / outside - (1 - .65 * .62)) < .001);
+  for (let i = 0; i < 60; i++) audio.setRainLevel(1, .8, 1, 1 / 30);
+  assert.ok(voice.volume < bajoToldo && voice.volume > outside * .3);
+  assert.equal(audio.vehicles.road.wetness, .8);
+  for (let i = 0; i < 120; i++) audio.setRainLevel(1, .8, 0, 1 / 60);
+  assert.equal(voice.volume, outside);
+  assert.equal(rain.starts, 1);
+  audio.dispose();
+});
+
+test('la llovizna llega al volumen de cada cubierta sin escribir cada variación del clima', () => {
+  const { audio } = fixture();
+  audio.setRainLevel(.33);
+  audio.setRaining(true);
+  const rain = audio.sounds.rain, voice = rain.voices.get(audio._rainId), outside = voice.volume;
+  for (const cover of [.65, 1, 0]) {
+    for (let i = 0; i < 240; i++) audio.setRainLevel(.33, .6, cover, 1 / 120);
+    assert.ok(Math.abs(voice.volume - outside * (1 - cover * .62)) < 1e-7);
+    const current = voice.volume;
+    for (let i = 1; i <= 60; i++) audio.setRainLevel(.33 + i / 6000, .6, cover, 1 / 120);
+    assert.equal(voice.volume, current);
+  }
+  assert.equal(rain.starts, 1);
+  audio.dispose();
+});
+
 test('la intensidad de la llovizna se conserva al tocar otra categoría y al hablar sobre ella', () => {
   const { audio } = fixture();
   audio.setRainLevel(.3);

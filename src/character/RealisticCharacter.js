@@ -383,7 +383,7 @@ async function loadInstanceResources(catalog, look, lod, profile, gait) {
   return { real, body, parts, useLod, bodyGltf, sourceClips, combatClips, partGltfs, detailTexture };
 }
 
-function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugador, poseBicicleta) {
+function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugador, poseBicicleta, clothingMoisture) {
   const { real, body, parts, useLod, bodyGltf, sourceClips, combatClips, partGltfs, detailTexture } = resources;
   const root = cloneSkinned(bodyGltf.scene);
   const bones = new Map();
@@ -406,7 +406,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
     !real.accesorios?.some(item => item.id === 'casco') &&
     !look.accesorios?.some(id => id === 'gorra' || id === 'pasamontanas');
   const streetOptions = { frame: createStreetFrame(root, bones, bodyMesh), wear, seed: streetMaterialSeed(look),
-    detailTexture, civilian, vecino: look.acabadoVecino };
+    detailTexture, civilian, vecino: look.acabadoVecino, clothingMoisture };
   if (bodyMesh) {
     streetSkinColor(look.piel, body.id, bodyMesh.material.color);
     applyStreetMaterial(bodyMesh.material, bodyMesh, {
@@ -486,7 +486,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   const chest = (costalJugador || mochila) ? findBone(bones, 'Spine2') : null;
   let carrySack = null;
   if (chest) {
-    carrySack = createCarrySack(real.sexo);
+    carrySack = createCarrySack(real.sexo, clothingMoisture);
     carrySack.dress({ mochila, wear });
     const anchor = (findBone(bones, 'Neck') ?? chest).getWorldPosition(carrySack.mesh.position);
     root.worldToLocal(anchor);
@@ -644,7 +644,7 @@ export function disposeRealisticInstance(instance) {
  */
 export async function createRealisticCharacter(look = {}, {
   lod = false, animaciones = 'default', andar = null, acabadoCivil = false, costalJugador = false, poseBicicleta = false,
-  buildVisual = create => create()
+  clothingMoisture = null, buildVisual = create => create()
 } = {}) {
   const profile = resolveAnimationProfile(animaciones, MODEL_BASE);
   const gait = resolveGait(andar);
@@ -689,7 +689,7 @@ export async function createRealisticCharacter(look = {}, {
     const my = ++token;
     // Las descargas dejan libre el azar de la partida. Sólo el montaje síncrono crea UUID del nuevo personaje.
     const resources = await loadInstanceResources(catalog, l, lod, profile, gait);
-    const next = buildVisual(() => buildInstance(resources, l, lod, profile, acabadoCivil, costalJugador, poseBicicleta));
+    const next = buildVisual(() => buildInstance(resources, l, lod, profile, acabadoCivil, costalJugador, poseBicicleta, clothingMoisture));
     if (my !== token || disposed) { disposeRealisticInstance(next); return; }
     if (inst) next.hygieneDirt.value = inst.hygieneDirt.value;
     disposeRealisticInstance(inst);

@@ -11,6 +11,7 @@ import { airborneStride, hardLanding } from './jumpMotion.js';
 import { criticalSpring, spring } from './springs.js';
 import { createWeapon } from './props.js';
 import { createCarrySack } from './carrySack.js';
+import { withVisualRandom } from '../world/bogota/VisualRandom.js';
 import { createCigarette, puffReach, emberGlow } from './smoking.js';
 import { createPipe, createLighter, basucoReach, isLit, BASUCO } from './pipe.js';
 
@@ -81,7 +82,7 @@ function stripes() {
  * Personaje cabezón original de Rebusque, con piezas intercambiables
  * (pelo, barba, ropa, calzado, cabeza) sobre un esqueleto fijo. Mira hacia +Z.
  */
-export function createCharacter(initial = DEFAULT_LOOK) {
+export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null) {
   const M = {
     skin: lam('#d39a6d'),
     hair: lam('#1b1410'),
@@ -132,7 +133,11 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     eyes.push(g);
   }
 
-  const sack = createCarrySack('procedural');
+  const sack = createCarrySack('procedural', clothingMoisture);
+  // Una misma tela en todo el pantalón, con un tinte temporal en cada bota.
+  const bajos = clothingMoisture && withVisualRandom(() => [0, 1].map(() => ({
+    pantorrilla: M.bottom.clone(), zapato: M.shoe.clone()
+  })));
   sack.mesh.position.y = .59;
   torso.add(sack.mesh);
   let carryLoad = 0;
@@ -268,21 +273,26 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       const r = 0.085 * Math.sqrt(bulk) * (typeB ? 1.04 : 1);
       const shorts = L.abajo === 'pantaloneta';
       s.upper.add(capsule(r, 0.1, M.bottom));
-      s.lower.add(capsule(r * 0.94, 0.06, shorts ? M.skin : M.bottom));
+      const zapato = bajos?.[i].zapato ?? M.shoe;
+      if (bajos) {
+        bajos[i].pantorrilla.color.copy(M.bottom.color);
+        zapato.color.copy(M.shoe.color);
+      }
+      s.lower.add(capsule(r * 0.94, 0.06, shorts ? M.skin : bajos?.[i].pantorrilla ?? M.bottom));
       if (L.abajo === 'sudadera') {
         s.upper.add(mesh(new THREE.BoxGeometry(0.02, 0.2, 0.04), M.stripe, legs[i].side * r, -0.12, 0));
         s.lower.add(mesh(new THREE.BoxGeometry(0.02, 0.16, 0.04), M.stripe, legs[i].side * r * 0.94, -0.1, 0));
       }
       if (L.zapatos === 'tenis') {
-        const shoe = mesh(new THREE.BoxGeometry(0.15, 0.08, 0.25), M.shoe, 0, -0.23, 0.04);
+        const shoe = mesh(new THREE.BoxGeometry(0.15, 0.08, 0.25), zapato, 0, -0.23, 0.04);
         shoe.add(mesh(new THREE.BoxGeometry(0.155, 0.03, 0.255), M.sole, 0, -0.045, 0));
         s.shoe.add(shoe);
       } else if (L.zapatos === 'chanclas') {
         s.shoe.add(mesh(new THREE.BoxGeometry(0.13, 0.06, 0.22), M.skin, 0, -0.23, 0.04));
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.15, 0.025, 0.25), M.shoe, 0, -0.27, 0.04));
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.14, 0.02, 0.04), M.shoe, 0, -0.2, 0.08));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.15, 0.025, 0.25), zapato, 0, -0.27, 0.04));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.14, 0.02, 0.04), zapato, 0, -0.2, 0.08));
       } else {
-        s.shoe.add(mesh(new THREE.BoxGeometry(0.16, 0.16, 0.25), M.shoe, 0, -0.2, 0.035));
+        s.shoe.add(mesh(new THREE.BoxGeometry(0.16, 0.16, 0.25), zapato, 0, -0.2, 0.035));
         s.shoe.add(mesh(new THREE.BoxGeometry(0.165, 0.035, 0.26), lam('#2a1d14'), 0, -0.275, 0.035));
       }
       // El zapato gira desde el tobillo, independiente de la espinilla.
@@ -719,7 +729,17 @@ export function createCharacter(initial = DEFAULT_LOOK) {
 
     carryLoad = load;
     sack.update(dt, carryLoad);
-    M.top.color.set(PALETTES.ropa[look.arribaColor]).multiplyScalar(1 - dirt * 0.35 - wet * 0.15);
+    const humedad = clothingMoisture?.wetness ?? wet;
+    M.top.color.set(PALETTES.ropa[look.arribaColor]).multiplyScalar(1 - dirt * .35 - humedad * .15);
+    if (bajos) {
+      const salpique = clothingMoisture.splashUniform.value;
+      M.bottom.color.set(PALETTES.ropa[look.abajoColor]).multiplyScalar(1 - humedad * .27);
+      for (let i = 0; i < 2; i++) {
+        const gota = i === 0 ? salpique.x : salpique.y;
+        bajos[i].pantorrilla.color.copy(M.bottom.color).multiplyScalar(1 - .38 * gota);
+        bajos[i].zapato.color.copy(M.shoe.color).multiplyScalar(1 - .2 * humedad - .32 * gota);
+      }
+    }
   }
 
   return {
@@ -779,6 +799,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
       weapon?.dispose(); cigarette?.dispose();
       basucoProps?.pipe.dispose(); basucoProps?.lighter.dispose();
       const geometries = new Set(), materials = new Set();
+      if (bajos) for (const par of bajos) materials.add(par.pantorrilla).add(par.zapato);
       root.traverse(object => {
         if (object.geometry && object !== sack.mesh) geometries.add(object.geometry);
         for (const material of [object.material].flat()) if (material) materials.add(material);
