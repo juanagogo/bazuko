@@ -60,8 +60,36 @@ function soltarAntena(plegada) {
   return null;
 }
 
+// Reutilizar la misma copia de la antena al girar el volante o vibrar la chapa debajo de la losa.
+// El cambio de estacionado a conducido o una marca de pintura sí invalidan la copia.
+function actualizarMoldura(plegada) {
+  const { original, propia, malla } = plegada;
+  if (malla.geometry !== original && malla.geometry !== propia) return false;
+  if (plegada.pintura !== original.attributes.color.version) return false;
+  malla.geometry = propia;
+  if (plegada.version === original.attributes.position.version) return true;
+  plegada.version = original.attributes.position.version;
+  const { inicio, fin } = original.userData.antena;
+  for (const nombre of ['position', 'normal']) {
+    const src = original.attributes[nombre], dst = propia.attributes[nombre];
+    if (nombre === 'normal') {
+      if (src.version === plegada.normales) continue;
+      plegada.normales = src.version;
+    }
+    const { start, count } = src.updateRanges[0] ?? { start: 0, count: src.array.length };
+    if (start < fin * 3 && start + count > inicio * 3) {
+      dst.array.set(src.array);
+      plegada.distrito = plegada.giro = null;
+    } else dst.array.set(src.array.subarray(start, start + count), start);
+    dst.clearUpdateRanges();
+    dst.addUpdateRange(start, count);
+    dst.needsUpdate = true;
+  }
+  return true;
+}
+
 function ajustarAntena(malla, distrito, plegada) {
-  if (plegada && malla.geometry !== plegada.propia) plegada = soltarAntena(plegada);
+  if (plegada && !actualizarMoldura(plegada)) plegada = soltarAntena(plegada);
   const original = plegada?.original ?? malla.geometry, antena = original.userData.antena;
   if (!antena || !distrito?.getFallDeckTriangles) return soltarAntena(plegada);
   malla.updateWorldMatrix(true, false);
@@ -70,7 +98,9 @@ function ajustarAntena(malla, distrito, plegada) {
   if (!giro) return soltarAntena(plegada);
   if (!plegada) {
     const propia = withVisualRandom(() => original.clone());
-    plegada = { malla, original, propia, pose: new Matrix4() };
+    plegada = { malla, original, propia, pose: new Matrix4(),
+      version: original.attributes.position.version, normales: original.attributes.normal.version,
+      pintura: original.attributes.color.version };
     malla.geometry = propia;
   }
   plegada.pose.copy(malla.matrixWorld);
@@ -84,8 +114,7 @@ function ajustarAntena(malla, distrito, plegada) {
       const dx = src.getX(i) - ox, dy = src.getY(i) - oy;
       dst.setXY(i, ox + dx * c - dy * s, oy + dx * s + dy * c);
     }
-    dst.clearUpdateRanges();
-    dst.addUpdateRange(inicio * 3, (fin - inicio) * 3);
+    if (dst.updateRanges.at(-1)?.start !== inicio * 3) dst.addUpdateRange(inicio * 3, (fin - inicio) * 3);
     dst.needsUpdate = true;
   }
   plegada.giro = giro;

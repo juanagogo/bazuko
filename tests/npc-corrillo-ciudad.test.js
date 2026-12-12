@@ -64,7 +64,7 @@ function checkStart({ city, traffic, initialState }, seed) {
 
 /**
  * Una pelea del jugador junto a `victim`: ocho golpes, uno cada 1,5 s, y lo que dura la escena después (8 s). Devuelve
- * cuántos miraban a la vez como mucho, quiénes miraron y cuántos cuadros alguien miró parado en la calzada.
+ * cuántos miraban a la vez como mucho, quiénes miraron, si pararon en la calzada y si volvieron a caminar.
  */
 function fightBy({ city, player, step }, victim) {
   const nav = city.pedestrianNavigation, spot = victim.position.clone();
@@ -72,21 +72,33 @@ function fightBy({ city, player, step }, victim) {
   const onRoad = n => !!nav.nodes[nav.nodeAt(n.position.x, n.position.z)]?.crossing;
   player.set(spot.x - .8, 0, spot.z);
   const watched = new Map();
-  let most = 0, standingOnRoad = 0, blows = 0, next = 0, t = 0, last = null;
-  step(24, () => {
+  let most = 0, standingOnRoad = 0, waitingOnRoad = 0, blows = 0, next = 0, t = 0, last = null;
+  // Tras dispersarse, queda tiempo para que quienes encuentren una cebra vuelvan a cruzar.
+  step(45, () => {
     if (blows < 8 && t >= next) { next += 1.5; blows++; window.dispatchEvent(new CustomEvent('street-fight', { detail: { attacker: { position: player } } })); }
     let now = 0;
     for (const n of people) {
       const a = n.mind.aware;
-      if (!a.watching || Math.hypot(n.position.x - spot.x, n.position.z - spot.z) > 30) continue;
+      const record = watched.get(n);
+      if (!a.watching) {
+        if (record) {
+          if (n.mind.waiting && onRoad(n)) waitingOnRoad++;
+          if (n.moving && n.target && !n.fleeTimer && n.position.distanceTo(record.at) >= .6) record.resumed = true;
+        }
+        continue;
+      }
+      if (Math.hypot(n.position.x - spot.x, n.position.z - spot.z) > 30) continue;
       now++; last = t;
-      watched.set(n, n.mind.temper.tipo);
+      if (!record) watched.set(n, { tipo: n.mind.temper.tipo, at: n.position.clone(), resumed: false });
+      else record.at.copy(n.position);
       if ((!n.target || a.watchPass) && onRoad(n)) standingOnRoad++;
     }
     most = Math.max(most, now);
     t += DT;
   });
-  return { most, watched: [...watched.values()].sort(), standingOnRoad, last };
+  const records = [...watched.values()];
+  return { most, watched: records.map(r => r.tipo).sort(), standingOnRoad, waitingOnRoad, last,
+    resumed: records.filter(r => r.resumed).length };
 }
 
 const walkers = city => city.npcs.filter(n => n.mind && !n.fijo && !n.koState);
@@ -100,7 +112,7 @@ function sameSidewalk(nav, from, x, z, distance) {
   return true;
 }
 
-/** Tres caminantes en el mismo andén con la vista despejada y dos que ya se acercan mirando al lugar. */
+/** Cinco caminantes en el mismo andén con la vista despejada y dos que ya se acercan mirando al lugar. */
 function busySidewalk({ city, collisions }) {
   const nav = city.pedestrianNavigation, people = walkers(city);
   const clear = (x, y, z) => {
@@ -121,7 +133,7 @@ function busySidewalk({ city, collisions }) {
       const towards = (other.target.x - p.x) * dx + (other.target.z - p.z) * dz;
       if (towards > 0 && distance <= REACT.passBy && canSee(p.x, p.z, other.root.rotation.y, px, z, SENSES.sight)) approaching++;
     }
-    if (visible < 3 || approaching < 2) continue;
+    if (visible < 5 || approaching < 2) continue;
     if (!best || approaching > best.approaching || (approaching === best.approaching && visible > best.visible)) {
       best = { victim, visible, approaching };
     }
@@ -135,18 +147,22 @@ test('en la ciudad, una pelea donde anda gente junta mirones sin que nadie los p
   for (const seed of [14, 22]) {
     const world = await cityOf(seed);
     checkStart(world, seed);
-    world.step(30);
-    // Se observa cada segundo y se inicia una sola pelea al primer encuentro apto. Ningún peatón cambia de sitio.
+    // Un primer turno de los caminantes lejanos. Luego, cada cuarto de segundo se observa el andén.
+    // El primer grupo numeroso puede durar menos de un segundo antes de dispersarse por los cruces.
+    // No se consulta el temperamento ni se mueve a nadie. Se provoca una sola pelea en cada ciudad.
+    world.step(1);
     let site = busySidewalk(world);
-    for (let s = 30; s < 150 && !site; s++) {
-      world.step(1);
+    for (let s = 1; s < 150 && !site; s += .25) {
+      world.step(.25);
       site = busySidewalk(world);
     }
-    assert.ok(site?.visible >= 3 && site.approaching >= 2, `semilla ${seed}: faltó el encuentro de caminantes en el andén`);
+    assert.ok(site?.visible >= 5 && site.approaching >= 2, `semilla ${seed}: faltó el encuentro de caminantes en el andén`);
     const result = fightBy(world, site.victim);
     assert.ok(result.most >= 2, `semilla ${seed}: miraron ${result.most} a la vez (${result.watched.join(', ') || 'nadie'})`);
     total += result.watched.length;
     assert.equal(result.standingOnRoad, 0, `semilla ${seed}: nadie mira parado en la calzada`);
+    assert.equal(result.waitingOnRoad, 0, `semilla ${seed}: al volver a andar se espera en el andén`);
+    assert.ok(result.resumed >= 2, `semilla ${seed}: retomaron el paseo ${result.resumed} mirones`);
     // La escena acaba a los 18,5 s (8 s después del último golpe) y se van de 1 a 4 s después.
     assert.ok(result.last < 18.5 + 4.6, `semilla ${seed}: el último dejó de mirar a los ${result.last?.toFixed(1)} s`);
   }

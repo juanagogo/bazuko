@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRealisticCharacter, loadCatalog, normalizeReal, optionsFor } from '../src/character/RealisticCharacter.js';
-import { GARMENTS, streetWetness } from '../src/character/streetMaterials.js';
+import { GARMENTS, streetMaterialSeed, streetWetness } from '../src/character/streetMaterials.js';
+import { DEFAULT_LOOK, PALETTES } from '../src/character/look.js';
+import { Player } from '../src/entities/Player.js';
+import { nightEffects } from '../src/systems/Shelter.js';
 import { personLook } from '../src/character/archetypes.js';
 import { PoliceOfficer } from '../src/entities/PoliceOfficer.js';
 
@@ -519,5 +522,178 @@ test('el uniforme azul comparte sus gráficos entre agentes y LOD, y deja intact
     civilian?.dispose();
     if (oldDocument === undefined) delete globalThis.document;
     else globalThis.document = oldDocument;
+  }
+});
+
+test('la ducha limpia piel, ropa y calzado del jugador sin quitar el desgaste ni cambiar a otro peatón', async () => {
+  const stats = { higiene: 10 };
+  const player = new Player(new THREE.Scene(), {}, stats);
+  const look = { ...DEFAULT_LOOK, desgaste: 1, real: { ...SIMPLE, ropa: 'chaqueta' } };
+  player.setLook(look);
+  await player.setModel('realista');
+  const other = await createRealisticCharacter(look, { lod: true });
+  const surface = (person, kind) => compiled(meshesOf(person, kind)[0].material).uniforms;
+  try {
+    const worn = ['skin', 'fabric', 'shoes'].map(kind => surface(player.character, kind));
+    const far = surface(other, 'skin').uStreetHygiene;
+    const dirt = worn[0].uStreetHygiene;
+    assert.ok(worn.every(u => u.uStreetHygiene === dirt && u.uStreetWet === streetWetness));
+    assert.notEqual(far, dirt);
+    player.animateScripted(1 / 60);
+    assert.equal(dirt.value, .75);
+    assert.equal(far.value, 0);
+    other.update(0, { dirt: 2 });
+    assert.equal(far.value, 1);
+    const change = { ...look, real: { ...look.real, ropa: 'camisa' } };
+    await player.character.setLook(change);
+    const dressed = ['skin', 'fabric', 'shoes'].map(kind => surface(player.character, kind));
+    assert.ok(dressed.every(u => u.uStreetHygiene.value === .75), 'vestirse mantiene la higiene incluso en pausa');
+    nightEffects(stats);
+    player.animateScripted(1 / 60);
+    assert.ok(dressed.every(u => u.uStreetHygiene.value === 0), 'la ducha se refleja en el primer cuadro');
+    assert.equal(far.value, 1);
+    assert.ok(dressed.every(u => u.uStreetWear.value === .5));
+    assert.equal(streetMaterialSeed(look), streetMaterialSeed({ ...change, real: { ...change.real, desgaste: 2 } }));
+  } finally {
+    player.character.dispose();
+    other.dispose();
+  }
+});
+
+test('el iris sigue la paleta y los labios quedan centrados en los seis cuerpos del catálogo', async () => {
+  const { cuerpos } = await loadCatalog(), keys = new Set();
+  for (const [ojos, { sexo, edad }] of cuerpos.entries()) {
+    const look = { ojos, real: { ...SIMPLE, sexo, edad, ropa: 'saco' } };
+    const profiles = [];
+    for (const lod of [false, true]) {
+      const person = await createRealisticCharacter(look, { lod });
+      try {
+        const eyes = meshesOf(person, 'eyes')[0].material, iris = compiled(eyes);
+        keys.add(eyes.customProgramCacheKey());
+        assert.equal('#' + iris.uniforms.uStreetIris.value.getHexString(), PALETTES.ojos[ojos]);
+        assert.ok(iris.uniforms.uMiradaIris.value.isVector2);
+        assert.match(iris.fragmentShader, /texture2D\( map, irisUv \)/);
+        assert.match(iris.fragmentShader, /vSunFieldPos/);
+        const skin = meshesOf(person, 'skin')[0], { uniforms } = compiled(skin.material);
+        const { position, _vid, streetRelief } = skin.geometry.attributes;
+        assert.equal(streetRelief.count, position.count);
+        assert.equal(streetRelief.array.byteLength, position.count, 'un byte por vértice');
+        assert.ok(streetRelief.array.some(x => x < 0) && streetRelief.array.some(x => x > 0));
+        profiles.push(uniforms.uStreetFaceProfile.value.toArray());
+        if (!lod) {
+          const mouth = new THREE.Vector3().fromBufferAttribute(position, _vid.array.indexOf(523))
+            .applyMatrix4(uniforms.uStreetRestMatrix.value);
+          const delta = mouth.y - uniforms.uStreetEyes.value.y;
+          assert.ok(Math.abs(delta - profiles[0][0]) < .0022, `${sexo} ${edad} boca: ${delta}`);
+        }
+      } finally { person.dispose(); }
+    }
+    assert.deepEqual(profiles[0], profiles[1]);
+  }
+  assert.equal(keys.size, 1, 'un solo programa para todos los iris');
+});
+
+test('la barba de días conserva los pesos del maxilar, respeta los labios y reduce los triángulos en cada nivel', async () => {
+  const { cuerpos } = await loadCatalog();
+  for (const { id, sexo, edad, piezas } of cuerpos.filter(b => b.sexo === 'hombre')) for (const lod of [false, true]) {
+    const real = { ...SIMPLE, sexo, edad, barba: 'descuidada', ropa: 'chaqueta' };
+    const person = await createRealisticCharacter({ real }, { lod, acabadoCivil: true });
+    try {
+      const beard = meshesOf(person, 'beard')[0], skin = meshesOf(person, 'skin')[0];
+      const { uniforms } = compiled(skin.material);
+      const source = JSON.parse(readFileSync(path.join(models, 'personaje', id, lod ? piezas.descuidada.lod : piezas.descuidada.file)));
+      const primitive = source.meshes[0].primitives[0];
+      const { position, skinWeight, skinIndex } = beard.geometry.attributes;
+      assert.ok(position.count <= source.accessors[primitive.attributes.POSITION].count);
+      assert.ok(beard.geometry.index.count < source.accessors[primitive.indices].count / 2);
+      assert.equal(beard.skeleton, skin.skeleton);
+      const p = new THREE.Vector3(), weight = new THREE.Vector4();
+      for (let i = 0; i < position.count; i++) {
+        p.fromBufferAttribute(position, i).applyMatrix4(uniforms.uStreetRestMatrix.value);
+        if (Math.abs(p.x) < .011) assert.ok(p.y < uniforms.uStreetEyes.value.y + uniforms.uStreetFaceProfile.value.x - .004, `${id} LOD ${lod}: ${p.y}`);
+        weight.fromBufferAttribute(skinWeight, i);
+        assert.ok(Math.abs(weight.x + weight.y + weight.z + weight.w - 1) < .001);
+        assert.ok(skinIndex.getX(i) < beard.skeleton.bones.length);
+      }
+    } finally { person.dispose(); }
+  }
+});
+
+test('los refuerzos de lona respetan el tinte, el uniforme y las cintas del casco de obra', async () => {
+  const real = { ...SIMPLE, ropa: 'chaqueta', tonos: TONOS };
+  const keys = new Set();
+  for (const lod of [false, true]) for (const [look, jacket] of [
+    [{ real }, 1],
+    [{ real, uniforme: '#15273a' }, 0],
+    [{ real: { ...real, accesorios: [{ id: 'casco', color: '#d7a92c' }] }, ropaDeObra: true }, 0]
+  ]) {
+    const person = await createRealisticCharacter(look, { lod, acabadoCivil: true });
+    try {
+      const cloth = meshesOf(person, 'fabric')[0].material, { uniforms } = compiled(cloth);
+      keys.add(cloth.customProgramCacheKey());
+      assert.equal(uniforms.uStreetJacket.value, jacket);
+      if (jacket) assert.equal('#' + uniforms.uStreetTop.value.getHexString(), TONOS.arriba);
+      assert.ok(cloth.aoMap && cloth.roughnessMap && cloth.normalMap);
+    } finally { person.dispose(); }
+  }
+  assert.equal(keys.size, 1);
+});
+
+test('el cuero puede teñirse sin cambiar la tela original y respeta el tono del conjunto', async () => {
+  const catalog = await loadCatalog();
+  const original = { ...SIMPLE, ropa: 'chaqueta', calzado: 'zapatos', tonoCalzado: '#26201d' };
+  const normalized = normalizeReal(catalog, original);
+  assert.equal(normalized.tonos, undefined);
+  assert.equal(normalized.tonoCalzado, original.tonoCalzado);
+  for (const invalid of [{ calzado: 'tenis' }, { tonoCalzado: 'rojo' }, { tonoCalzado: ['#123456'] }]) {
+    assert.equal(normalizeReal(catalog, { ...original, ...invalid }).tonoCalzado, undefined);
+  }
+  for (const tonos of [undefined, { ...TONOS, calzado: '#60342a' }]) {
+    const person = await createRealisticCharacter({ real: { ...original, tonos } });
+    try {
+      const shoes = compiled(meshesOf(person, 'shoes')[0].material).uniforms;
+      assert.equal('#' + shoes.uStreetTop.value.getHexString(), tonos?.calzado ?? original.tonoCalzado);
+      const jacket = compiled(meshesOf(person, 'fabric')[0].material).uniforms;
+      assert.equal(jacket.uStreetTint.value, tonos ? 1 : 0);
+    } finally { person.dispose(); }
+  }
+});
+
+test('cada corte comparte el borde del pelo entre tonos de piel, en ambos niveles de detalle', async () => {
+  const { cuerpos, piezas } = await loadCatalog();
+  const cuts = piezas.pelo.filter(p => p.id !== 'calvo');
+  const hair = person => meshesOf(person, 'hair').find(mesh => !/eyebrow/i.test(mesh.name));
+  for (const [index, { id: pelo }] of cuts.entries()) for (const lod of [false, true]) {
+    const { sexo, edad } = cuerpos[index % cuerpos.length];
+    const real = { ...SIMPLE, sexo, edad, pelo, ropa: 'saco' };
+    const a = await createRealisticCharacter({ piel: 0, real }, { lod, acabadoCivil: true });
+    const b = await createRealisticCharacter({ piel: 5, real }, { lod, acabadoCivil: true });
+    try {
+      const { streetRoot, position } = hair(a).geometry.attributes;
+      assert.equal(streetRoot, hair(b).geometry.attributes.streetRoot);
+      assert.equal(streetRoot.normalized, true);
+      assert.equal(streetRoot.array.byteLength, position.count);
+      const marked = streetRoot.array.filter(x => x > 0).length;
+      assert.ok(marked > 0 && marked < position.count / 4, pelo);
+      const scalp = p => compiled(hair(p).material).uniforms.uStreetScalp.value.toArray();
+      const dark = scalp(b);
+      assert.ok(scalp(a).every((value, i) => value > dark[i] && value <= 1));
+    } finally { a.dispose(); b.dispose(); }
+  }
+});
+
+test('la camisa bajo la chaqueta cubre el fondo del cuello en las tres edades y ambos niveles', async () => {
+  for (const edad of ['joven', 'adulto', 'mayor']) for (const lod of [false, true]) {
+    const real = { ...SIMPLE, sexo: 'hombre', edad, ropa: 'chaqueta' };
+    const person = await createRealisticCharacter({ real }, { lod });
+    try {
+      const jacket = meshesOf(person, 'fabric')[0];
+      const { uniforms } = compiled(jacket.material);
+      const shirt = new THREE.Mesh(jacket.geometry, jacket.material);
+      shirt.matrixWorld.copy(uniforms.uStreetRestMatrix.value);
+      // Probar la abertura en reposo y sin el margen extra del shader.
+      const ray = new THREE.Raycaster(new THREE.Vector3(.0025, .803, .2), new THREE.Vector3(0, 0, -1), 0, .16);
+      assert.ok(ray.intersectObject(shirt).length > 0, edad + ', LOD ' + lod);
+    } finally { person.dispose(); }
   }
 });

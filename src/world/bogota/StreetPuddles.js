@@ -391,7 +391,7 @@ const FRAGMENT_RIPPLES = /* glsl */`
     float pr = length( pd );
     float front = ( pr - life * .3 ) / .012;
     // Un anillo más fino que un píxel titila: de lejos se apaga.
-    float near = smoothstep( .05, .015, length( fwidth( pg ) ) );
+    float near = 1. - smoothstep( .015, .05, length( fwidth( pg ) ) );
     puddleRing = exp( - front * front ) * ( 1.0 - life ) * step( ph2, .3 + .7 * uPuddleRain ) * near;
     puddleTilt += pd / max( pr, .001 ) * puddleRing * .18;
   }

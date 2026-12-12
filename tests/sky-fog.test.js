@@ -6,6 +6,33 @@ import { GRAPHICS_PROFILES } from '../src/core/GraphicsQuality.js';
 
 const clear = { cloudCover: .1, rainIntensity: 0, fogDensity: 1, flash: 0 };
 
+test('el disco de día pierde intensidad al cubrirse y desaparece con cielo cerrado, aguacero o de noche', () => {
+  const manager = new SceneManager(document_free());
+  const uniforms = manager.skyDome.material.uniforms;
+  const disc = (cloudCover, rainIntensity = 0, hour = 12) => {
+    manager.setTimeOfDay(hour, { ...clear, cloudCover, rainIntensity }, 4);
+    return uniforms.sunDisc.value;
+  };
+  for (const [quality, samples] of [['baja', 2], ['media', 3], ['alta', 4]]) {
+    manager.setQuality(quality);
+    assert.equal(uniforms.octaves.value, samples);
+    assert.equal(disc(.1), 1);
+    assert.ok(disc(.6) > disc(.77) && disc(.77) > 0);
+    assert.ok(Math.abs(disc(.58, .4) - .6 * disc(.58)) < 1e-6);
+    assert.equal(disc(.85), 0);
+    assert.equal(disc(.92, 1), 0);
+    assert.equal(disc(.1, 0, 23), 0);
+  }
+});
+
+test('la vista desde arriba usa una misma corrección de color hacia el suelo en cúpula y bruma', () => {
+  const sky = new SceneManager(document_free()).skyDome.material.fragmentShader;
+  const haze = /vec3 groundHazeTint\([^}]+\}/.exec(THREE.ShaderChunk.fog_pars_fragment)?.[0];
+  assert.ok(haze && sky.includes(haze));
+  assert.match(sky, /gl_FragColor.rgb \*= groundHazeTint\(/);
+  assert.match(THREE.ShaderChunk.fog_pars_fragment, /veil \*= groundHazeTint\(/);
+});
+
 test('la niebla de todo material integrado lee el mismo cielo que la cúpula', () => {
   for (const name of ['standard', 'basic', 'lambert', 'phong', 'physical']) {
     assert.equal(THREE.ShaderLib[name].uniforms.skyFogLow, skyFogUniforms.skyFogLow, name);

@@ -1,7 +1,7 @@
 // Un contacto en coordenadas del mundo, sin guardar al rival ni alterar la posición de juego.
 // La preparación solo anticipa. Al conectar, MeleeCombat valida de nuevo distancia, arco y paredes.
 import { MathUtils, Quaternion, Vector3 } from 'three';
-import { rotateInFrame } from './melee.js';
+import { rotateInFrame, SALIDA_PUNO, pesoSalida } from './melee.js';
 import { CHAIN_AT } from '../data/weapons.js';
 
 const eye = new Vector3(), otra = new Vector3();
@@ -46,8 +46,38 @@ export function apuntarPuno(attack, from, target) {
 
 const toward = new Vector3(), wrist = new Vector3(), finger = new Vector3(), aim = new Vector3();
 const shoulder = new Vector3(), elbow = new Vector3();
+const hip = new Vector3(), knee = new Vector3();
 const rotation = new Quaternion(), local = new Quaternion();
 const smooth = MathUtils.smoothstep;
+
+// Antes de responder carga una pierna. Al cubrirse, la cintura amortigua el lado
+// que recibió el contacto sin arrastrar el pie de apoyo ni mover la raíz física.
+export function apoyarDefensa(pose, movement) {
+  const aviso = movement.avisoPuno || 0;
+  const impacto = (movement.guardImpact || 0) * (movement.guardWeight || 0);
+  if (!(aviso || impacto) || !pose.joints.hips || !pose.active) return;
+  const lado = (aviso ? movement.guardSide : movement.guardHitSide) || 0;
+  const balance = aviso * (lado || -.55) - impacto * lado;
+  const peso = aviso + impacto;
+  const forward = pose._forward.set(0, 0, 1).applyQuaternion(pose._frameQ);
+  const side = pose._side.set(1, 0, 0).applyQuaternion(pose._frameQ);
+  for (const leg of pose._legs) leg.foot?.getWorldPosition(leg.clip);
+  const back = .036 * aviso + .08 * impacto;
+  pose._shiftHips(.065 * side.x * balance - forward.x * back, -.049 * peso,
+    .065 * side.z * balance - forward.z * back);
+  pose._rotate('hips', .034 * aviso, .105 * balance, -.035 * balance);
+  for (const leg of pose._legs) {
+    if (!leg.foot) continue;
+    // La zancada de costado se abre sobre el eje del paso, con ambos pies mirando al rival.
+    if (aviso && lado && pose.frame) {
+      leg.clip.subVectors(leg.clip, pose.frame.getWorldPosition(toward));
+      const paso = leg.clip.dot(forward), ancho = leg.clip.dot(side) * leg.side;
+      leg.clip.add(toward).addScaledVector(forward, paso * (Math.sqrt(Math.max(0, 1 - lado * lado)) - 1) * aviso)
+        .addScaledVector(side, leg.side * (Math.max(.085, ancho + leg.side * paso * lado) - ancho) * aviso);
+    }
+    pose._legTo(leg, leg.clip.y, 1, 0, leg.clip, 1, smooth(peso, 0, .32));
+  }
+}
 
 /** Se aplica sobre el clip o el golpe procedural antes de apoyar las suelas. ActionPose ya guardó
  * esta pose, de modo que ni un golpe cancelado ni una transición de modelo acumulan desplazamientos. */
@@ -80,18 +110,35 @@ export function apoyarPuno(pose, attack, speed, hands) {
   const falta = shoulder.distanceTo(goal) - largo;
   const impulso = (d - .72) * .72 + (attack.step === 2 ? .09 : attack.step === 0 ? .05 : 0);
   const amount = MathUtils.clamp(Math.max(impulso, falta), .025, .44);
-  const load = amount * base, drop = (.035 + amount * amount * .73) * base;
-  const stand = 1 - smooth(speed, .25, 2);
-  for (const foot of pose._legs) foot.foot?.getWorldPosition(foot.clip);
+  const salida = SALIDA_PUNO[attack.resultado];
+  const cede = salida ? salida.carga * pesoSalida(attack) : 0;
+  let load = amount * base + .62 * cede;
+  const drop = (.035 + amount * amount * .73) * base;
+  const stand = 1 - smooth(speed, .25, 2), planted = (attack.pasoDado || 0) * stand;
+  for (const foot of pose._legs) {
+    if (!foot.foot) continue;
+    foot.foot.getWorldPosition(foot.clip);
+    if (!planted || !j[foot.upLeg] || !j[foot.lowLeg]) continue;
+    // Con las plantas quietas, la pierna más estirada limita el viaje de la cadera.
+    // Mismo límite que el solucionador de rodilla, medido sobre el modelo con su escala.
+    j[foot.upLeg].getWorldPosition(hip);
+    j[foot.lowLeg].getWorldPosition(knee);
+    const largo = .998 * (hip.distanceTo(knee) + knee.distanceTo(foot.clip));
+    hip.sub(foot.clip);
+    const lateral = hip.x * toward.z - hip.z * toward.x;
+    const limite = Math.sqrt(Math.max(0, largo * largo - (hip.y - drop) ** 2 - lateral * lateral)) - hip.dot(toward);
+    if (load > limite) load += (Math.max(0, limite) - load) * planted;
+  }
   pose._shiftHips(toward.x * load, -drop, toward.z * load);
   for (const foot of pose._legs) {
     if (!foot.foot) continue;
-    const plant = foot.side === 1 ? stand * (.11 + amount * .48) : 0;
+    const plant = foot.side === 1 ? stand * (.11 + amount * .48) * (1 - (attack.pasoDado || 0)) : 0;
     foot.clip.addScaledVector(toward, plant * base);
     foot.clip.y += Math.sin(Math.PI * base) * plant * .18;
-    pose._legTo(foot, foot.clip.y, 1, 0, foot.clip, .55 + .45 * stand, smooth(base, 0, .4));
+    const giro = planted + (1 - planted) * smooth(base, 0, .4);
+    pose._legTo(foot, foot.clip.y, 1, 0, foot.clip, .55 + .45 * stand, giro);
   }
-  const lean = (.045 + amount * .41) * base;
+  const lean = (.045 + amount * .41) * base + (attack.step === 1 ? cede * .58 : 0);
   const turn = MathUtils.clamp(yaw, -.83, .83) * base;
   if (j.lowerSpine || j.spine) rotateInFrame(pose.frame, j.lowerSpine ?? j.spine, lean, turn, 0);
   if (j.neck) rotateInFrame(pose.frame, j.neck, -lean * .74, yaw * .12 * base, 0);
@@ -100,7 +147,13 @@ export function apoyarPuno(pose, attack, speed, hands) {
 
 // Después de corregir la altura de los zapatos, así el ajuste al piso no cambia el punto del golpe.
 export function ajustarNudillos(pose, attack, hit, hands) {
-  const goal = attack.contact, leg = pose._legs[attack.step === 1 ? 1 : 0];
+  const leg = pose._legs[attack.step === 1 ? 1 : 0];
+  const goal = aim.copy(attack.contact), salida = SALIDA_PUNO[attack.resultado];
+  if (salida) {
+    const peso = pesoSalida(attack);
+    toward.set(salida.lado * (attack.desvio || 1), -salida.baja, salida.avance).applyQuaternion(pose._frameQ);
+    goal.addScaledVector(toward, peso);
+  }
   const hand = leg.hand ?? hands[leg.name], j = pose.joints;
   // La última falange no se estira. La distancia muñeca–nudillo se suma al antebrazo al resolver el codo.
   const knuckle = pose.overlayBones.get(hand.name + 'Middle1');

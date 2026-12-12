@@ -4,7 +4,7 @@
 // Ninguna celda lleva logos ni emblemas: las placas colombianas son inventadas y las rutas también.
 import * as THREE from 'three';
 import { drawOptics } from './carLamps.js';
-import { drawUpholstery } from './carUpholstery.js';
+import { drawUpholstery, drawDashboard } from './carUpholstery.js';
 import { drawWheelAtlas } from './carWheelAtlas.js';
 import { UNIDADES, ROTULOS_PATRULLA, celdaPlacaPatrulla, dibujarRotulosPatrulla } from './pinturaPatrulla.js';
 import { BUS_LIBREAS, TAXI_EMPRESAS, drawBusConduzco, drawBusDoor, drawBusLivery, drawBusRoute, drawTaxiCompany, drawTaxiDoor, drawTaxiRoof, drawTaxiSign } from './carLibreas.js';
@@ -107,13 +107,11 @@ export const RECT = Object.freeze({
   sign: [0, 448, 128, 64],
   ...ROTULOS_PATRULLA,
   white: [644, 452, 24, 24],
-  headFlecha: [0, 576, 256, 128],
   headAncho: [256, 576, 256, 128],
   headFino: [512, 576, 256, 128],
   headRect: [768, 576, 256, 128],
   headRedondo: [768, 448, 128, 128],
   headCuadrado: [896, 448, 128, 128],
-  headBloque: [320, 896, 256, 128],
   headGota: [0, 960, 256, 64],
   headPrisma: [896, 896, 128, 128],
   amber: [0, 704, 64, 64],
@@ -146,6 +144,11 @@ export const RECT = Object.freeze({
   seatVinilo: [840, 132, 80, 56],
   seatPopular: [932, 132, 84, 56],
   seatClasico: [676, 454, 84, 116],
+  // Las dos celdas grandes de ópticas sustituidas por carLamps sirven ahora para los primeros planos.
+  gauges: [0, 576, 256, 128],
+  console: [576, 896, 64, 128],
+  horn: [320, 896, 256, 128],
+  doorCard: [320, 832, 64, 64],
   // Piso de busetas: la fila de la ruta 0. El desplazamiento de ruta del material baja 64 px por ruta, como en los tableros.
   busLibrea: [0, BUS_FLOOR, 512, 64],
   busFrase: [520, BUS_FLOOR, 160, 64],
@@ -289,13 +292,7 @@ function drawHead(ctx, [x, y, w, h], style) {
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#15171a'; ctx.lineWidth = 2; ctx.stroke();
   };
-  if (style === 'flecha') {
-    // Faro en flecha: dos cuencos a la izquierda (lado del centro) y cola fina hacia atrás.
-    bowl(w * .2, h * .56, w * .17, h * .36); bowl(w * .46, h * .46, w * .13, h * .3, .96);
-    lens(w * .2, h * .56, h * .17);
-    ctx.fillStyle = '#c8ccd0'; ctx.fillRect(w * .62, h * .34, w * .36, h * .16);
-    ctx.fillStyle = '#d6862c'; ctx.fillRect(w * .62, h * .54, w * .36, h * .22);
-  } else if (style === 'ancho') {
+  if (style === 'ancho') {
     bowl(w * .27, h * .5, w * .22, h * .42); bowl(w * .68, h * .5, w * .19, h * .4, .95);
     lens(w * .27, h * .5, h * .18);
     ctx.fillStyle = 'rgba(214,134,44,.95)'; ctx.fillRect(w * .89, h * .14, w * .09, h * .72);
@@ -307,15 +304,6 @@ function drawHead(ctx, [x, y, w, h], style) {
     const led = ctx.createLinearGradient(0, 0, w, 0);
     led.addColorStop(0, '#f6f8ff'); led.addColorStop(1, '#bfc6cf');
     ctx.fillStyle = led; ctx.fillRect(w * .04, h * .1, w * .94, h * .12);
-  } else if (style === 'bloque') {
-    // Una sola óptica grande y cuadrada, sin adornos: reflector plateado, un cuenco y direccional al final.
-    const silver = ctx.createLinearGradient(0, h * .1, 0, h * .9);
-    silver.addColorStop(0, '#8f969d'); silver.addColorStop(.45, '#dfe3e6'); silver.addColorStop(1, '#6f757b');
-    ctx.fillStyle = silver; ctx.fillRect(w * .03, h * .1, w * .8, h * .8);
-    bowl(w * .34, h * .5, w * .25, h * .4); lens(w * .34, h * .5, h * .15);
-    ctx.fillStyle = 'rgba(60,66,72,.35)';
-    for (let i = 0; i < 3; i++) ctx.fillRect(w * (.64 + i * .06), h * .1, w * .012, h * .8);
-    ctx.fillStyle = '#d6862c'; ctx.fillRect(w * .85, h * .16, w * .13, h * .68);
   } else if (style === 'gota') {
     // Un solo ojo redondo cerca de la parrilla; detrás el reflector se afina hacia el guardabarro.
     const silver = ctx.createLinearGradient(0, 0, w, 0);
@@ -500,10 +488,10 @@ export function drawAtlas(ctx) {
   }
   dibujarRotulosPatrulla(ctx);
   // Ópticas.
-  drawHead(ctx, RECT.headFlecha, 'flecha'); drawHead(ctx, RECT.headAncho, 'ancho');
+  drawHead(ctx, RECT.headAncho, 'ancho');
   drawHead(ctx, RECT.headFino, 'fino'); drawHead(ctx, RECT.headRect, 'rect');
   drawHead(ctx, RECT.headRedondo, 'redondo'); drawHead(ctx, RECT.headCuadrado, 'cuadrado');
-  drawHead(ctx, RECT.headBloque, 'bloque'); drawHead(ctx, RECT.headGota, 'gota'); drawHead(ctx, RECT.headPrisma, 'prisma');
+  drawHead(ctx, RECT.headGota, 'gota'); drawHead(ctx, RECT.headPrisma, 'prisma');
   drawHeadDay(ctx, dayHeadRect(RECT.headRect), 'rect'); drawHeadDay(ctx, dayHeadRect(RECT.headFino), 'fino');
   drawHeadDay(ctx, dayHeadRect(RECT.headRedondo), 'redondo'); drawHeadDay(ctx, dayHeadRect(RECT.headCuadrado), 'cuadrado');
   drawTurn(ctx, RECT.amber);
@@ -524,6 +512,7 @@ export function drawAtlas(ctx) {
   ctx.fillStyle = '#111';
   for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) if ((i + j) % 2) ctx.fillRect(kx + i * kw / 6, ky + j * kh / 6, kw / 6, kh / 6);
   drawUpholstery(ctx, RECT);
+  drawDashboard(ctx, RECT);
   drawBusDoor(ctx, RECT.busDoor);
   drawBusConduzco(ctx, RECT.busConduzco);
   for (const [route, librea] of BUS_LIBREAS.entries()) {

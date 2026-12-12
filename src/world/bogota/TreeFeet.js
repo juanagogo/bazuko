@@ -26,7 +26,7 @@ const TURF = tint('#3f4a2a');
 const KERB = ['#a39d90', '#8f897c', '#b0aa9c'].map(c => tint(c));
 // Hoja seca y pisada: café, gris verdoso y pardo, sin el amarillo de la hoja recién caída.
 const LEAVES = ['#6b6250', '#584c3d', '#766b56', '#5a5a48', '#64503f', '#7a705e'].map(c => tint(c));
-const WEEDS = ['#465a30', '#5a6d38', '#6d7a42', '#85814f'].map(c => tint(c));
+const WEEDS = ['#415936', '#516c3e', '#627944', '#827b4d'].map(c => tint(c));
 
 const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const scaled = (c, s) => [c[0] * s, c[1] * s, c[2] * s];
@@ -89,9 +89,9 @@ function homeChunk(street, states, x, z, reach) {
 function tuft(into, r, x, y, z, height, blades, uv) {
   for (let b = 0; b < blades; b++) {
     const turn = r() * Math.PI * 2, c = Math.cos(turn), s = Math.sin(turn);
-    const reach = r() * .07, wide = .014 + reach * .12, lean = .03 + r() * .1, top = height * (.65 + r() * .35);
+    const reach = r() * .07, wide = .008 + reach * .09, lean = .03 + r() * .1, top = height * (.65 + r() * .35);
     const px = x + c * reach, pz = z + s * reach;
-    const tip = WEEDS[Math.min(3, Math.floor(r() * 3.35))], root = scaled(tip, .55);
+    const tip = WEEDS[Math.min(3, Math.floor(r() * 3.35))], root = scaled(tip, .4);
     const left = [px - s * wide, y, pz + c * wide], right = [px + s * wide, y, pz - c * wide];
     const end = [px + c * lean, y + top, pz + s * lean], colors = [root, root, tip];
     into.triangle(left, right, end, UP, uv, colors);

@@ -571,6 +571,13 @@ export function drawLocales(ctx, R, r) {
     for (let i = 0; i <= 12; i++) ctx.fillRect(x + i * (w - 1.6) / 12, y, 1.6, h - 24);
     for (const v of [.02, .3, .62]) ctx.fillRect(x, y + h * v, w, 1.8);
     mugre(ctx, R.reja, r, .8);
+    // Dos cartones de precio en la parte baja del paño, que ahora cubre el mostrador.
+    for (const [i, precio] of ['$2.500', '$1.800'].entries()) {
+      const px = x + 1 + i * 32, py = y + h - 16;
+      ctx.fillStyle = i ? '#e9d99d' : '#e8c653';
+      ctx.fillRect(px, py, 30, 15);
+      letra(ctx, precio, px + 15, py + 7.8, 9, '#462219', 27, { fuente: 'Georgia, serif' });
+    }
   });
 
   canasta(ctx, R.canastaRoja, r, '#a83c30');

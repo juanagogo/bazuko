@@ -1,6 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import { CARJACK } from './CarjackSystem.js';
-import { contactoCarro, MIN_ABOLLADURA } from './impactoCarro.js';
+import { contactoCarro, frenarTrafico, impulsoNormal, MIN_ABOLLADURA, UMBRAL_FRENADA } from './impactoCarro.js';
 import { alturaPorTrayecto, apoyarCarroAlBajar, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { EntornoCarroFisico, GRUPO_CHASIS, GRUPO_SOLIDO, RAYO_RUEDA } from './EntornoCarroFisico.js';
 
@@ -49,6 +49,8 @@ class CarroFisico {
       this.pie = new Vector3();
       this.frente = new Vector3();
       this.lineal = new Vector3();
+      this.angular = new Vector3();
+      this.angularAnterior = new Vector3();
       this.ruedas = huellaRuedas(this.carro);
       for (const rueda of this.ruedas) {
         rueda.alturaAnclaje = rueda.radio + REPOSO - GRAVEDAD / (4 * RIGIDEZ);
@@ -139,17 +141,24 @@ class CarroFisico {
   _mandos({ acelerador, direccion, frenoMano }, velocidad) {
     frenoMano ||= this.sistema.pasoPeatones.frenando > 0;
     const mando = this.mandos.actualizar(PASO_FISICO, velocidad, acelerador, direccion, frenoMano);
-    const fuerzaPorRueda = mando.motor * (mando.motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * MASA / 4;
-    const freno = mando.freno ? CARJACK.braking * mando.freno : acelerador ? 0 : CARJACK.drag;
+    this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, mando.giro);
+    const rodadura = this.sistema.rodadura.actualizar(this.sistema, velocidad, this.entorno.contactos);
+    const pedal = CARJACK.braking * mando.freno;
+    const carga = rodadura.cargaDelantera(velocidad, mando.batalla, pedal);
     const impulso = MASA * PASO_FISICO / 4;
     for (let i = 0; i < 4; i++) {
       const delante = i < 2, bloqueada = !delante && frenoMano;
-      const rueda = this.ruedas[i], pista = this.entorno.pistas[i] ?? this.pie;
-      const agarre = this.sistema._agarrePiso(pista.x, pista.y, pista.z);
+      const rueda = this.ruedas[i], contacto = rodadura.ruedas[i];
+      const { agarre, resistencia } = contacto;
       if (delante) this.vehiculo.setWheelSteering(i, mando.giro);
-      this.vehiculo.setWheelEngineForce(i, fuerzaPorRueda);
-      const esfuerzo = bloqueada ? CARJACK.handbrake * 2 : freno;
-      this.vehiculo.setWheelBrake(i, impulso * esfuerzo * (bloqueada || mando.freno ? agarre : 1));
+      // Con fuerza de motor el controlador no aplica el freno. Descontar la
+      // resistencia aquí y dejar al freno el resto si supera la tracción.
+      const gas = rodadura.empuje(contacto, mando.motor);
+      const fuerza = Math.max(0, Math.abs(gas) - resistencia) * Math.sign(gas);
+      this.vehiculo.setWheelEngineForce(i, fuerza * MASA / 4);
+      const freno = pedal ? pedal * (delante ? carga : 1 - carga) * 2 * agarre : acelerador ? 0 : CARJACK.drag;
+      const esfuerzo = bloqueada ? CARJACK.handbrake * 2 * agarre : freno;
+      this.vehiculo.setWheelBrake(i, impulso * (esfuerzo + Math.max(0, resistencia - Math.abs(gas))));
       if (agarre !== rueda.agarre || bloqueada !== rueda.bloqueada) {
         // La goma mojada tarda más en corregir el deslizamiento lateral; la trasera bloqueada apenas guía.
         this.vehiculo.setWheelSideFrictionStiffness(i, bloqueada ? .03 * agarre : agarre * agarre);
@@ -198,6 +207,7 @@ class CarroFisico {
   // Rapier expresa la normal en el orden interno del par. Se escoge la cara que
   // sostuvo el mayor impulso, no la última que visitó el índice de colisiones.
   _contacto(perdida, rumboEntrada, vx, vz) {
+    const anterior = this.estado.contacto;
     let mayor = -1;
     this.mundo.contactPairsWith(this.caja, otro => {
       if (otro.collisionGroups() !== GRUPO_SOLIDO) return;
@@ -220,6 +230,26 @@ class CarroFisico {
           x, y, z, rumboEntrada, n.x * k, n.z * k);
       });
     });
+    const { contacto, golpe } = this.estado;
+    if (contacto === anterior || !contacto?.otro || golpe < UMBRAL_FRENADA) return;
+    const vecino = this.sistema.traficoCercano.porCarro.get(contacto.otro);
+    if (!vecino) return;
+    const { nx, nz } = contacto;
+    const avance = vecino.x * nx + vecino.z * nz;
+    // Rapier trata al tráfico cinemático como una pared de masa infinita.
+    // Al recibir un alcance, limitar el empujón y su par sin frenar la tangente.
+    if (avance > 0) {
+      const recibido = (this.lineal.x - vx) * nx + (this.lineal.z - vz) * nz;
+      const limite = impulsoNormal(golpe, Math.hypot(vecino.x - vx, vecino.z - vz), avance);
+      if (recibido > limite) {
+        this.lineal.x -= (recibido - limite) * nx;
+        this.lineal.z -= (recibido - limite) * nz;
+        this.chasis.setLinvel(this.lineal, true);
+        this.chasis.angvel(this.angular);
+        this.chasis.setAngvel(this.angular.lerp(this.angularAnterior, 1 - limite / recibido), true);
+      }
+    }
+    frenarTrafico(this.sistema, contacto, golpe);
   }
 
   _paso(mandos, instante) {
@@ -230,7 +260,6 @@ class CarroFisico {
     this.nivel = this.suelo(x, z, this.nivel);
     this.entorno.actualizar(x, z, this.nivel, instante);
     this._mandos(mandos, this._limitarVelocidad());
-    this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, this.mandos.giro);
     if (!this.chasis.isSleeping()) this.vehiculo.updateVehicle(PASO_FISICO, undefined, RAYO_RUEDA);
     this._limitarVelocidad();
     const vx = this.lineal.x, vz = this.lineal.z;
@@ -238,6 +267,7 @@ class CarroFisico {
     // La normal de Rapier corresponde a la orientación al entrar en el contacto.
     // Usar el giro del rebote desplazaría una marca de esquina hacia el centro.
     const fx = this.frente.x, fz = this.frente.z;
+    if (this.sistema.traficoCercano.porCarro.size) this.chasis.angvel(this.angularAnterior);
     this.mundo.step();
     this._leerPose();
     const peatones = this.sistema.pasoPeatones;
@@ -271,6 +301,7 @@ class CarroFisico {
         (Math.abs(this.lineal.x - vx) > .3 || Math.abs(this.lineal.z - vz) > .3);
       if (parte === 1 && (empuje || perdida > this.estado.golpe && perdida > .1)) {
         this._contacto(perdida, Math.atan2(-fz, fx), vx, vz);
+        velocidad = this._limitarVelocidad();
       }
     }
     const vertical = 1 - 2 * (this.rotacion.x ** 2 + this.rotacion.z ** 2);

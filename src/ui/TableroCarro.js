@@ -12,9 +12,11 @@ export function crearTablero() {
   hud.innerHTML = `<div class="carjack-fila">
     <span id="carjack-panel" hidden role="status"><i class="picto" aria-hidden="true" data-dibujo="${iconChar('alert')}"></i><b></b></span>
     <b id="carjack-distancia" hidden></b><b id="carjack-speed">0 km/h</b></div>
-    <p id="carjack-mandos"><kbd data-k="W" data-k-mando="Stick ↑">W</kbd><kbd data-k="S" data-k-mando="Stick ↓">S</kbd> avanzar / reversa
+    <p id="carjack-mandos"><span class="carjack-exterior"><kbd data-k="W" data-k-mando="Stick ↑">W</kbd><kbd data-k="S" data-k-mando="Stick ↓">S</kbd> avanzar / reversa
     <kbd data-k="A" data-k-mando="Stick ←">A</kbd><kbd data-k="D" data-k-mando="Stick →">D</kbd> girar
-    <kbd data-k="Espacio">Espacio</kbd> frenar <kbd data-k="G">G</kbd> pitar <kbd data-k="Y">Y</kbd> bajarme</p>
+    <kbd data-k="Espacio">Espacio</kbd> frenar <kbd data-k="G">G</kbd> pitar</span>
+    <span class="carjack-cabina"><kbd data-k="Shift">Shift</kbd> mirar atrás</span>
+    <kbd data-k="V">V</kbd> vista <kbd data-k="Y">Y</kbd> bajarme</p>
     <p id="carjack-taller" hidden>Mantenga <kbd data-k="E">E</kbd> para entregar 1 chatarra o <kbd data-k="Q">Q</kbd> para pagar ${COSTO_TALLER}</p>`;
   document.body?.appendChild(hud);
   return { hud, speed: hud.querySelector('#carjack-speed'), panel: hud.querySelector('#carjack-panel'),

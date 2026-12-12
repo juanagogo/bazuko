@@ -1,7 +1,10 @@
 // src/entities/Car.js
 import * as THREE from 'three';
 import { CAR_COOLDOWN, INTERACT_RANGE } from '../utils/constants.js';
+import { criticalSpring, spring } from '../character/springs.js';
 import { makeVehicle } from '../world/bogota/vehicles.js';
+import { CAR_MODELS } from '../world/bogota/carModels.js';
+import { steeringWheel } from '../world/bogota/cabinaCarro.js';
 import { layCarLight } from '../world/bogota/carBeam.js';
 import { getDriverGeometry } from '../world/bogota/VehicleBody.js';
 import { ponerPasajeros } from '../world/bogota/pasajerosBuseta.js';
@@ -32,7 +35,7 @@ function createSeatedDriver(height, material, look = null) {
   return group;
 }
 
-// El jugador al volante del carro robado: chaqueta oscura gastada, como su ropa de calle.
+// Apariencia de reserva para modo ligero o mientras se carga la ropa elegida.
 const PLAYER_LOOK = { shirt: '#2c2a27', skin: '#c68a5e' };
 
 // INTERACT_RANGE (1,8 m) menos este recargo: desde un espejo el aviso se alcanza a un metro.
@@ -158,7 +161,7 @@ export class Car {
     if (this.vehicle.beam) this.vehicle.beam.visible = this._lightsOn === true && !this._simple;
     if (this.driver) {
       // La figura sentada sigue dentro aunque no se dibuje de lejos: `visible` dice quién va al volante.
-      this.driver.visible = this.driverInside && !this.driverHidden;
+      this.driver.visible = this.driverInside && !this.driverHidden && !this._playerDriver?.visible;
       this.driver.children[0].visible = near;
     }
     for (const wiper of this.vehicle.wipers ?? []) wiper.visible = near;
@@ -279,11 +282,26 @@ export class Car {
     };
   }
 
-  /**
-   * El jugador maneja este carro: su cuerpo va oculto y por las ventanas se ve una figura sentada al volante,
-   * en vez de un carro que avanza solo. Se crea la primera vez y se reutiliza.
-   */
+  /** Coordenadas locales a vehicle.bodyVisual. Se calculan solo al ocupar la cabina. */
+  get driverCabin() {
+    const model = CAR_MODELS[this.vehicle.model];
+    if (!model?.interior) return null;
+    const { id, interior, driver } = model;
+    return this._driverCabin ??= { id, interior, driver, wheel: steeringWheel(interior) };
+  }
+
+  /** Ángulo en radianes de las manos y los radios de la bocina, positivo hacia la izquierda. */
+  get steeringWheelTurn() { return this._driverTurn?.x ?? 0; }
+
+  /** Punto de vista del ocupante en coordenadas de carrocería, sin la pose visual interpolada. */
+  localDriverEyes(target) {
+    if (this._playerDriver?.children[0]?.visible || !this._seatedCharacter?.eyePosition?.(target)) return null;
+    return this.vehicle.bodyVisual.worldToLocal(target);
+  }
+
+  /** Soporte del jugador en la carrocería. La figura sencilla cubre el modo ligero y la carga del modelo. */
   setPlayerDriver(on) {
+    if (!on) this._releasePlayerDriver();
     if (this._disposed) return;
     const v = this.vehicle;
     if (on && !this._playerDriver) {
@@ -295,6 +313,11 @@ export class Car {
       this._playerDriver = seat;
     }
     if (this._playerDriver) this._playerDriver.visible = !!on && !this.driverHidden;
+    if (on) this._driverTurn ??= spring();
+    else {
+      this._driverTurn = null;
+      v.girarVolante?.(0);
+    }
     withVisualRandom(() => v.separarRuedas?.(on));
     this._applyDetail();
     if (!on) {
@@ -305,6 +328,26 @@ export class Car {
       this._wiperPhase = 0;
       this.usarSuspensionFisica(false);
     }
+  }
+
+  _releasePlayerDriver() {
+    this._seatedCharacter?.leaveDriver(this._playerDriver);
+    this._seatedCharacter = null;
+  }
+
+  updatePlayerDriver(character, dt, speed, impact, gaugeSpeed = 0) {
+    const seat = this._playerDriver;
+    if (this._disposed || !seat?.visible) return;
+    // Un solo resorte sigue el giro de las ruedas. El aro sigue girando aunque se cambie de ropa o de modelo.
+    const steering = THREE.MathUtils.clamp(this._steering || 0, -.54, .54);
+    const turn = criticalSpring(this._driverTurn, steering * 1.32, 34, Math.min(dt, .1));
+    this.vehicle.girarVolante?.(turn, gaugeSpeed);
+    const occupant = character?.drivePose ? character : null;
+    if (this._seatedCharacter !== occupant) {
+      this._releasePlayerDriver();
+      this._seatedCharacter = occupant;
+    }
+    seat.children[0].visible = !this._seatedCharacter?.drivePose(seat, this, dt, speed, impact);
   }
 
   /**
@@ -374,6 +417,7 @@ export class Car {
   /** @param {THREE.Vector3} [playerPosition] sin ella el contorno de un parqueado se apaga */
   update(dt, playerPosition = null) {
     if (!(dt > 0) || this._disposed) return;
+    if (this.danos) this.vehicle.animarAbolladuras?.(dt);
     this._updateSettle(dt);
     if (this._balanceo) this._actualizarBalanceo(dt);
     if (this._emergencia > 0) {
@@ -423,14 +467,21 @@ export class Car {
   }
 
   /** Distancia firmada en metros; dirección en radianes (+ izquierda), todo con tiempo de simulación. */
-  animateDrive(distance, braking = false, { dt = 0, speed, acceleration, steering = 0, turnSignal = null } = {}) {
+  animateDrive(distance, braking = false, {
+    dt = 0, speed, acceleration, steering = 0, turnSignal = null, cambioRumbo = 0, bloqueoTrasero = 0
+  } = {}) {
     if (this._disposed) return;
     const step = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     const travel = Number.isFinite(distance) ? distance : 0;
     const v = this.vehicle;
+    // El eje exterior recorre un arco más largo. Usar el cambio de rumbo que
+    // resolvió el chasis mantiene la diferencia incluso en un derrape.
+    const viraje = Number.isFinite(cambioRumbo) ? cambioRumbo : 0;
+    const libre = Number.isFinite(bloqueoTrasero) ? 1 - THREE.MathUtils.clamp(bloqueoTrasero, 0, 1) : 1;
     for (const wheel of v.wheels ?? []) {
       const radius = wheel.userData.radius ?? v.wheelRadius ?? .33;
-      if (radius > 0) wheel.rotation.z -= travel / radius;
+      const recorrido = travel + (wheel.parent?.position.z ?? 0) * viraje;
+      if (radius > 0) wheel.rotation.z -= recorrido * (wheel.userData.front ? 1 : libre) / radius;
     }
     if (this.vehicle.tailMat && braking !== this._braking) {
       this._braking = braking;
@@ -560,6 +611,7 @@ export class Car {
 
   dispose() {
     if (this._disposed) return;
+    this._releasePlayerDriver();
     this._disposed = true;
     this.scene.remove(this.group);
     if (this.vehicle.bodyVisual) this.vehicle.bodyVisual.onBeforeRender = () => {};

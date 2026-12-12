@@ -15,8 +15,10 @@ import { rollTemperament } from './temperament.js';
 import { StimulusBus } from './stimuli.js';
 import { sightRange } from './perception.js';
 import { Awareness, plannerFor } from './awareness.js';
+import { Encounter, answerRequest } from './encounter.js';
 import { refusalFor } from './memory.js';
-import { pathClear, solidAt } from './room.js';
+import { pathClear, sightClear, solidAt } from './room.js';
+import { LOW_STANCES } from '../../character/archetypes.js';
 import { atBodyHeight, firstResidentContact, pedestrianHeight } from './bodyContact.js';
 import { DAY_CYCLE_SECONDS } from '../../core/Clock.js';
 import { hypot } from './hypot.js';
@@ -57,7 +59,7 @@ export const PUSH_PHRASES = [
 const STEP_PACE = .3; // ritmo mínimo mientras se corre de lado
 const AHEAD = 1;      // m que mira por delante en la línea corrida: lo que hay ahí ya no lo despejó la red
 const TOUCH = .45;    // m: corrido de su línea, con algo sólido así de cerca en la dirección en que anda, se para
-const _escape = { x: 0, z: 0, need: 0 };
+const _escape = { x: 0, z: 0, need: 0, offset: 0 };
 const _lane = { x: 0, z: 0 }, _line = { x: 0, z: 0 };
 const _curb = new Int32Array(16), _at = { x: 0, z: 0 };
 const _reactionStep = new Vector3(), _reactionEnd = new Vector3();
@@ -120,7 +122,6 @@ export class NpcMind {
     this.pushCooldown = 0;
     this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
     this.escapeHx = 0; this.escapeHz = 0;
-    this.lookAtPlayer = 0;
     this.asideLeft = 0; this.asideX = 0; this.asideZ = 0; this.asideRate = AVOID.dodgeRate;
     this._segX = 0; this._segZ = 1;
     this._legTarget = null; this._legRoute = null; this._legX = 0; this._legZ = 0; // de dónde salió hacia su objetivo
@@ -130,12 +131,14 @@ export class NpcMind {
     // El paso de cebra que tiene por delante. `state`: 0 nada, 1 espera en el borde, 2 va cruzando.
     this.crossing = {
       state: 0, waited: 0, margin, maxWait, target: null, end: null, routeRef: null, hurry: false,
-      ax: 0, az: 0, ux: 1, uz: 0, length: 0, axis: -1, threat: null
+      ax: 0, az: 0, ux: 1, uz: 0, length: 0, axis: -1, threat: null, approach: false
     };
     this.thinking = false; // le toca pensar en este cuadro (lo decide StreetMinds.beginFrame)
     this.seenFrame = -1;   // último cuadro en que estaba en la calle (en `district.npcs`): escondido no piensa
     // Lo que nota y cómo reacciona: entities/npc/awareness.js.
     this.aware = new Awareness(this);
+    // Un encuentro no cambia qué decidirá ante el siguiente susto.
+    this.encounter = new Encounter(this, seededRandom((npc.mindSeed ?? id) ^ 0x83cd7415));
   }
 
   /** Ritmo de este cuadro: solo cuenta si la esquiva corrió en este cuadro. */
@@ -154,7 +157,9 @@ export class NpcMind {
    * ¿Anda pendiente de otra cosa (una pelea que mira o a la que va, un susto, salir de la calzada, esperar en el borde
    * para cruzar o ir cruzando)? No conversa.
    */
-  busy() { return !!this.npc.deathResponse || !!this.escapeSide || this.aware.busy() || this.crossing.state !== 0; }
+  busy(allowCrossing = false) {
+    return !!this.npc.deathResponse || !!this.escapeSide || this.aware.busy() || (!allowCrossing && this.crossing.state !== 0);
+  }
 
   dodgeCar(dt) { return evitarCarro(this, dt); }
 
@@ -177,6 +182,7 @@ export class NpcMind {
    * Deja la conversación para reaccionar a algo. Suelta a la pareja y calla la voz y el texto de ese turno.
    */
   leaveTalk() {
+    this.encounter.interrupt();
     const npc = this.npc, talk = npc.talk;
     if (!talk) return;
     if (talk.leave) { talk.leave(); return; }
@@ -192,6 +198,7 @@ export class NpcMind {
    */
   reset() {
     this.aware.reset();
+    this.encounter.reset();
     this.leaveTalk();
     this.side = 0; this.wantSide = 0; this.sideHold = 0; this.sideLock = 0; this.sideLockAgent = null; this.sideVel = 0; this.headOnWith = null;
     this.pace = 1; this.wantPace = 1; this.blockedFor = 0; this.reroute = false; this._rerouteFrom = null; this._rerouteGroup = false;
@@ -201,12 +208,12 @@ export class NpcMind {
     this.blockerGroup = false; this.groupWaited = 0;
     dropNeck(this);
     this.queueAfter = null; this.queueStill = null; this.queueCount = 0;
-    this.asideLeft = 0; this.lookAtPlayer = 0;
+    this.asideLeft = 0; this.playerRoom = 0;
     this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
     this.escapeHx = 0; this.escapeHz = 0;
     this._legTarget = null; this._legRoute = null;
     const c = this.crossing;
-    c.state = 0; c.waited = 0; c.target = null; c.end = null; c.routeRef = null; c.hurry = false; c.threat = null;
+    c.state = 0; c.waited = 0; c.target = null; c.end = null; c.routeRef = null; c.hurry = false; c.threat = null; c.approach = false;
   }
 
   /** ¿Está parado en el borde del andén esperando para cruzar? */
@@ -284,8 +291,6 @@ export class NpcMind {
       if (this.blockedFor > AVOID.stuckYield) { this.reroute = true; this._rerouteFrom = this.sideLockAgent; }
       return target;
     }
-    // Al jugador que se le atraviesa lo mira al pasar.
-    if (this.sideLockAgent?.isPlayer && sys.player && sys.time >= this.aware.gazeUntil) this.aware.lookAt(sys.player.x, sys.player.z, .8);
     // Corrido de su línea, lo que tiene por delante ya no lo despejó la red: si en el metro que sigue hay algo sólido
     // o se acaba el andén, vuelve hacia su línea y afloja mientras tanto.
     const blocked = Math.abs(this.side) > .02 && !pathClear(npc, npc.position.x, npc.position.z, this._segX * AHEAD, this._segZ * AHEAD);
@@ -402,18 +407,18 @@ export class NpcMind {
     // Cuenta si el jugador va hacia él, no si es él quien pasa rozando a alguien quieto.
     if (hypot(pvx, pvz) < MIND.pushSpeed || pvx * dx + pvz * dz <= 0) return false;
     this.pushCooldown = MIND.pushCooldown;
-    const still = npc.fijo && !npc.fijo.out;
+    const still = npc.fijo && !npc.fijo.out || LOW_STANCES.has(npc.stance) || npc._standingUp || npc.action;
     if (!still) {
       const scale = MIND.pushBack / (hypot(dx, dz) || 1);
       this._moveAside(dx * scale, dz * scale);
     }
-    this.lookAtPlayer = 1.6; // se voltea a mirarlo
+    this.encounter.bumped();
     if (this.random() < .7 && !(npc._bubbleTimer > 0)) npc.say(PUSH_PHRASES[Math.floor(this.random() * PUSH_PHRASES.length)]);
     this.onPushed?.();
     return true;
   }
 
-  /** Parado y alguien viene corriendo derecho hacia él: se quita de lado. true mientras da el paso. */
+  /** Parado y alguien viene corriendo o el jugador se le viene encima a pie: busca un lado libre. */
   _stepAside(dt) {
     const npc = this.npc;
     if (this.asideLeft > 0) {
@@ -426,16 +431,34 @@ export class NpcMind {
       this.asideLeft = 0;
       return false;
     }
-    if (npc.target || (npc.fijo && !npc.fijo.out) || npc._playerDist > MIND.far) return false;
+    if (npc.target || (npc.fijo && !npc.fijo.out) || npc._playerDist > MIND.far || npc._standingUp ||
+        npc.action || LOW_STANCES.has(npc.stance) || npc.deathResponse) return false;
     const grid = this.system.grid, out = this.system.neighbors;
     const n = grid.query(npc.position.x, npc.position.z, AVOID.runnerQuery, out);
     for (let k = 0; k < n; k++) {
       const i = out[k], agent = grid.agents[i];
       if (agent.isPlayer && this.system.driven.car) continue; // el carro ya comprueba dirección, altura y visibilidad
-      if (agent === npc || grid.speed[i] < AVOID.runner || !atBodyHeight(npc, agent.position.y, pedestrianHeight(agent))) continue;
-      if (!runnerThreat(npc.position.x, npc.position.z, agent.position.x, agent.position.z, grid.vx[i], grid.vz[i], _escape)) continue;
-      this.asideX = _escape.x; this.asideZ = _escape.z; this.asideRate = AVOID.dodgeRate;
-      this.asideLeft = Math.min(.8, _escape.need / AVOID.dodgeRate);
+      const walking = grid.speed[i] < (agent.isPlayer ? AVOID.playerWalk : AVOID.runner);
+      if (walking && (!agent.isPlayer || npc.walkVisit) || agent === npc || !atBodyHeight(npc, agent.position.y, pedestrianHeight(agent))) continue;
+      const p = npc.position, a = agent.position;
+      if (!runnerThreat(p.x, p.z, a.x, a.z, grid.vx[i], grid.vz[i], _escape, walking) ||
+          !sightClear(npc.collisions, p.y, p.x, p.z, a.x, a.z)) continue;
+      const rate = walking ? 1.04 : AVOID.dodgeRate;
+      let step = Math.min(_escape.need, rate * .92);
+      if (step < .06) continue;
+      // Si lo que tiene al costado es un poste o alguien quieto, prueba el lado contrario antes
+      // de comprometerse con el paso. No cruza por delante del corredor si ya lo tiene al lado.
+      if (!this._moveAside(_escape.x * step, _escape.z * step, true)) {
+        const offset = _escape.offset;
+        if (offset > .22 || (p.x - a.x) ** 2 + (p.z - a.z) ** 2 < 1) continue;
+        step = -Math.min(_escape.need + 2 * offset, rate);
+        if (!this._moveAside(_escape.x * step, _escape.z * step, true)) continue;
+      }
+      this.asideX = _escape.x * Math.sign(step); this.asideZ = _escape.z * Math.sign(step);
+      this.asideRate = rate;
+      this.asideLeft = Math.abs(step) / rate;
+      this.aware.lookAt(a.x, a.z, .9);
+      if (!walking && (!this.startledUntil || this.system.time > this.startledUntil + 1)) this.startledUntil = this.system.time + .52;
       return true;
     }
     return false;
@@ -453,6 +476,7 @@ export class NpcMind {
     // La pareja se abre junta. El cruce conserva su prioridad y la ruta que dejó a medias sigue en su sitio.
     if (npc.talk) return this._crossHold(dt, thinks);
     if ((this.asideLeft > 0 || thinks) && this._stepAside(dt)) return true;
+    if (!npc.target && !npc.fijo && !npc.walkVisit && this.encounter.other) this.encounter.turn(dt);
     if (this.reroute) {
       this.reroute = false;
       this.blockedFor = 0;
@@ -491,7 +515,7 @@ export class NpcMind {
    */
   _crossHold(dt, thinks) {
     const npc = this.npc, c = this.crossing, target = npc.target;
-    if (!target || !npc.navigation?.nodeAt || !npc.route) { c.state = 0; c.hurry = false; c.target = null; return false; }
+    if (!target || !npc.navigation?.nodeAt || !npc.route) { c.state = 0; c.hurry = false; c.target = null; c.approach = false; c.threat = null; return false; }
     // Detrás de otro que espera en el mismo borde: espera ahí mismo, en la fila, en vez de buscar otro camino.
     const next = npc.route[npc.routeIndex + 1];
     if (c.state === 0 && (this.hardStop || this.yielding) && this.sideLockAgent?.mind?.waiting && next && npc.route[npc.routeIndex] === target &&
@@ -499,11 +523,19 @@ export class NpcMind {
       npc.target = next; npc.routeIndex++;
     }
     if (c.target !== npc.target || c.routeRef !== npc.route) this._nextStretch(npc.target);
+    if (c.approach && thinks && npc._playerDist < MIND.far) {
+      firstArrival(c, this.system.vehicles, this.system.buses, npc.position.y, this.system.driven);
+    }
     if (c.state === 1) {
       c.waited += dt;
       // Lo movieron del borde (un empujón largo, una huida): vuelve a mirar desde donde quedó.
       if (Math.abs(npc.position.x - c.ax) + Math.abs(npc.position.z - c.az) > 1.5) { c.target = null; return false; }
-      if (thinks && this._mayCross()) { c.state = 2; c.waited = 0; return false; }
+      const waitingFor = c.threat;
+      if (thinks && this._mayCross()) {
+        // Solo al abrirse el paso. _mayCross ya comprobó si llega otro carro o bus.
+        if (waitingFor && waitingFor === this.system.driven.car) this.encounter.thankDriver();
+        c.state = 2; c.waited = 0; return false;
+      }
       if (c.waited >= c.maxWait + CROSS.grace) { c.state = 2; c.waited = 0; return false; }
       if (thinks) this._curbRoom();
       this._faceStreet(dt);
@@ -515,6 +547,8 @@ export class NpcMind {
       const left = Math.max(0, c.length - done) / Math.max(.5, npc.walkSpeed);
       c.hurry = firstArrival(c, this.system.vehicles, this.system.buses, npc.position.y, this.system.driven) < left + 1;
     }
+    // Basta un arranque entre dos turnos de percepción para dejar de mirar al conductor.
+    if (this.encounter.other && this.encounter.kind === 'gracias' && !this.encounter.target()) this.encounter.interrupt();
     return false;
   }
 
@@ -572,16 +606,21 @@ export class NpcMind {
     // Llegó al otro lado: termina el cruce.
     if (c.state === 2 && (previous === c.end || !this._onRoad(npc.position) && !this._onRoad(target))) { c.state = 0; c.hurry = false; }
     if (c.state === 2) return;
-    c.state = 0; c.hurry = false;
-    if (!nav?.nodeAt || !this._onRoad(target) || this._onRoad(npc.position)) return;
-    // El cruce: de donde está, por los puntos de calzada, hasta el primero de andén del otro lado.
-    const route = npc.route;
-    let i = npc.routeIndex, end = target;
+    c.state = 0; c.hurry = false; c.approach = false; c.threat = null;
+    if (!nav?.nodeAt) return;
+    // La última baldosa de andén sirve para mirar sin detenerse. Al pisar el borde vuelve a medir
+    // desde donde quedó, por si se corrió para cederle el paso a alguien.
+    const route = npc.route, preview = !this._onRoad(target);
+    let i = npc.routeIndex + (preview ? 1 : 0);
+    if (preview && (!route[i] || !this._onRoad(route[i])) || this._onRoad(npc.position)) return;
+    const start = preview ? target : npc.position;
+    let end = target;
     while (i < route.length && this._onRoad(route[i])) end = route[i++];
     if (i < route.length) end = route[i];
-    const dx = end.x - npc.position.x, dz = end.z - npc.position.z, length = hypot(dx, dz);
+    const dx = end.x - start.x, dz = end.z - start.z, length = hypot(dx, dz);
     if (length < .5) return;
-    c.ax = npc.position.x; c.az = npc.position.z; c.ux = dx / length; c.uz = dz / length; c.length = length; c.end = end;
+    c.ax = start.x; c.az = start.z; c.ux = dx / length; c.uz = dz / length; c.length = length; c.end = end;
+    if (preview) { c.approach = true; return; }
     c.axis = signalFor(this.system.signals, c).axis;
     c.waited = 0;
     // Mira antes de bajar: con la calle libre ni se detiene.
@@ -680,6 +719,7 @@ export class StreetMinds {
     this.bus = new StimulusBus();
     this.sight = sightRange();
     this.reportAt = -Infinity;
+    this.greetAfter = 0;
     this._sirenAt = -Infinity;
     this._plannerCache = { nav: null, planner: null };
     this._listeners = [];
@@ -702,6 +742,7 @@ export class StreetMinds {
     this._window = target;
     const on = (name, handler) => { target.addEventListener(name, handler); this._listeners.push([name, handler]); };
     const at = (fn) => () => { if (this.player) fn(this.player); };
+    on('beg-result', event => answerRequest(this, event.detail));
     on('street-fight', event => {
       const { attacker: who, results, hits } = event.detail ?? {};
       if (results) {
@@ -740,7 +781,10 @@ export class StreetMinds {
 
   /** Pasaron `seconds` de juego sin simularlos: todos olvidan como si los hubieran vivido. */
   age(seconds) {
-    for (const mind of this.minds) mind.aware.memory.age(seconds);
+    for (const mind of this.minds) {
+      mind.aware.memory.age(seconds);
+      mind.encounter.age(seconds);
+    }
   }
 
   /** Mente para quien tiene arquetipo y anda por la calle; los vendedores atienden su puesto. */
@@ -826,6 +870,7 @@ export class StreetMinds {
       mind.thinking = true;
       mind.aware.watchBody(); // le robaron y se dio cuenta, le cayó popó o le pegaron
       mind.aware.perceive();
+      mind.encounter.observe();
       if (++thinkers === MIND.perFrame) this._cursor = i + 1;
     }
   }

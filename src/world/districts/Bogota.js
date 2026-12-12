@@ -12,6 +12,7 @@ import { setFloorWetness, wetsWithRain } from '../bogota/StreetPuddles.js';
 import { planUrbanTrees } from '../bogota/UrbanPlanting.js';
 import { visitTrunkSections } from '../bogota/UrbanTrees.js';
 import { planParkVegetation, buildParkVegetation } from '../bogota/ParkVegetation.js';
+import { buildNearGrass } from '../bogota/PradoCercano.js';
 import { buildTeusaquilloGarden } from '../bogota/TeusaquilloGarden.js';
 import { buildSmallBuilding, SMALL_BUILDING } from '../bogota/SmallBuilding.js';
 // src/world/districts/Bogota.js
@@ -55,6 +56,7 @@ import { caracasNavigation } from '../bogota/CaracasNavigation.js';
 import { GpsNavigation } from '../../systems/GpsNavigation.js';
 import { TrafficRoute } from '../bogota/TrafficRoute.js';
 import { BusService } from '../bogota/BusService.js';
+import { esperaB12 } from '../bogota/EsperaB12.js';
 import { skylineFloors, buildAvenueOverpass, AVENUE_OVERPASS } from '../bogota/AvenueLandmarks.js';
 import { GAS_STATION, GAS_OBSTACLES, inGasStation, underGasCanopy, buildGasStation } from '../bogota/GasStation.js';
 import { buildMetroBogota } from '../bogota/MetroBogota.js';
@@ -300,6 +302,7 @@ export class Bogota {
     this.group.add(this.stationGroup);
     for (const entry of this.stationGroup.userData.colliders) collisions?.colliders.push(entry);
     this._releaseStationCameraCeiling = collisions?.addCameraCeiling?.(this.stationGroup.userData.cameraCeiling);
+    this._releaseSignCeilings = this.stationGroup.userData.signCeilings.map(box => collisions?.addCameraCeiling?.(box));
     // Los límites de la terminal son solo colisión: fusionados con lo demás se verían como una pared gris.
     for (const mesh of [...this.stationGroup.children]) if (!mesh.visible) this.stationGroup.remove(mesh);
     this._buildStreetProps(map);
@@ -311,6 +314,7 @@ export class Bogota {
     this.group.add(buildAvenueOverpass());
     const gasStation = buildGasStation({ createSign: signTexture });
     this.group.add(gasStation);
+    this._releaseGasCameraCeiling = collisions?.addCameraCeiling?.(gasStation.userData.cameraCeiling);
     this.group.add(buildD69Store({ createSign: signTexture }));
     const cincoPisos = buildSmallBuilding({ brickTextures: TX.brick(53) });
     this.facadeMats.push(cincoPisos.userData.ventanas);
@@ -547,10 +551,12 @@ export class Bogota {
 
   getBusRoute() {
     const centerX = (W(CARACAS.busway[0]) + W(CARACAS.busway[1])) / 2;
+    const depot = this.stationGroup?.cochera;
     return {
       x: centerX + 3.5,
       startZ: W(this.height - 2) - P.ARTICULATED_BUS_SIZE.length / 2,
-      endZ: -62,
+      // Sin estación construida el recorrido de prueba termina antes del muro.
+      endZ: depot?.z ?? -62, depot,
       groundHeight: (_x, z) => z >= VIADUCT.start && z <= VIADUCT.end ? viaductHeight(z) : bridgeHeight(z),
       pathX: busPathX,
       stationZ: TERMINAL.z
@@ -623,7 +629,7 @@ export class Bogota {
     const cobbles = cobblestones(), slabs = flagstones(3381, { tint: '#8f8878' }), plazaSlabs = flagstones(5581, { tint: '#a39b8a', slabW: 170, slabH: 112 });
     mats.plaza_parque = zoneMaterial('Paseo de adoquín en canasta', TX.parkPavers(), TX.PARK_PAVER_METERS,
       { bumpScale: .015, roughness: .9, color: '#f4ebe0' });
-    mats.road_cobbles = zoneMaterial('Adoquín', cobbles, 2.6, { bumpScale: .05, roughness: .95, color: '#d8d2c6' });
+    mats.road_cobbles = dressAsphalt(zoneMaterial('Adoquín', cobbles, 2.6, { bumpScale: .05, roughness: .95, color: '#d8d2c6' }), map, { cobbles: true });
     mats.sidewalk_candelaria = zoneMaterial('Andén de la Candelaria', slabs, 6, { bumpScale: .035, roughness: .85, color: '#e9e4d8' });
     mats.sidewalk_candelaria.userData.surface = 'sidewalk';
     mats.plaza_candelaria = zoneMaterial('Plaza de la Candelaria', plazaSlabs, 6, { bumpScale: .03, roughness: .85, color: '#eee8dc' });
@@ -1412,11 +1418,13 @@ export class Bogota {
     for (const { calle, carrera, x, z } of planStreetSigns(map, streetIntersections(map), clearCorner)) {
       this._add(P.streetSign([calle, carrera]), x, z);
     }
-    // Bus sin estación ni parada programada mientras se ajusta el puente.
+    // Cada sentido atiende su propio costado de la isla del Portal.
     this.busService = new BusService(this.getBusRoute());
+    this.busService.relevo = this.stationGroup?.relevos?.norte;
     this.group.add(this.busService.group);
     const route = this.getBusRoute();
     this.reverseBusService = new BusService({ ...route, x: TERMINAL.southLane, pathX: southBusPathX, startZ: route.endZ, endZ: route.startZ });
+    this.reverseBusService.relevo = this.stationGroup?.relevos?.sur;
     this.reverseBusService.group.name = 'TransMilenio hacia el sur';
     this.group.add(this.reverseBusService.group);
     this.busServices = [this.busService, this.reverseBusService];
@@ -1589,6 +1597,11 @@ export class Bogota {
     const vegetation = buildParkVegetation(this.vegetationPlan, { windTime: P.foliageWind });
     // Hijos por sector: un contenedor de toda la ciudad impediría descartar jardines lejanos.
     this.group.add(...vegetation.children.slice());
+    this.nearGrass = withVisualRandom(() => buildNearGrass({
+      map: baseMap, groundHeight: options.groundHeight, shelter: SHELTER_LOCATION, spawn: SHELTER_RESPAWN,
+      benches, vendors: this.vendors, wear: this.groundMaterials?.grass?.userData.grassWear, windTime: P.foliageWind,
+    }));
+    this.group.add(this.nearGrass);
     this._buildEastTrees();
   }
 
@@ -1735,7 +1748,7 @@ export class Bogota {
       // Andén del Portal, bajo techo: quien se sentó en la banca de acero y, en la otra mitad, quien espera con el
       // celular frente al mapa. Separados, nunca hay dos modelos completos a la vez en medio del andén.
       { at: [76.42, -19.76], facing: -Math.PI / 2, stance: 'banca', arquetipo: 'senora', anden: true },
-      { at: [74.1, -38.6], facing: -Math.PI / 2, stance: 'celular', arquetipo: 'oficinista', alternas: WAIT, anden: true },
+      { at: [74.1, -38.6], facing: -.65, stance: 'celular', arquetipo: 'oficinista', alternas: WAIT, anden: true },
       // Plaza de la Candelaria: una pareja cerca de la fuente y quien pide al pie del atrio.
       { at: [FOUNTAIN.x - 7, FOUNTAIN.z + 7.2], facing: -Math.PI / 4, stance: 'hablar', arquetipo: 'estudiante', alternas: TALK, pareja: 1 },
       { at: [FOUNTAIN.x - 7.8, FOUNTAIN.z + 8], facing: Math.PI * .75, stance: 'hablar', arquetipo: 'estudiante', alternas: TALK, pareja: -1 },
@@ -1794,6 +1807,10 @@ export class Bogota {
         arquetipo: person.arquetipo, sexo: person.sexo, fijo: { stance: person.stance, alternas: person.alternas, techo: person.anden, reach: person.anden ? 0 : FIXED_REACH }
       });
       if (npc && person.voiceRole) npc.voiceRole = person.voiceRole;
+      if (person.anden && npc?.fijo && !npc.isDead) {
+        const servicio = npc.fijo.low ? this.reverseBusService : this.busService;
+        if (servicio) npc.fijo.espera = esperaB12(servicio);
+      }
       if (person.pareja === -1 && partner && npc && !npc.isDead) {
         npc.fijo.pareja = partner;
         partner.fijo.pareja = npc;
@@ -1958,10 +1975,14 @@ export class Bogota {
     this.t += dt;
     lightFacades(this);
     P.foliageWind.value = this.t;
+    this.nearGrass?.userData.update(playerPos, this.graphicsQuality === 'baja');
     this.signals?.update(this.t);
     if (camera) this.signals?.updateDetail(camera.position, !!this.farDetailFog);
     if (camera && this._lampBatches) updateFarStreetLamps(this._lampBatches, camera.position, !!this.farDetailFog);
-    for (const bus of this.busServices ?? []) bus.update(dt, { player: playerPos, pedestrians: this.trafficPedestrians ?? this.npcs, vehicles: trafficVehicles });
+    for (const bus of this.busServices ?? []) bus.update(dt, {
+      player: playerPos, pedestrians: this.trafficPedestrians ?? this.npcs, vehicles: trafficVehicles,
+      drivenCar: driver?.transition ? null : driver?.car
+    });
     for (const o of this.animated) o.userData.update(dt, this.t);
     // vista de la cámara una vez por cuadro: los NPC fuera de ella no se dibujan ni se animan
     let frustum = null;
@@ -2016,6 +2037,9 @@ export class Bogota {
     this.rainCover?.dispose();
     this.rainCover = null;
     this._releaseStationCameraCeiling?.();
+    this._releaseSignCeilings?.forEach(release => release?.());
+    this._releaseSignCeilings = null;
+    this._releaseGasCameraCeiling?.();
     this._releaseMarketCamera?.forEach(release => release());
     const textures = new Set(), ownedTextures = new Set();
     const rememberTexture = value => {

@@ -21,8 +21,10 @@
 import { OUTER, STIMULI } from './stimuli.js';
 import { canSee, decayAlarm, levelFor, seesPerson, strength } from './perception.js';
 import { FlightPlanner } from './flight.js';
+import { streetLook } from './crossing.js';
 import { GOSSIP_PHRASES, MEMORY, Memory, RECLAIM_PHRASES, RECOGNIZE_PHRASES } from './memory.js';
 import { pathClear, sightClear, solidAt } from './room.js';
+import { canFace } from './conversationSpace.js';
 import { LOW_STANCES } from '../../character/archetypes.js';
 import { hypot } from './hypot.js';
 
@@ -73,6 +75,7 @@ export const REACT = {
   lookBack: 2,       // s entre dos miradas atrás al huir (las primeras)
   lookBacks: 6,      // s de huida en que todavía mira atrás
   fleeRamp: .4,      // s en que pasa de andar a correr al salir huyendo
+  breath: 1.85,      // s que toma aire al ponerse a salvo, antes de mirar por dónde venía
   threatFresh: 6,    // s que vale lo último que supo de la amenaza
   gazeMax: 70 * Math.PI / 180,   // cuánto gira la cabeza
   gazeBehind: 2.3,   // rad: más atrás no voltea, sigue de frente
@@ -111,6 +114,7 @@ export class Awareness {
     this.reaction = NONE; this.reactionUntil = 0; this.backX = 0; this.backZ = 0;
     this.reactionAt = 0; this._turnAt = 0; // primero la cabeza; el cuerpo desde `_turnAt`; los pies desde `reactionAt`
     this._fleeStart = -1; this._lookBackAt = 0; this.lookBackUntil = -Infinity; // la huida que decidió la mente
+    this.restUntil = this.checkAt = -Infinity;
     this.gazeX = 0; this.gazeZ = 0; this.gazeUntil = -Infinity;
     this.turnToSoundUntil = -Infinity;
     this.gazeYaw = 0; this.gazeVel = 0; this._gazeT = sys.time;
@@ -148,6 +152,7 @@ export class Awareness {
     this.alarm = 0; this.level = 0; this.threat = null; this.threatAt = -Infinity; this.threatKind = null;
     this.reaction = NONE; this.reactionUntil = 0; this.reactionAt = 0; this._turnAt = 0;
     this._fleeStart = -1; this.lookBackUntil = -Infinity;
+    this.restUntil = this.checkAt = -Infinity;
     this.gazeUntil = -Infinity; this.gazeYaw = 0; this.gazeVel = 0; this.noticeAt = -Infinity; this.slowUntil = -Infinity;
     this.turnToSoundUntil = -Infinity;
     this._sceneSeen = 0; this._sceneGo = Infinity; this._exiting = false; this._stareUntil = -Infinity; this._toTell = null;
@@ -163,6 +168,8 @@ export class Awareness {
 
   /** La caída interrumpe el corrillo. Sólo identifica al autor quien vio a ambos en el instante del golpe. */
   noticeFall(at, attacker, accusedPlayer, saw) {
+    this.mind.encounter.interrupt();
+    this.restUntil = -Infinity;
     this._stopWatching(true);
     this._toTell = null;
     this.reaction = NONE;
@@ -196,6 +203,7 @@ export class Awareness {
 
   /** Empieza una huida de un peligro: mira atrás de vez en cuando y para lejos (ver `_flight`). */
   _startFlight(now) {
+    this.restUntil = -Infinity;
     this._fleeStart = now;
     this._lookBackAt = now + .8 + this.mind.random() * .4;
   }
@@ -223,6 +231,13 @@ export class Awareness {
         at.x = x; at.y = bus.y[i]; at.z = z;
         seen = seesPerson(npc, at, range);
         if (!seen || !seesPerson(npc, source?.position, range)) source = null;
+      } else if (STIMULI[bus.kind[i]]?.bad) {
+        // Eventos ambientales antiguos sin cota: oír lo que pasó no identifica a quien lo hizo.
+        seen = seen && sightClear(npc.collisions, npc.position.y, px, pz, x, z);
+        const actor = source?.position;
+        if (!seen || !actor || Math.abs(actor.y - npc.position.y) > 1.2 ||
+            !canSee(px, pz, yaw, actor.x, actor.z, range) ||
+            !sightClear(npc.collisions, npc.position.y, px, pz, actor.x, actor.z)) source = null;
       }
       const s = strength(bus.kind[i], d, seen, bus.intensity[i], bus.radius[i], range);
       if (s > best) { best = s; bx = x; bz = z; origin = source; kind = bus.kind[i]; born = bus.born[i]; }
@@ -232,12 +247,16 @@ export class Awareness {
     const threat = this.threat;
     if (this.level >= 2 && threat?.position && now - this.threatAt < 60) {
       const d = hypot(threat.position.x - px, threat.position.z - pz);
-      if (d < 8 && canSee(px, pz, yaw, threat.position.x, threat.position.z, range)) {
+      if (d < 8 && Math.abs(threat.position.y - npc.position.y) <= 1.2 &&
+          canSee(px, pz, yaw, threat.position.x, threat.position.z, range) &&
+          sightClear(npc.collisions, npc.position.y, px, pz, threat.position.x, threat.position.z)) {
         this.lastStimulus = now; this.threatX = threat.position.x; this.threatZ = threat.position.z; this.threatAt = now;
       }
     }
     const before = this.level;
     if (best > .02) {
+      this.mind.encounter.interrupt();
+      this.restUntil = -Infinity;
       if (kind === 'choque' && best > .32) {
         this.mind.leaveTalk();
         this.mind.startledUntil = now + .52;
@@ -260,7 +279,7 @@ export class Awareness {
     if (best > .02 || this.level !== before) this._react(before, kind, origin);
     // Espacio para el jugador: 3 m con recelo; si se acuerda de algo, más cuanto más le pesa.
     const wary = this.level >= 2 && this.threat === sys._playerAgent ? REACT.wary : 0;
-    const room = Math.max(wary, grudge >= MEMORY.recognize ? 1.5 + 2.5 * grudge : 0);
+    const room = Math.max(wary, grudge >= MEMORY.recognize ? 1.5 + 2.5 * grudge : 0, this.mind.encounter.room(now));
     // Quien va a su puesto del corrillo (o ya está en él) no le saca el cuerpo al que pelea: su puesto y la ruta que
     // lleva hasta él ya le quedan lejos (`_routeFor`), y la esquiva cree que va derecho hacia él.
     this.mind.playerRoom = this.watching && !this.watchFar ? 0 : room;
@@ -296,12 +315,14 @@ export class Awareness {
   _fear(now) {
     const npc = this.npc, mind = this.mind, sys = this.system;
     if (this.level < 3 || npc.fleeTimer > 0 || this.reaction !== NONE || npc.koState) return;
-    const t = this.threat?.position, tx = t ? t.x : this.threatX, tz = t ? t.z : this.threatZ;
+    // Reacciona a donde lo vio por última vez, aunque ya haya doblado la esquina.
+    const tx = this.threatX, tz = this.threatZ;
     const d = hypot(tx - npc.position.x, tz - npc.position.z);
     // A quien le hizo algo lo esquiva desde más lejos.
     const victimOf = this.threat === sys._playerAgent ? this.memory.victimOf(now) : null;
     const reach = victimOf ? Math.max(mind.temper.fearReach, 8) : mind.temper.fearReach;
     if (d > reach || now - this.threatAt > REACT.threatFresh) return;
+    this.restUntil = -Infinity;
     // El cuerpo tiene que poder retroceder, huir o terminar de cruzar.
     if (npc.witnessing) npc.stopWitness();
     // En plena calzada no se para: primero sale al andén y ahí reacciona.
@@ -326,6 +347,7 @@ export class Awareness {
     const gain = mind.temper.gain ?? 1;
     const delay = Math.max(REACT.startle[0], Math.min(REACT.startle[1], REACT.startle[1] - (gain - .45) * .43));
     this.reactionAt = now + delay; this._turnAt = now + delay / 2;
+    if (!npc.style?.carry) mind.startledUntil = now + .52;
     if (brave) { this.reaction = STAND; this.reactionUntil = this.reactionAt + REACT.stand; return; }
     this.reaction = BACK; this.reactionUntil = this.reactionAt + REACT.back;
     this._backRoom(tx, tz);
@@ -380,7 +402,7 @@ export class Awareness {
   _leaveRoad(tx, tz) {
     const npc = this.npc, nav = npc.navigation, p = npc.position;
     if (!nav?.nodeAt || !this._onRoadAt(p.x, p.z)) { this._exiting = false; return false; }
-    if (this._exiting) return true;
+    if (this._exiting && npc.target) return true;
     // Las salidas: el primer andén siguiendo la calzada hacia cada lado (un paso de cebra es una tira derecha).
     const id = nav.nodeAt(p.x, p.z), node = nav.nodes[id], T = nav.tileSize;
     const ax = tx - p.x, az = tz - p.z, ad = hypot(ax, az) || 1;
@@ -425,22 +447,60 @@ export class Awareness {
     const npc = this.npc;
     if (this._fleeStart < 0) return;
     if (!(npc.fleeTimer > 0) || npc.koState) { this._fleeStart = -1; return; }
-    const t = this.threat?.position, tx = t ? t.x : this.threatX, tz = t ? t.z : this.threatZ;
-    const d = hypot(tx - px, tz - pz), running = now - this._fleeStart;
+    const t = this.threat?.position, running = now - this._fleeStart;
     // Lo ve al mirar atrás (o lo tiene encima): sabe dónde está.
-    if (t && d < range && (now < this.lookBackUntil || canSee(px, pz, yaw, tx, tz, range))) {
-      this.threatX = tx; this.threatZ = tz; this.threatAt = now;
+    if (t && hypot(t.x - px, t.z - pz) < range && Math.abs(t.y - npc.position.y) <= 1.2 &&
+        (now < this.lookBackUntil || canSee(px, pz, yaw, t.x, t.z, range)) && sightClear(npc.collisions, npc.position.y, px, pz, t.x, t.z)) {
+      this.threatX = t.x; this.threatZ = t.z; this.threatAt = now;
     }
+    const d = hypot(this.threatX - px, this.threatZ - pz);
     if (running < REACT.lookBacks && now >= this._lookBackAt) {
       this.lookBackUntil = now + .5;
       this._lookBackAt = now + REACT.lookBack * (.85 + this.mind.random() * .3);
     }
     if (d >= REACT.safe && now - this.threatAt >= REACT.unseen) {
       npc.fleeTimer = Math.min(npc.fleeTimer, .05); // Npc la termina a su manera en el cuadro que sigue
-      this._fleeStart = -1;
       return;
     }
     if (npc.fleeTimer < 1 && d < REACT.safe && running < REACT.fleeMax) npc.fleeTimer = 1;
+  }
+
+  /** Después de una carrera larga, solo en el andén y con espacio para recuperar el aliento.
+   * Conserva la última dirección conocida del peligro, aunque ya no lo tenga a la vista. */
+  finishFlight() {
+    const n = this.npc, p = n.position, now = this.system.time, start = this._fleeStart;
+    this._fleeStart = -1;
+    if (n.fijo || n._cowering || n.deathResponse || n._riseLeft > 0) return;
+    const close = (start >= 0 || now - this.threatAt < REACT.threatFresh) &&
+      hypot(p.x - this.threatX, p.z - this.threatZ) < Math.max(8, this.mind.temper.fearReach);
+    // Si el tiempo se agota a media cebra ya se soltó la ruta de huida. Antes de buscar otra,
+    // sale por el andén más cercano que no lo devuelva a un peligro que todavía tenga encima.
+    if (n.navigation?.grid && this._leaveRoad(close ? this.threatX : p.x, close ? this.threatZ : p.z)) return;
+    if (start < 0 || now - start < 3 || close || !n.navigation?.isSidewalkAt?.(p) || this._crowded(p.x, p.z)) return;
+    this.checkAt = now + REACT.breath;
+    this.restUntil = this.checkAt + .95 + .45 * this.mind.temper.gain;
+  }
+
+  /** Gestos al descansar, al reclamar o al mirar. Las manos ocupadas conservan su carga. */
+  posture() {
+    const n = this.npc, now = this.system.time;
+    if (n.moving || n.action || n._standingUp || n._riseLeft > 0 || n.fleeTimer > 0) return null;
+    if (now < this.restUntil) return !n.style?.carry && now < this.checkAt ? 'sin-aire' : 'cambiar-peso';
+    if (this.reaction === STAND && now >= this.reactionAt) {
+      if (n.style?.carry) return 'cambiar-peso';
+      return n._bubbleTimer > 0 ? 'hablar' : 'brazos-cruzados';
+    }
+    const encounter = this.mind.encounter;
+    if ((encounter.kind === 'aviso' || encounter.kind === 'ayuda') && encounter.line &&
+        !n.style?.carry && encounter.target()) return 'hablar';
+    if (this.watching && (!n.target || this.watchPass)) {
+      if (n.style?.carry) return 'cambiar-peso';
+      if (this.watchFar) return 'encogido';
+      if (this.mind.temper.stand) return 'brazos-cruzados';
+      if (n._bubbleTimer > 0) return 'hablar';
+      return this._watchRank % 2 ? 'manos-atras' : 'cambiar-peso';
+    }
+    return null;
   }
 
   /**
@@ -456,7 +516,7 @@ export class Awareness {
     for (let k = 0; k < BACK_TURNS.length; k++) {
       const turn = BACK_TURNS[k] * flip, c = Math.cos(turn), s = Math.sin(turn);
       const x = ax * c + az * s, z = az * c - ax * s;
-      if (!pathClear(npc, p.x, p.z, x * length, z * length)) continue;
+      if (!this.mind._moveAside(x * length, z * length, true)) continue;
       if (this._onRoadAt(p.x + x * length, p.z + z * length)) continue; // nunca hacia atrás a la calzada
       this.backX = x; this.backZ = z;
       return;
@@ -470,7 +530,13 @@ export class Awareness {
   _recognize(now, px, pz, yaw, range) {
     const memory = this.memory, sys = this.system, player = sys.player, npc = this.npc;
     const grudge = memory.grudge(now);
-    if (grudge < MEMORY.recognize || !player || !canSee(px, pz, yaw, player.x, player.z, range)) return grudge;
+    if (grudge < MEMORY.recognize || !player || !canSee(px, pz, yaw, player.x, player.z, range)) return 0;
+    if (Math.abs(npc.position.y - player.y) > 1.2 || !sightClear(npc.collisions, npc.position.y, px, pz, player.x, player.z)) return 0;
+    // Si solo se lo contaron, primero escucha al vecino y después busca al señalado.
+    // Un peligro directo ya interrumpió el aviso al percibirlo.
+    const encounter = this.mind.encounter;
+    if (encounter.other && encounter.kind === 'escucha' && now < encounter.since + 1.1 &&
+        memory.strongest(now)?.heard) return grudge;
     // Con poco que recordar, curiosidad; con bastante, recelo (nunca miedo: eso es de la víctima). A la víctima, la
     // primera vez que lo ve en un rato, miedo: huye o, si es brava, le reclama. Después le queda el recelo.
     const first = now - memory.recognizedAt > 30, act = memory.victimOf(now, MEMORY.recognize);
@@ -492,17 +558,20 @@ export class Awareness {
     if (now < this._gossipTry || now - memory.gossipAt < MEMORY.gossipEvery || npc.fleeTimer > 0 || npc.koState) return;
     if (memory.grudge(now) * MEMORY.hearsay < MEMORY.floor) return;
     this._gossipTry = now + 1;
+    if (!this.mind.encounter.canWarn()) return;
     const grid = sys.grid, out = sys.neighbors, n = grid.query(npc.position.x, npc.position.z, MEMORY.gossipReach, out);
     for (let k = 0; k < n; k++) {
       const other = grid.agents[out[k]];
       if (other === npc || !other?.mind?.aware || other.koState || other.fleeTimer > 0) continue;
       if (hypot(other.position.x - npc.position.x, other.position.z - npc.position.z) > MEMORY.gossipReach) continue;
-      if (Math.abs(npc.position.y - other.position.y) > 1.2 || !sightClear(npc.collisions, npc.position.y, npc.position.x, npc.position.z, other.position.x, other.position.z)) continue;
+      if (!other.mind.encounter.canWarn() || !canFace(npc, other, false)) continue;
       if (!memory.tell(other.mind.aware.memory, now)) continue;
-      if (this.mind.random() < .4 && !(npc._bubbleTimer > 0)) {
-        const phrase = memory.strongest(now)?.tipo === 'muerte' ? 'Por esa esquina hubo una agresión. Tenga cuidado.'
-          : GOSSIP_PHRASES[Math.floor(this.mind.random() * GOSSIP_PHRASES.length)];
-        npc.say(phrase);
+      this.mind.encounter.warn(other, now);
+      if (this.mind.random() < .4) {
+        const kind = memory.strongest(now)?.tipo, first = kind === 'robo' ? 0 : 1;
+        const phrase = kind === 'muerte' ? 'Por esa esquina hubo una agresión. Tenga cuidado.'
+          : GOSSIP_PHRASES[first + Math.floor(this.mind.random() * (GOSSIP_PHRASES.length - first))];
+        this.mind.encounter.speak(phrase);
       }
       return;
     }
@@ -524,9 +593,9 @@ export class Awareness {
   /** Con recelo del jugador que tiene adelante y sin sitio para rodearlo a 3 m: otro camino (otro andén). */
   _wary(now) {
     const mind = this.mind, npc = this.npc, sys = this.system;
-    if (this.level < 2 || this.threat !== sys._playerAgent || !sys.player || !npc.target || npc.fleeTimer > 0 || this.watching) return;
-    if (now - this._waryAt < REACT.waryEvery || mind.crossing.state !== 0) return;
-    const dx = sys.player.x - npc.position.x, dz = sys.player.z - npc.position.z, d = hypot(dx, dz);
+    if (this.level < 2 || this.threat !== sys._playerAgent || !sys.player || !npc.target || npc.fleeTimer > 0 || this.watching || this._exiting) return;
+    if (this.threatAt !== now || now - this._waryAt < REACT.waryEvery || mind.crossing.state !== 0) return;
+    const dx = this.threatX - npc.position.x, dz = this.threatZ - npc.position.z, d = hypot(dx, dz);
     if (d > REACT.waryAhead || d < .5) return;
     const front = (dx * mind._segX + dz * mind._segZ) / d;
     if (front < .3) return;
@@ -614,7 +683,7 @@ export class Awareness {
       if (hypot(scene.x - this.ringX, scene.z - this.ringZ) > 2.5) this._takeSpot(scene);
       return;
     }
-    if (npc.witnessing) return;
+    if (npc.witnessing || now < this.restUntil) return;
     if (npc.fijo || npc.fleeTimer > 0 || this.reaction !== NONE) return this._tellNow();
     // El curioso, el bravo y el avisador van a mirar; el indiferente mira de paso; el miedoso, de lejos o se va (`_fear`).
     // Para ir hasta allá hay que haberse enterado; a quien le pasa a menos de `passBy` no le hace falta más.
@@ -762,7 +831,8 @@ export class Awareness {
     const n = sys.grid ? sys.grid.query(x, z, REACT.room, sys.neighbors) : 0;
     for (let k = 0; k < n; k++) {
       const other = sys.grid.agents[sys.neighbors[k]];
-      if (other && other !== npc && hypot(other.position.x - x, other.position.z - z) < REACT.room) return true;
+      if (other && other !== npc && Math.abs(other.position.y - npc.position.y) < 1.2 &&
+          hypot(other.position.x - x, other.position.z - z) < REACT.room) return true;
     }
     return false;
   }
@@ -851,6 +921,15 @@ export class Awareness {
   /** true si este cuadro no camina: retrocede, planta cara o mira desde el corrillo. */
   hold(dt) {
     const npc = this.npc, sys = this.system, now = sys.time;
+    if (now < this.restUntil) {
+      if (npc.target || npc.deathResponse || this.reaction !== NONE || this.mind.pushCooldown > 0 ||
+          this.mind.thinking && (this._crowded(npc.position.x, npc.position.z) || !npc.navigation?.isSidewalkAt?.(npc.position))) {
+        this.restUntil = -Infinity;
+      } else {
+        if (now >= this.checkAt) this._face(this.threatX - npc.position.x, this.threatZ - npc.position.z, dt);
+        return true;
+      }
+    }
     if (now < this.turnToSoundUntil && !this.mind.crossing.state && !this._onRoadAt(npc.position.x, npc.position.z)) {
       npc.moving = false;
       this._face(this.gazeX - npc.position.x, this.gazeZ - npc.position.z, dt);
@@ -865,7 +944,7 @@ export class Awareness {
     if (this.reaction === BACK) {
       // Retrocede unos pasos de cara al peligro, sin darle la espalda, por donde cupo; después sale corriendo.
       const dx = this.backX * REACT.backSpeed * dt, dz = this.backZ * REACT.backSpeed * dt;
-      if ((dx || dz) && pathClear(npc, npc.position.x, npc.position.z, dx, dz)) { npc.position.x += dx; npc.position.z += dz; }
+      if ((dx || dz) && this.mind._moveAside(dx, dz)) npc.moving = true;
       this._face(this.threatX - npc.position.x, this.threatZ - npc.position.z, dt);
       if (now >= this.reactionUntil) {
         this.reaction = NONE;
@@ -877,8 +956,7 @@ export class Awareness {
       return true;
     }
     if (this.reaction === STAND) {
-      const t = this.threat?.position;
-      if (t) this._face(t.x - npc.position.x, t.z - npc.position.z, dt);
+      this._face(this.threatX - npc.position.x, this.threatZ - npc.position.z, dt);
       if (now >= this.reactionUntil) this._calmDown();
       return true;
     }
@@ -942,7 +1020,9 @@ export class Awareness {
   }
 
   /** Mira una escena o va hacia ella, reacciona a un susto o va saliendo de la calzada. */
-  busy() { return !!this.watching || this.reaction !== NONE || this._exiting; }
+  busy() { return !!this.watching || this.reaction !== NONE || this._exiting || this.system.time < this.restUntil; }
+
+  get backing() { return this.reaction === BACK && this.system.time >= this.reactionAt; }
 
   /** ¿`target` es su puesto en el corrillo y ya lo tiene a menos de `lastLeg`? Ese último trecho lo va derecho. */
   arriving(target) {
@@ -982,8 +1062,13 @@ export class Awareness {
       const noticed = now >= this.noticeAt;
       if (this.watching && noticed) { tx = this.watching.x; tz = this.watching.z; }
       else if (this.reaction !== NONE) { tx = this.threatX; tz = this.threatZ; }
+      else if (!npc.talk && !this.mind.escapeSide && (this.mind.crossing.approach || this.mind.waiting)) {
+        const turn = wrap(streetLook(this.mind.crossing, npc.position, this.mind.id) - (npc.root?.rotation.y ?? 0));
+        want = Math.max(-REACT.gazeMax, Math.min(REACT.gazeMax, turn));
+        has = false;
+      }
       else if (now < this.gazeUntil && noticed && (!this.mind.temper.glance || now < this._stareUntil || this._glancing(now))) { tx = this.gazeX; tz = this.gazeZ; }
-      else if ((this.mind.crossing.state === 1 || (this.mind.crossing.hurry && this._glancing(now))) && this.mind.crossing.threat?.position) {
+      else if (this.mind.crossing.hurry && this._glancing(now) && this.mind.crossing.threat?.position) {
         // En el borde mira el carro (o el bus) que viene; apurado en la calzada, de a vistazos: también mira adelante.
         tx = this.mind.crossing.threat.position.x; tz = this.mind.crossing.threat.position.z;
       }
@@ -1022,9 +1107,8 @@ export class Awareness {
     const npc = this.npc, sys = this.system, now = sys.time, nav = npc.navigation;
     if (!nav?.nodes || now < this._fleeRetry || (npc.fijo && npc.fleeTimer <= 3)) return false;
     let tx, tz;
-    if (now - this.threatAt < REACT.threatFresh) {
-      const t = this.threat?.position;
-      tx = t ? t.x : this.threatX; tz = t ? t.z : this.threatZ;
+    if (this._fleeStart >= 0 || now - this.threatAt < REACT.threatFresh) {
+      tx = this.threatX; tz = this.threatZ;
     } else if (sys.player && npc._playerDist < 12) { tx = sys.player.x; tz = sys.player.z; }
     else { tx = npc.position.x - (npc._fleeAwayX ?? 0) * 4; tz = npc.position.z - (npc._fleeAwayZ ?? 0) * 4; }
     const planner = sys.planner(nav);
@@ -1060,12 +1144,11 @@ export class Awareness {
 
   /** Huyendo, si la amenaza se le pone adelante y cerca, cambia de rumbo. */
   _replanFlight(now) {
-    const npc = this.npc, t = this.threat?.position;
-    if (!(npc.fleeTimer > 0) || !npc._fleeRouted || !t || now < this._replanAt) return;
-    const dx = t.x - npc.position.x, dz = t.z - npc.position.z;
+    const npc = this.npc;
+    if (!(npc.fleeTimer > 0) || !npc._fleeRouted || !this.threat || this.threatAt !== now || now < this._replanAt) return;
+    const dx = this.threatX - npc.position.x, dz = this.threatZ - npc.position.z;
     if (hypot(dx, dz) > 5 || dx * npc.fleeDir.x + dz * npc.fleeDir.z <= 0) return;
     this._replanAt = now + REACT.replan;
-    this.threatX = t.x; this.threatZ = t.z; this.threatAt = now;
     npc._endFleeRoute?.();
   }
 }

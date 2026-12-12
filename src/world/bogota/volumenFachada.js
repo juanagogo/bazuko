@@ -19,7 +19,8 @@ const UV_CARA = [0, 0, 1, 0, 1, 1, 0, 1];
 const FONDO = -.12;
 /** Medidas en metros; las alturas del dintel y el alféizar, desde el borde de su ventana. */
 export const VOLUMEN = Object.freeze({
-  alero: Object.freeze({ vuelo: .4, grueso: .18, bajoAzotea: .805 }),
+  // El cristal termina 66 cm bajo la cubierta. Dejar encima su marco y la sombra del vuelo.
+  alero: Object.freeze({ vuelo: .37, grueso: .145, bajoAzotea: .34 }),
   dintel: Object.freeze({ desde: .065, alto: .19, sobra: .34, sale: .07 }),
   alfeizar: Object.freeze({ bajo: .175, hasta: .1, sobra: .3, sale: .09 }),
   franja: Object.freeze({ desde: 3.4, alto: .15, sale: .12 }),
@@ -141,7 +142,7 @@ export function sumarVolumen({ shell, width, depth, height, floors, face = 4, se
   if (!ruin && rows >= 1 && centers.length && mallas.trim) {
     const aviso = wall.children.find(child => child.isMesh && child.position.y > 1 && child.geometry.attributes.position.count === 4);
     if (aviso && !aviso.geometry.boundingBox) aviso.geometry.computeBoundingBox();
-    const balcon = wall.children.some(child => child.isGroup && Math.abs(child.position.y - 3.1) < 1e-6);
+    const balcon = wall.children.some(child => child.isGroup && (child.userData.balcon || Math.abs(child.position.y - 3.1) < 1e-6));
     const y0 = Math.max(franja.desde, aviso ? aviso.position.y + aviso.geometry.boundingBox.max.y + .05 : 0);
     const primerAlfeizar = (1 + .54) * floorHeight - windowHeight / 2 - alfeizar.bajo;
     if (!balcon && y0 + franja.alto <= primerAlfeizar - .05) {

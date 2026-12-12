@@ -30,6 +30,7 @@ export class EntornoCarroFisico {
     this.velocidadMovil = new Vector3();
     this.revision = 0;
     this.pistas = [];
+    this.contactos = [];
     this.anclaje = new Vector3();
     this.bajada = new Vector3();
     this.normal = new Vector3();
@@ -61,6 +62,9 @@ export class EntornoCarroFisico {
       const direccion = i < 2 ? giro : 0;
       const eje = this.ejeRueda.set(Math.sin(direccion), 0, Math.cos(direccion)).applyQuaternion(rotacion);
       const y = rueda.cota = alturaBanda(this.sueloRueda, rueda, x, z, piso, eje);
+      // El disco de apoyo puede quedarse quieto 12 cm. Para una cuneta de
+      // apenas 20 cm interesa el punto del rayo de este paso, no el del disco.
+      (this.contactos[i] ??= new Vector3()).set(x, y, z);
       // El campo de alturas redondea el borde del andén. Cada rayo encuentra la tangente
       // a la calle exacta bajo esa rueda y la carrocería choca con el terreno completo.
       const normal = this.normal.set(-this._pendiente(x, z, piso, .04, 0), 1, -this._pendiente(x, z, piso, 0, .04)).normalize();

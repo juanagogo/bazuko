@@ -6,9 +6,35 @@ import { OutdoorUrbanEnvironment, Renderer } from '../src/core/Renderer.js';
 import { LocalLights } from '../src/core/LocalLights.js';
 import { Farol } from '../src/world/props/Farol.js';
 import { WeatherSystem } from '../src/world/WeatherSystem.js';
+import { sunFieldUniforms } from '../src/world/bogota/SunFieldShader.js';
 
 const overcast = { cloudCover: .9, rainIntensity: .3, fogDensity: 1.2, flash: 0 };
 const brightness = color => color.r + color.g + color.b;
+
+test('el rebote en las fachadas se tiñe con el sol, se atenúa con lluvia y desaparece de noche', () => {
+  const manager = new SceneManager();
+  const clear = { cloudCover: .08, rainIntensity: 0 };
+  const reflected = sunFieldUniforms.uSunBounce.value;
+  manager.setTimeOfDay(12, clear, 1);
+  const noon = reflected.clone();
+  assert.ok(noon.r > .24 && noon.r <= .35);
+  assert.ok(noon.g > noon.b && noon.b > .17);
+  assert.ok(manager.ambient.color.b > manager.ambient.color.r, 'el cielo sube los azules');
+  assert.ok(manager.ambient.groundColor.r > manager.ambient.groundColor.b, 'el andén devuelve tonos cálidos');
+  manager.setTimeOfDay(12, overcast, 1);
+  assert.ok(brightness(reflected) < brightness(noon) * .35);
+  manager.setTimeOfDay(17.5, clear, 1);
+  assert.equal(sunFieldUniforms.uSunBounce.value, reflected, 'el uniforme no se reemplaza por cuadro');
+  assert.ok(reflected.r > 2 * reflected.b);
+  let previous = brightness(reflected);
+  for (let hour = 17.5; hour < 19; hour += 1 / 60) {
+    manager.setTimeOfDay(hour, clear, 1);
+    const level = brightness(reflected);
+    assert.ok(Math.abs(level - previous) < .045);
+    previous = level;
+  }
+  assert.equal(previous, 0);
+});
 
 test('el resplandor urbano se apaga de día y conserva la continuidad al pasar medianoche', () => {
   const manager = new SceneManager();

@@ -90,7 +90,7 @@ float pavingHash( vec2 cell ) {
 }
 // Adoquín de arcilla de 24 × 12 cm en espina de pez. La junta y el tono de cada pieza se apagan con la
 // distancia: de lejos queda el color medio y nada titila.
-vec3 pavingClay( vec2 at ) {
+vec3 pavingClay( vec2 at, out float crown ) {
   vec2 p = at / .12;
   vec2 cell = floor( p );
   float turn = mod( cell.x - cell.y, 4. );
@@ -105,7 +105,9 @@ vec3 pavingClay( vec2 at ) {
   vec3 clay = mix( vec3( .2, .092, .06 ), vec3( .35, .168, .11 ), pavingHash( base ) );
   clay = mix( clay, vec3( .125, .08, .064 ), step( .9, pavingHash( base + 7.3 ) ) * .7 );
   clay = mix( vec3( .262, .122, .08 ), clay, .3 + .7 * fine );
-  return clay * ( 1. - .4 * fine * ( 1. - smoothstep( .03, .14, min( toEdge.x, toEdge.y ) ) ) );
+  crown = smoothstep( .025, .103, min( toEdge.x, toEdge.y ) );
+  crown = mix( .76, crown, fine );
+  return clay * ( .48 + .52 * crown );
 }
 `;
 
@@ -114,6 +116,8 @@ vec3 pavingClay( vec2 at ) {
 const PAVING_FRAGMENT = /* glsl */`
 float pavingPanelHeight = 0.;
 float pavingPanelBlend = 0.;
+float pavingSurfaceBlend = 0.;
+float pavingDamp = 0.;
 {
   vec2 pavingAt = vSunFieldPos.xz;
   vec2 stains = pavingStains(pavingAt);
@@ -126,36 +130,61 @@ float pavingPanelBlend = 0.;
   float pavingHasWear = step( 1e-6, uGroundWearScale.x );
   float pavingFromWall = mix( 9., 2.5 - ( 1. - pavingWear ) / max( length( vec2( pavingWearX, pavingWearZ ) - pavingWear ) * 2., .05 ), pavingHasWear )
     + ( pavingScuff - .5 ) * .12;
+  vec2 pavingMask = texture2D( uPavingBands, ( pavingAt + ${(TILE_SIZE / 2).toFixed(1)} ) * uPavingBandsScale ).rg;
   if ( uPavingKind > .5 && uPavingKind < 3.5 ) {
     // El color del material trae lo que oscurece la lluvia: lo pintado encima se moja igual que la losa.
     float pavingWet = dot( diffuse, vec3( .3, .59, .11 ) ) * 1.36;
     vec2 pavingSlab = floor( pavingAt / .75 );
+    vec2 pavingPixel = fwidth( pavingAt );
+    float pavingFootprint = max( pavingPixel.x, pavingPixel.y );
+    float pavingGrainDetail = 1. - smoothstep( .025, .10, pavingFootprint );
+    vec2 pavingMineral = texture2D( uSunCloud, pavingAt.yx * .77 + vec2( .73, .41 ) ).rg;
+    // Poros y gravilla de uno a tres centímetros. La escala mayor desvía la muestra fina
+    // para no repetir la misma mancha de arena bajo cada par de baldosas.
+    float pavingGrit = texture2D( uSunCloud, pavingAt * 4.65 + pavingMineral * .056 ).g;
+    float pavingPores = ( pavingGrit - .5 ) * pavingGrainDetail;
+    float pavingDust = smoothstep( .34, .81, pavingMineral.r * .34 + pavingMineral.g * .28 + pavingScuff * .38 );
+    float pavingRain = 1. - smoothstep( .42, .75, roughness );
     if ( uPavingKind > 2.5 ) {
       // Plazas y senderos de parque: su propia losa, cada una de su tono. La arcilla es solo del andén.
       diffuseColor.rgb *= ( .9 + .2 * pavingHash( pavingSlab + 2.9 ) ) * mix( vec3( 1.025, 1., .97 ), vec3( .975, .99, 1.015 ), pavingHash( pavingSlab + 8.3 ) );
     } else {
-      vec3 pavingBrick = pavingClay( pavingAt ) * pavingWet;
-      vec2 pavingMask = texture2D( uPavingBands, ( pavingAt + ${(TILE_SIZE / 2).toFixed(1)} ) * uPavingBandsScale ).rg;
+      float pavingClayHeight;
+      vec3 pavingBrick = pavingClay( pavingAt, pavingClayHeight ) * pavingWet;
       float pavingMend = texture2D( uSunCloud, pavingAt * .06 + .43 ).r * .7 + pavingStain * .3 + ( pavingScuff - .5 ) * .14;
       // Loseta prefabricada de 40 × 40 cm. La junta, el bisel y el tono se filtran con la huella del píxel.
       vec2 pavingPanel = pavingAt / .4;
       vec2 pavingPanelId = floor( pavingPanel ), pavingFract = fract( pavingPanel );
       vec2 pavingToEdge = min( pavingFract, 1. - pavingFract );
-      float pavingEdge = min( pavingToEdge.x, pavingToEdge.y ) * .4;
-      vec2 pavingPixel = fwidth( pavingAt );
-      float pavingFootprint = max( pavingPixel.x, pavingPixel.y );
+      float pavingEdge = min( pavingToEdge.x, pavingToEdge.y ) * .4 + pavingPores * .006;
       float pavingFeather = max( .001, pavingFootprint * .45 );
       float pavingPanelDetail = 1. - smoothstep( .095, .26, pavingFootprint );
       float pavingBevel = smoothstep( .0035 - pavingFeather, .009 + pavingFeather, pavingEdge );
       float pavingMix = pavingHash( pavingPanelId + 5.1 );
+      float pavingCasting = pavingHash( pavingPanelId );
+      // Pares de repuesto, más pálidos y con los cantos enteros. Las placas viejas sacan
+      // las fisuras y las esquinas rotas de una losa elegida entre las 64 del andén común.
+      float pavingRepair = step( .917, pavingHash( floor( pavingPanelId * vec2( .5, 1. ) ) + 14.2 ) );
+      float pavingStone = 1.;
+      #ifdef USE_MAP
+        vec2 pavingPick = floor( vec2( pavingMix, pavingCasting ) * 8. );
+        // El filtro mide la huella del píxel sobre una loseta, sin contar el salto de
+        // coordenadas cuando la pieza vecina está en el otro extremo de la textura.
+        vec2 pavingUv = ( pavingPick + .05 + .9 * pavingFract ) * .125;
+        vec2 pavingLocal = pavingPanel * ( .9 * .125 );
+        pavingStone = clamp( textureGrad( map, pavingUv, dFdx( pavingLocal ), dFdy( pavingLocal ) ).g / .29, .24, 1.33 );
+      #endif
+      float pavingDamage = ( 1. - pavingRepair ) * pavingPanelDetail;
+      float pavingCorner = 1. - smoothstep( .07 - pavingFeather, .11 + pavingFeather,
+        pavingToEdge.x + pavingToEdge.y + pavingPores * .09 );
+      float pavingChip = pavingCorner * smoothstep( .56, .77, pavingMineral.r ) * pavingDamage;
+      pavingBevel *= 1. - pavingChip;
       vec3 pavingConcrete = diffuse * vec3( .337, .334, .322 );
-      vec3 pavingNew = pavingConcrete * ( 1. + ( pavingHash( pavingPanelId ) - .5 ) * .15 * pavingPanelDetail );
+      vec3 pavingNew = pavingConcrete * ( 1. + ( pavingCasting - .5 ) * .17 * pavingPanelDetail );
       pavingNew *= mix( vec3( 1. ), mix( vec3( 1.025, 1., .979 ), vec3( .979, .998, 1.024 ), pavingMix ), pavingPanelDetail );
-      // El agregado del concreto usa el ruido compartido y se pierde al alejarse antes de las juntas.
-      float pavingAggregate = texture2D( uSunCloud, pavingAt.yx * .77 + vec2( .73, .41 ) ).g;
-      float pavingGrainDetail = 1. - smoothstep( .025, .10, pavingFootprint );
-      pavingNew *= 1. + ( smoothstep( .25, .78, pavingAggregate ) - .5 ) * .16 * pavingGrainDetail;
-      pavingNew *= 1. - ( 1. - pavingBevel ) * .46 * pavingPanelDetail;
+      pavingNew *= mix( 1., pavingStone, .78 * pavingDamage );
+      pavingNew *= 1. + .16 * pavingRepair * pavingPanelDetail;
+      pavingNew *= 1. - ( 1. - pavingBevel ) * .58 * pavingPanelDetail;
       pavingPanelHeight = .0045 * pavingBevel * pavingPanelDetail;
       float pavingRoad = pavingMask.r * 4.5 - .5;
       float pavingSoft = fwidth( pavingRoad ) + .015;
@@ -166,7 +195,7 @@ float pavingPanelBlend = 0.;
       // Guía táctil a metro y medio del sardinel: loseta de concreto ocre apagado, con cuatro barras a lo largo y
       // mugre en las canales. Conserva las juntas de la losa, que salen de lo que la textura le quita al color del material.
       float pavingGuide = smoothstep( 1.5 - pavingSoft, 1.5 + pavingSoft, pavingLine ) * ( 1. - smoothstep( 1.9 - pavingSoft, 1.9 + pavingSoft, pavingLine ) );
-      float pavingJoint = dot( diffuseColor.rgb, vec3( .3, .59, .11 ) ) / max( dot( diffuse, vec3( .3, .59, .11 ) ), .01 );
+      float pavingJoint = .3 * ( 1. - .52 * ( 1. - pavingBevel ) * pavingPanelDetail );
       float pavingBars = ( pavingRoad - 1.5 ) * 10.;
       pavingBars -= ( pavingMarks.g - .5 ) * 10.;
       float pavingBarU = fract( pavingBars );
@@ -178,12 +207,17 @@ float pavingPanelBlend = 0.;
       float pavingField = pavingRamp * smoothstep( .35 - pavingSoft, .35 + pavingSoft, pavingRoad ) * ( 1. - smoothstep( 1.55 - pavingSoft, 1.55 + pavingSoft, pavingRoad ) );
       vec2 pavingDot = fract( pavingAt / .075 ) - .5;
       float pavingDome = 1. - smoothstep( .18, .32, length( pavingDot ) );
-      float pavingDomes = mix( .64 + .44 * pavingDome, .88, smoothstep( .3, .7, fwidth( pavingAt.x / .075 ) ) );
+      float pavingDomes = mix( .64 + .44 * pavingDome, .88, smoothstep( .3, .7, pavingFootprint / .075 ) );
       vec3 pavingButtons = vec3( .27, .222, .138 ) * pavingWet * clamp( pavingJoint / .3, .55, 1.1 ) * pavingDomes;
       pavingNew = mix( pavingNew, pavingButtons, pavingField * ( .72 + .2 * smoothstep( .36, .58, pavingScuff ) ) );
       // Franja de adoquín de arcilla de 0,6 m contra el sardinel.
       float pavingClayStrip = ( 1. - smoothstep( .6 - pavingSoft, .6 + pavingSoft, pavingRoad ) ) * ( 1. - pavingRamp );
       pavingNew = mix( pavingNew, pavingBrick, pavingClayStrip );
+      // El agua se queda en las juntas y las ranuras. Las barras, botones y adoquines
+      // aportan su propio relieve, sin la cuadrícula de 75 cm del mapa de placa vieja.
+      pavingPanelHeight += .008 * ( ( pavingRelief - .64 ) * pavingGuide + ( pavingDomes - .64 ) * pavingField );
+      pavingPanelHeight = mix( pavingPanelHeight, .005 * pavingClayHeight, pavingClayStrip );
+      pavingPanelHeight += .0009 * pavingPores;
       // Placa vieja, fundida en sitio: la rejilla de la loseta se apaga y manda el paño de 3 × 1,5 m, cada uno de su edad.
       vec3 pavingOld = mix( diffuseColor.rgb, vec3( .2, .19, .172 ) * pavingWet, .55 );
       pavingOld *= ( .84 + .28 * pavingHash( floor( pavingAt / vec2( 3., 1.5 ) ) ) ) * ( .96 + .08 * pavingHash( pavingSlab ) );
@@ -195,10 +229,18 @@ float pavingPanelBlend = 0.;
       float pavingAge = uPavingKind < 1.5 ? 1. : smoothstep( .42, .58, pavingMask.g + ( pavingMend - .5 ) * .7 );
       diffuseColor.rgb = mix( pavingNew, pavingOld, pavingAge );
       pavingPanelBlend = ( 1. - pavingAge ) * ( 1. - max( max( pavingGuide, pavingField ), pavingClayStrip ) );
+      pavingSurfaceBlend = 1. - pavingAge;
+      pavingDamp = ( 1. - pavingBevel ) * pavingPanelBlend * pavingPanelDetail;
     }
+    // En la placa vieja y la nueva quedan los mismos depósitos de polvo y agua al pie del muro.
+    float pavingSediment = pavingDust * ( 1. - .43 * pavingRain );
+    diffuseColor.rgb *= mix( vec3( 1.03 ), vec3( .82, .76, .69 ), pavingSediment );
+    diffuseColor.rgb *= 1. + pavingPores * .42 + ( pavingMineral.g - .5 ) * .14 * pavingGrainDetail;
+    pavingDamp = pavingRain * clamp( pavingDamp + .72 * pavingDust + .28 * pavingStain, 0., 1. );
+    diffuseColor.rgb *= 1. - .37 * pavingDamp;
   }
   // Andén y plaza: un 20 % más oscuros en los 25 cm contra el sardinel y los 35 cm contra la fachada, donde no llega el paso.
-  float pavingCurbSide = texture2D( uPavingBands, ( pavingAt + ${(TILE_SIZE / 2).toFixed(1)} ) * uPavingBandsScale ).r * 4.5 - .5 + ( pavingScuff - .5 ) * .08;
+  float pavingCurbSide = pavingMask.r * 4.5 - .5 + ( pavingScuff - .5 ) * .08;
   float pavingGrime = max( 1. - smoothstep( .2, .3, pavingCurbSide ), 1. - smoothstep( .28, .42, pavingFromWall ) );
   diffuseColor.rgb *= 1. - .2 * pavingGrime * step( .5, uPavingKind ) * step( uPavingKind, 3.5 );
   // La tierra va por manchas de 15 a 25 m, que no dejan leer la repetición de 8 m, y un 20 % más oscura en los 40 cm contra los muros.
@@ -220,6 +262,8 @@ function patchFragment(material, key, declarations, body, uniforms = {}) {
 
 /** Viste el pasto con la máscara. Solo sirve con mapa: el cuerpo lee su color para el grano de la tierra. */
 export function dressGrass(material, wearTexture) {
+  // Los mechones cercanos también se ralean donde esta misma máscara deja ver la tierra.
+  material.userData.grassWear = wearTexture.image;
   patchFragment(material, 'prado-gastado', GRASS_FINISH_GLSL, 'diffuseColor.rgb = grassFinish( diffuseColor.rgb, vSunFieldPos.xz );', grassWearUniforms(wearTexture));
 }
 
@@ -238,17 +282,23 @@ export function dressPaving(material, { map, key } = {}) {
     compile(shader, renderer);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+roughnessFactor = mix( roughnessFactor, roughness * .96, pavingSurfaceBlend - pavingPanelBlend );
 roughnessFactor = mix( roughnessFactor, roughness * .92, pavingPanelBlend );
+roughnessFactor *= 1. - .27 * pavingDamp;
 #if NUM_POINT_LIGHTS > 0
 // El agregado de la loseta húmeda dispersa el brillo de las vitrinas; el agua encharcada tiene su propio material.
 roughnessFactor = mix( roughnessFactor, max( roughnessFactor, .48 ), uStreetLightLevel * ( 1. - smoothstep( .52, .78, roughness ) ) );
 #endif`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef USE_BUMPMAP
-vec2 pavingSlope = vec2( dFdx( pavingPanelHeight ), dFdy( pavingPanelHeight ) );
-if ( pavingPanelBlend > 0. ) {
+if ( uPavingKind > 1.5 && uPavingKind < 2.5 ) {
+  // A ras de piso se ve el bisel. Al cubrir el píxel varios centímetros, el reflejo se
+  // promedia antes de que cada junta produzca destellos de un píxel bajo los faroles.
+  vec2 pavingSpan = max( vec2( length( dFdx( vViewPosition ) ), length( dFdy( vViewPosition ) ) ), vec2( .008 ) );
+  float pavingSharp = 1. - smoothstep( .009, .036, max( pavingSpan.x, pavingSpan.y ) );
+  vec2 pavingSlope = clamp( vec2( dFdx( pavingPanelHeight ), dFdy( pavingPanelHeight ) ) / pavingSpan, -.12, .12 ) * pavingSharp;
   vec3 pavingNormal = perturbNormalArb( -vViewPosition, nonPerturbedNormal, pavingSlope, faceDirection );
-  normal = normalize( mix( normal, pavingNormal, pavingPanelBlend ) );
+  normal = normalize( mix( normal, pavingNormal, pavingSurfaceBlend ) );
 }
 #endif`);
   };

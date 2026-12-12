@@ -12,6 +12,7 @@ import { neighborhoodAt } from './NeighborhoodIdentity.js';
 import { paintAtlas, wornUv } from './textures-calle.js';
 import { STATIC_CHUNK_SIZE } from './StaticGeometry.js';
 import { StreetBatch, tint, unit } from './StreetBatch.js';
+import { finishRoadPaint } from './RoadPaintFinish.js';
 
 const T = TILE_SIZE;
 const W = tile => tile * T;
@@ -147,6 +148,7 @@ export function buildStreetMarkings(district, painted = paintedByNeighborhood) {
     roughness: .85, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
   });
   material.name = 'Pintura y remiendos';
+  finishRoadPaint(material, district.groundMaterials?.road);
   // Con este nombre setWetness la moja igual que al andén: la pintura también brilla bajo la lluvia.
   if (district.groundMaterials) district.groundMaterials.sidewalk_pintura = material;
   // La pintura casi no pesa en vértices y sí sumaba muchas llamadas.

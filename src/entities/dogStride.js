@@ -12,6 +12,12 @@ const UP = new THREE.Vector3(0, 1, 0);
 const { clamp, smoothstep } = THREE.MathUtils;
 const SUPPORT_REACH = .11;
 
+// Debajo de un viaducto el suelo de las patas y el del cuerpo deben seguir
+// al mismo nivel. Consultar la cota superior haría saltar al perro al tablero.
+export function dogGround(district, x, z, y) {
+  return district?.getMovementGroundHeight?.(x, z, y) ?? district?.getGroundHeight?.(x, z) ?? y;
+}
+
 /** Apoyo de las patas del esqueleto existente, con el arco de avance a partir de su fase de marcha. */
 export class DogStride {
   constructor(group, rig) {
@@ -20,9 +26,10 @@ export class DogStride {
     this.legs = DOG_LEGS.map(([upperName, lowerName, pawName], i) => {
       const upper = rig.get(upperName).bone, lower = rig.get(lowerName).bone, paw = rig.get(pawName).bone;
       return {
-        upper, lower, paw,
+        upper, lower, paw, bendDirection: i < 2 ? -1 : 1,
         a: lower.position.length(), b: paw.position.length(),
         rest: group.worldToLocal(paw.getWorldPosition(new THREE.Vector3())),
+        sole: paw.worldToLocal(group.localToWorld(new THREE.Vector3(i % 2 ? -.081 : .081, .003, i < 2 ? .206 : -.238))),
         soleRotation: paw.getWorldQuaternion(new THREE.Quaternion()).premultiply(inverseRotation),
         toe: i < 2 ? .087 : .102, heel: i < 2 ? -.032 : -.016,
         anchor: new THREE.Vector3(), planted: false, releasing: false, contactYaw: 0,
@@ -46,6 +53,59 @@ export class DogStride {
 
   reset() {
     for (const leg of this.legs) leg.planted = leg.releasing = false;
+  }
+
+  samplePawContacts(out) {
+    const size = this.group.scale.x;
+    this.group.updateWorldMatrix(true, true);
+    for (let i = 0; i < this.legs.length; i++) {
+      const leg = this.legs[i], contact = out[i];
+      contact.center.copy(leg.sole).applyMatrix4(leg.paw.matrixWorld);
+      contact.width = .084 * size;
+      contact.length = .11 * size;
+      contact.yaw = leg.planted ? leg.contactYaw : this.group.rotation.y;
+      contact.valid = true;
+    }
+  }
+
+  restOffset(district, dx, dz, along, move) {
+    const p = this.group.position, x = p.x + dx * along, z = p.z + dz * along;
+    const height = Math.max(
+      dogGround(district, x + dz * .08, z - dx * .08, p.y),
+      dogGround(district, x - dz * .08, z + dx * .08, p.y)
+    ) - p.y;
+    return Math.abs(height) <= .14 ? (1 - move) * height / this.group.scale.x : 0;
+  }
+
+  // En reposo puede apoyar los codos en la acera y la grupa en el pasto.
+  // Inclina solo el tramo cadera–pecho. Las cuatro patas y la cola conservan
+  // su orientación respecto del suelo en cada extremo.
+  supportRest(dog, sit, lie, move) {
+    const district = dog.navigation?.district;
+    if (!district || move > .97 || dog._hop > 0) return;
+    const { rotation, scale } = this.group;
+    const dx = Math.sin(rotation.y) * scale.x, dz = Math.cos(rotation.y) * scale.x;
+    const front = this.restOffset(district, dx, dz, .21 + .34 * lie - .06 * sit, move);
+    const rear = this.restOffset(district, dx, dz, -.23, move);
+    if (!front && !rear) return;
+    // En reposo los centros de estos dos huesos distan 23 cm, con el
+    // pecho 1 cm por debajo de la cadera antes de sentarse.
+    const hip = .67 * sit, slope = hip - .043;
+    const pitch = clamp((front - rear) / .23, -.29, .29);
+    // El muslo gira 5 cm por debajo de la cadera. El pecho absorbe el
+    // desnivel restante si ya estaba sentado o si el escalón es alto.
+    const offsetHip = rear + .05 * (Math.cos(hip + pitch) - Math.cos(hip));
+    const offsetChest = front - offsetHip - .23 * (Math.sin(slope + pitch) - Math.sin(slope));
+    const axes = dog._rig.get('pelvis').axes;
+    this.axis.copy(axes[1]).applyAxisAngle(axes[0], hip + pitch);
+    dog._rig.get('raiz').bone.position.y += offsetHip;
+    dog._rig.get('pecho').bone.position.addScaledVector(this.axis, offsetChest);
+    dog._rig.get('cola_1').bone.position.addScaledVector(this.axis, (rear - offsetHip + .03 * pitch) * lie);
+    dog._turn('pelvis', -pitch);
+    dog._turn('pecho', pitch);
+    dog._turn('muslo_L', pitch);
+    dog._turn('muslo_R', pitch);
+    dog._turn('cola_1', pitch);
   }
 
   apply(phase, offsets, stridePerRadian, weight, district, advance) {
@@ -92,16 +152,16 @@ export class DogStride {
   }
 
   floorAtPaw(leg, yaw, size, district) {
-    if (!district?.getGroundHeight) return this.group.position.y;
+    if (!district) return this.group.position.y;
     const forwardX = Math.sin(yaw) * size, forwardZ = Math.cos(yaw) * size;
     const sideX = forwardZ * .036, sideZ = -forwardX * .036;
     // En bordillos se mide la planta por sus extremos para que el borde de la pata no entre en el escalón.
-    const { x, z } = this.goal;
+    const { x, z } = this.goal, y = this.group.position.y;
     return Math.max(
-      district.getGroundHeight(x + forwardX * leg.toe + sideX, z + forwardZ * leg.toe + sideZ),
-      district.getGroundHeight(x + forwardX * leg.toe - sideX, z + forwardZ * leg.toe - sideZ),
-      district.getGroundHeight(x + forwardX * leg.heel + sideX, z + forwardZ * leg.heel + sideZ),
-      district.getGroundHeight(x + forwardX * leg.heel - sideX, z + forwardZ * leg.heel - sideZ)
+      dogGround(district, x + forwardX * leg.toe + sideX, z + forwardZ * leg.toe + sideZ, y),
+      dogGround(district, x + forwardX * leg.toe - sideX, z + forwardZ * leg.toe - sideZ, y),
+      dogGround(district, x + forwardX * leg.heel + sideX, z + forwardZ * leg.heel + sideZ, y),
+      dogGround(district, x + forwardX * leg.heel - sideX, z + forwardZ * leg.heel - sideZ, y)
     );
   }
 
@@ -127,7 +187,9 @@ export class DogStride {
     if (distance < Math.abs(a - b) + .001) return;
     this.goal.copy(this.hip).add(this.axis);
     this.axis.divideScalar(distance);
-    this.bend.copy(this.pole).addScaledVector(this.axis, -this.pole.dot(this.axis)).normalize();
+    // Los codos se recogen hacia atrás y las rodillas hacia delante.
+    this.bend.copy(this.pole).addScaledVector(this.axis, -this.pole.dot(this.axis)).normalize()
+      .multiplyScalar(leg.bendDirection);
     const along = (a * a - b * b + distance * distance) / (2 * distance);
     this.joint.copy(this.hip).addScaledVector(this.axis, along).addScaledVector(this.bend, Math.sqrt(Math.max(0, a * a - along * along)));
 

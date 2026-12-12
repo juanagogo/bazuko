@@ -1,9 +1,11 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { createMeleeOverlay, rotateInFrame } from './melee.js';
+import { apoyarDefensa } from './contactoPuno.js';
 import { createSmokeOverlay } from './smoking.js';
 import { aplicarMalabares } from './rebusquePose.js';
 import { createBasucoOverlay } from './pipe.js';
 import { createPointOverlay } from './pointing.js';
+import { stepAdjustment } from './OnFootMotion.js';
 import { SleepPose } from './SleepPose.js';
 import { HARD_LANDING, JUMP, contactSpeed, hardLanding, hardProfile, landingArms, landingArmsDown, landingDrop, landingDuration, landingGive, pushOffset, recoveryTime, stepVertical, timeToGround } from './jumpMotion.js';
 import { criticalSpring, snapSpring, spring } from './springs.js';
@@ -41,7 +43,7 @@ const fallWeights = (out, height) => {
   return out;
 };
 // Lo que tarda la pose del aire en ceder a la del nado al entrar al agua (s).
-const WATER_BLEND = .2;
+const WATER_BLEND = .215;
 // Saltando parado, los brazos empiezan a abrirse y bajar con esta velocidad de subida (m/s), ~2 cuadros antes del ápice.
 const APEX_LEAD = .45;
 const DEG = Math.PI / 180;
@@ -351,7 +353,12 @@ export class ActionPose {
     if (handsBlocked) this.glance = 0;
     const baseGuardia = !handsBlocked && !action && !attack && !landing && !airborne && !swim
       && !movement.stunned && hipLow < .05 && movement.guardWeight;
-    const gestures = attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
+    const stride = !handsBlocked && !action && !attack && !combatGuard && !baseGuardia && !smoke && !point
+      && !movement.stunned && !this._settle && !this.swimWeight && hipLow < .05 && movement.stride;
+    this._stairBend = stride && footSupport;
+    const transfer = stride && (stride.drive + stride.brake + Math.abs(stride.bank) + Math.abs(stride.slope)
+      + Math.abs(stride.step) + stride.brace + stride.exertion > .002);
+    const gestures = transfer || attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
     // El LOD mantiene animación barata salvo una reacción de combate visible.
     if (this.lod && !punch && !hit && !gestures && !this.greetWeight && !this.warmWeight && !footSupport) return;
     const swimTarget = swim ? Math.min(3, Math.max(0, finite(speed))) : 0;
@@ -379,7 +386,14 @@ export class ActionPose {
     }
     if (!swim && (airborne || landing)) this._jump(movement, airborne, landing, speed, step, elapsed);
     else if (this._settle > 0) this._settleFeet(this._settle);
-    if (baseGuardia) this._pasoGuardia(smooth(0, 1, baseGuardia), movement.guardSide || 0);
+    if (transfer) {
+      this._weightTransfer(stride);
+      if (stride.brace) this._braceHands(stride);
+    }
+    if (baseGuardia && !movement.avisoPuno) this._pasoGuardia(smooth(0, 1, baseGuardia), movement.guardSide || 0);
+    if ((baseGuardia && (movement.guardImpact || movement.avisoPuno)) || (attack?.weapon === 'punos' && movement.avisoPuno)) {
+      apoyarDefensa(this, movement);
+    }
     if (!handsBlocked) {
       if (attack || this.melee?.active) (this.melee ??= createMeleeOverlay(this.overlayBones, this.frame, this.fists)).apply(elapsed, attack, clipPunch);
       else if (punch) this._punch(clamp(finite(actionProgress)));
@@ -448,24 +462,138 @@ export class ActionPose {
     }
   }
 
+  /** El empuje nace en el pie. Los hombros compensan el giro y los brazos se separan para equilibrar. */
+  _weightTransfer({ drive, brake, bank, slope, step, bump, brace, side, breath, exertion }) {
+    const turn = Math.abs(bank), shift = drive * .11 - brake * .13 + slope * .13;
+    const twist = brace * side;
+    const pitch = shift - .05 * brace + .028 * exertion + .026 * breath;
+    this._rotate('spine', pitch + .135 * bump, .095 * bank + .18 * twist, -.06 * bank - .08 * twist);
+    this._rotate('head', -.62 * pitch + .09 * bump, .11 * bank - .13 * twist, .09 * bank + .06 * twist);
+    const open = .24 * turn + .26 * brake + .06 * drive;
+    if (open > .001 || brace) {
+      for (const leg of this._legs) {
+        const outer = Math.max(0, -leg.side * bank);
+        this._rotate(leg.arm, .09 * drive - .22 * brake - .12 * outer, 0, leg.side * (open + .18 * outer));
+        // Al chocar recoge los hombros antes de doblar los codos para proteger la cara.
+        if (brace) {
+          const first = leg.side === side;
+          this._aim(leg.arm, leg.side * .46, -.85, first ? .25 : .13, brace);
+          this._aim(leg.foreArm, -leg.side * .16, .91, first ? .28 : .42, brace ** 3);
+        }
+      }
+    }
+    const bend = .02 * drive + .045 * brake + .028 * turn + .053 * bump + .02 * brace;
+    if (Math.abs(step) + bend < .001 || !this.joints.hips) return;
+    this._forward.set(0, 0, 1).applyQuaternion(this._frameQ);
+    for (const leg of this._legs) leg.foot?.getWorldPosition(leg.clip);
+    const back = .045 * brake + .11 * brace;
+    this._shiftHips(-this._forward.x * back, step - bend, -this._forward.z * back);
+    const weight = smooth(0, .014, Math.abs(step) + bend);
+    for (const leg of this._legs) {
+      if (!leg.foot) continue;
+      this._legTo(leg, leg.clip.y, 1, 0, leg.clip, 1, weight);
+    }
+  }
+
+  /** Al cerrarse el paso se recogen los codos antes de que los dedos crucen el punto de contacto. */
+  _braceHands({ wallX, wallZ, wallPlane }) {
+    for (const leg of this._legs) {
+      // En el cuerpo liviano los puntos de las manos se añaden después de crear la pose.
+      const shoulder = this.joints[leg.arm];
+      const hand = leg.hand ?? this.joints[leg.foreArm]?.getObjectByName(leg.handKey);
+      if (!shoulder || !hand) continue;
+      const wrist = hand.getWorldPosition(this._handGoal);
+      // Hasta 18 cm de la muñeca a los dedos y 6 cm de relieve en persianas y recubrimientos.
+      const margin = this.procedural ? .13 : .26;
+      const excess = wallX * wrist.x + wallZ * wrist.z + margin - wallPlane;
+      if (excess <= 0) continue;
+      // Apartar el brazo entero por el arco más corto sin torcer el codo de la carrera.
+      const reach = wrist.sub(shoulder.getWorldPosition(this._position));
+      const along = wallX * reach.x + wallZ * reach.z;
+      const target = this._target.copy(reach);
+      target.x -= wallX * along;
+      target.z -= wallZ * along;
+      if (target.lengthSq() < 1e-7) target.set(0, -1, 0);
+      const limit = Math.max(-reach.length(), along - excess);
+      target.setLength(Math.sqrt(Math.max(0, reach.lengthSq() - limit * limit)));
+      target.x += wallX * limit;
+      target.z += wallZ * limit;
+      this._deltaQ.setFromUnitVectors(reach.normalize(), target.normalize());
+      shoulder.getWorldQuaternion(this._worldQ);
+      this._targetQ.copy(this._worldQ).premultiply(this._deltaQ);
+      if (shoulder.parent) this._targetQ.premultiply(shoulder.parent.getWorldQuaternion(this._parentQ).invert());
+      shoulder.quaternion.copy(this._targetQ);
+    }
+  }
+
   /** Ajusta la zancada al escalón que tiene cada zapato debajo, después de componer el apoyo plano. */
   fitFeetToSteps(sample, groundY) {
     this._forward.set(0, 0, 1).applyQuaternion(this._frameQ);
+    const moving = this._stairBend ? smooth(.05, 1, this._groundSpeed) : 1;
+    const rest = 1 - moving;
+    let bend = 0;
+    if (this._stairBend && this.frame) {
+      const center = this.frame.getWorldPosition(this._position);
+      bend = stepAdjustment(sample, center.x, center.z, groundY, -1);
+      // En reposo el vaivén del clip no debe alternar entre dos peldaños.
+      if (rest) {
+        this._side.set(1, 0, 0).applyQuaternion(this._frameQ);
+        for (const leg of this._legs) leg.clip.copy(center).addScaledVector(this._side, .1 * leg.side).addScaledVector(this._forward, .02 * leg.side);
+      }
+      this._shiftHips(0, -bend, 0);
+    }
     for (const leg of this._legs) {
       if (!leg.foot) continue;
       const ankle = leg.foot.getWorldPosition(this._ankle);
       const toe = leg.toe ? leg.toe.getWorldPosition(this._stepToe)
         : leg.foot.localToWorld(this._stepToe.set(0, -.032, .139));
-      const tip = this._stepTip.subVectors(toe, ankle).setY(0).normalize().multiplyScalar(.045).add(toe);
-      const support = Math.max(sample(ankle.x, ankle.z), sample(toe.x, toe.z), sample(tip.x, tip.z));
+      const dressed = this._stairBend && leg.toe;
+      const tip = this._stepTip.subVectors(toe, ankle).setY(0).normalize().multiplyScalar(dressed ? .105 : .045).add(toe);
+      const base = rest ? leg.clip.lerp(ankle, moving) : ankle;
+      if (rest) tip.lerp(this._target.copy(leg.clip).addScaledVector(this._forward, dressed ? .275 : .185), rest);
+      const front = sample(tip.x, tip.z);
+      const under = sample(base.x, base.z);
+      const ball = sample(toe.x, toe.z);
+      let support = Math.max(under, rest ? front : Math.max(front, ball)), leading = front;
+      const plant = rest ? base : null;
+      if (this._stairBend) {
+        // La punta y el talón empiezan a levantarse al acercarse al borde.
+        const hx = base.x - .09 * this._forward.x, hz = base.z - .09 * this._forward.z;
+        const heel = sample(hx, hz);
+        if (moving) {
+          leading += moving * stepAdjustment(sample, tip.x, tip.z, front, 1);
+          support = Math.max(support, leading, heel + moving * stepAdjustment(sample, hx, hz, heel, 1));
+        } else support = Math.max(support, heel);
+        if (plant) {
+          // Parado, apoya la planta y no solo la punta o el talón. De lado cuenta el ancho del tenis.
+          const side = this._side;
+          for (let sign = -1; sign <= 1; sign += 2) {
+            const x = base.x + sign * .09 * side.x, z = base.z + sign * .09 * side.z;
+            support = Math.max(support, sample(x - .04 * this._forward.x, z - .04 * this._forward.z),
+              sample(x + .165 * this._forward.x, z + .165 * this._forward.z));
+          }
+          if (front - under > .04) plant.addScaledVector(this._forward, .115 * rest);
+          else if (heel - under > .04) plant.addScaledVector(this._forward, -.07 * rest);
+        }
+      }
       const delta = support - groundY;
-      if (Math.abs(delta) < .01) continue;
-      const sole = Math.min(ankle.y - .061, toe.y - (leg.toe ? .03 : .014));
+      if (Math.abs(delta) < .01 && !bend && !dressed) continue;
+      // La puntera del tenis sobresale del hueso ToeBase y baja más al despegar el talón.
+      const sole = bend + (dressed ? Math.min(ankle.y - .099, toe.y - .065 - .45 * Math.max(0, ankle.y - toe.y - .045))
+        : Math.min(ankle.y - .061, toe.y - (leg.toe ? .03 : .014)));
       // Al subir, libra la nariz de la grada sin levantar más el pie si el paso ya venía alto.
       // Al bajar, la pierna busca el peldaño inferior con su alcance real y conserva el vuelo del paso.
-      const lift = delta > 0 ? Math.max(0, Math.min(delta + .045, support + .006 - sole))
-        : Math.max(-.18, delta) * (1 - smooth(.025, .27, sole - groundY));
-      if (Math.abs(lift) > .005) this._legTo(leg, ankle.y + lift, 1);
+      const lift = delta >= 0 ? Math.max(0, Math.min(delta + .065, support + .006 - sole))
+        : Math.max(support + .006 - sole, Math.max(-.18, delta) * (1 - smooth(.025, .27, sole - groundY)));
+      const turn = this._stairBend ? smooth(0, .018, Math.abs(bend + lift)) : 1;
+      // Si solo la puntera va alcanzando la grada, gira sobre el antepié en vez de hacer
+      // flotar el zapato entero. La planta se nivela cuando llega la base de los dedos.
+      let rock = 0;
+      if (dressed && !rest && lift > 0 && leading === support && leading > Math.max(ball, under)) {
+        const gap = support - ball - stepAdjustment(sample, toe.x, toe.z, ball, 1);
+        rock = Math.min(.28, Math.max(0, Math.min(lift, gap) * 2.5));
+      }
+      if (Math.abs(lift) > .001 || bend || plant) this._legTo(leg, ankle.y + bend + lift - .135 * rock, 1, -rock, plant, 1, turn);
     }
   }
 
@@ -561,7 +689,10 @@ export class ActionPose {
         const s = run;
         this._planted = !coyote;
         // Empuja el pie que al despegar está en el piso (corriendo el otro va en el aire del paso).
-        for (const leg of legs) leg.pushing = !(leg.clip.y > footY + .04 || leg.clip.y - root.y > .12);
+        for (const leg of legs) {
+          leg.pushing = !(leg.clip.y > footY + .04 || leg.clip.y - root.y > .12);
+          leg.pushBend = 0;
+        }
         this._pushFrom = Math.max(0, this._lastDrop);
         this._pushFromSpeed = -this._dropVel;
         this._pushK = coyote ? 0 : 1 - .4 * smooth(.2, 2.4, s) - .6 * smooth(2.8, 4.8, s);
@@ -757,7 +888,11 @@ export class ActionPose {
           if (!leg.pushing) continue;
           // La pierna se suelta junto con el pie: si el IK siguiera girándola entera hasta el último cuadro del
           // empuje (con la meta ya fuera de alcance va estirada), la recogida del aire entraría de una vez.
-          this._legTo(leg, leg.clip.y - floor + heel, plant, Math.asin(Math.min(.9, heel / .14)), null, plant, smooth(0, .35, plant));
+          // Volver a saltar desde una sentadilla no puede estirar 40° de rodilla en un cuadro:
+          // al agotar el alcance, cede el talón mientras la pierna termina de empujar.
+          const bend = Math.max(0, leg.pushBend - 20 * dt);
+          this._legTo(leg, leg.clip.y - floor + heel, plant, Math.asin(Math.min(.9, heel / .14)), null, plant, smooth(0, .35, plant), bend);
+          if (from > .01 && leg.foot) leg.pushBend = this._kneeBend(leg);
         }
       } else if (from > 0 && airTime < .15) {
         // Se cae (sin saltar) desde un aterrizaje: la cadera vuelve a la raíz en 0,15 s.
@@ -798,10 +933,11 @@ export class ActionPose {
         // Golpe fuerte: con las piernas juntas (rodilla a 20°) y la cadera a la altura de pie un tobillo puede no
         // llegar al piso (el cuerpo va un poco ladeado); la cadera baja lo que falta desde el contacto en vez de
         // estirar esa rodilla en un cuadro.
+        this._landOmega = snap > .05 ? 32 : SMOOTH_OMEGA;
         const short = hardW > 0 ? hardW * this._holdGap(rest) : 0;
         snapSpring(this._landOff, (Math.abs(this._lastDrop) > .01 ? this._lastDrop - hipDrop : 0) + snap + short);
       }
-      hipDrop += criticalSpring(this._landOff, 0, SMOOTH_OMEGA, dt);
+      hipDrop += criticalSpring(this._landOff, 0, this._landOmega ?? SMOOTH_OMEGA, dt);
       const drop = landingArms(t, impact) * (.4 + .6 * impact) * give;
       const lean = landingDrop(t, impact) * absorb / .25 * (1 - hard), left = 1 - smooth(0, .16, t);
       // Los brazos vuelven a colgar como en el clip, no inclinados con el tronco: se miden antes de inclinarlo.
@@ -1205,13 +1341,21 @@ export class ActionPose {
     }
   }
 
+  _kneeBend(leg) {
+    const top = this.slots.get(leg.upLeg), low = this.slots.get(leg.lowLeg);
+    if (!top || !low) return 0;
+    const hip = top.bone.getWorldPosition(this._hip), knee = low.bone.getWorldPosition(this._knee);
+    const ankle = leg.foot.getWorldPosition(this._ankle);
+    return ankle.sub(knee).angleTo(knee.sub(hip));
+  }
+
   /**
    * IK de dos huesos: lleva el tobillo a la altura `targetY` (mundo) sobre su misma vertical, con la
    * rodilla hacia delante, y conserva la orientación del pie en el mundo (la suela no gira con la pierna)
    * salvo `toe` rad de punta hacia abajo. Con `point` el tobillo va además hacia ese punto en x y z, en la
    * fracción `pointWeight`. `turn` es cuánto gira muslo y pierna hacia la solución (1 = del todo).
    */
-  _legTo(leg, targetY, weight, toe = 0, point = null, pointWeight = weight, turn = 1) {
+  _legTo(leg, targetY, weight, toe = 0, point = null, pointWeight = weight, turn = 1, minBend = 0) {
     const upper = this.slots.get(leg.upLeg), lower = this.slots.get(leg.lowLeg), foot = leg.foot;
     if (!upper || !lower || !foot || weight <= 0 || !Number.isFinite(targetY)) return;
     const hip = upper.bone.getWorldPosition(this._hip), knee = lower.bone.getWorldPosition(this._knee);
@@ -1224,7 +1368,8 @@ export class ActionPose {
     const goal = point ? this._goal.set(ankle.x + (point.x - ankle.x) * kp, ankle.y + (targetY - ankle.y) * k, ankle.z + (point.z - ankle.z) * kp)
       : this._goal.set(ankle.x, ankle.y + (targetY - ankle.y) * k, ankle.z);
     const reach = this._reach.copy(goal).sub(hip);
-    const length = Math.min(Math.max(reach.length(), Math.abs(a - b) + 1e-3), (a + b) * .998);
+    const maxLength = minBend > 0 ? Math.min((a + b) * .998, Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(minBend))) : (a + b) * .998;
+    const length = Math.min(Math.max(reach.length(), Math.abs(a - b) + 1e-3), maxLength);
     reach.normalize();
     // La rodilla se dobla en el plano de la pierna y el frente del personaje.
     const pole = this._pole.copy(this._forward).addScaledVector(reach, -this._forward.dot(reach));
@@ -1394,12 +1539,13 @@ export class ActionPose {
 
   _greet(weight) {
     const wave = Math.sin(this.greetTime * Math.PI * 3.2);
-    // Saludo de mano: hombro estable, pequeño arco de antebrazo y muñeca.
+    // Codo bajo y separado de las costillas. La mano saluda a la altura de
+    // la sien, la muñeca termina el arco un poco después del antebrazo.
     this._rotate('spine', 0, -.035, .015, weight);
     this._rotate('head', -.035, -.06, -.025, weight);
-    this._aim('rightArm', -.65, .50, .12, weight);
-    this._aim('rightForeArm', -.08 + wave * .18, .96, .12, weight);
-    this._rotate('rightHand', 0, .08, wave * .20, weight);
+    this._aim('rightArm', -.68, -.22, .42, weight);
+    this._aim('rightForeArm', .09 + wave * .20, .96, .17, weight);
+    this._rotate('rightHand', -.04, .09, Math.sin(this.greetTime * Math.PI * 3.2 - .36) * .22, weight);
   }
 
   _warm(weight) {

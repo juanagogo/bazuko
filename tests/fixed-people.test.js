@@ -217,3 +217,59 @@ test('las parejas que conversan se turnan: nunca gesticulan los dos a la vez', (
     assert.ok(turns >= 4, `la palabra pasa de uno a otro (${turns} turnos)`);
   }
 });
+
+test('los dos vecinos del Portal siguen solo su B12 y ceden la mirada ante un saludo o un susto', () => {
+  const plataforma = fixed.filter(onPlatform);
+  assert.equal(plataforma.length, 2);
+  assert.equal(fixed.filter(npc => npc.fijo.espera).length, 2);
+  const dePie = plataforma.find(npc => !onBench(npc)), sentada = plataforma.find(onBench);
+  assert.equal(city.reverseBusService.relevo, city.stationGroup.relevos.sur);
+  assert.equal(city.busService.relevo, city.stationGroup.relevos.norte);
+  for (const [bus, mira, otra] of [[city.reverseBusService, sentada, dePie], [city.busService, dePie, sentada]]) {
+    const lugar = mira.position.clone(), voz = mira.voiceRole, rumbo = mira.fijo.facing;
+    bus.group.visible = true;
+    bus.speed = 4;
+    bus.position.z = bus.stationZ - 12 * bus.direction;
+    mira._stayAtSpot(.05);
+    otra._stayAtSpot(.05);
+    assert.equal(otra.fijo.foco, null);
+    assert.equal(mira.fijo.foco.x, bus.laneX);
+    assert.ok((mira.fijo.foco.z - bus.position.z) * bus.direction > 8, 'mira al frente del bus que llega');
+    bus.position.z = bus.stationZ;
+    bus.speed = 0;
+    bus.servedStation = true;
+    bus.dwellRemaining = 2;
+    bus.doorOpen = 1;
+    for (let i = 0; i < 30; i++) mira._stayAtSpot(1 / 30);
+    assert.equal(mira.fijo.foco.z, bus.relevo.z);
+    assert.equal(mira.stance, onBench(mira) ? 'banca' : 'cambiar-peso');
+    if (onBench(mira)) assert.equal(mira.root.rotation.y, rumbo);
+    else assert.ok(mira.root.rotation.y > .5, 'se vuelve al carril oriental');
+    assert.deepEqual(mira.position, lugar);
+    assert.equal(mira.voiceRole, voz);
+    assert.equal(mira.navigation, null);
+    const mente = mira.mind;
+    let saludo = true;
+    mira.mind = { busy: () => false, encounter: { target: () => saludo ? otra : null },
+      aware: { level: 0, gazeUntil: 0 }, system: { time: 10 }, startledUntil: 0 };
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    saludo = false;
+    mira.mind.startledUntil = 10.5;
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    mira.mind = mente;
+    mira.talk = { partner: otra };
+    mira._stayAtSpot(.05);
+    assert.equal(mira.fijo.foco, null);
+    mira.talk = null;
+    bus.dwellRemaining = 0;
+    bus.doorOpen = 0;
+    bus.speed = 3;
+    bus.position.z = bus.stationZ + bus.direction * 9;
+    for (let i = 0; i < 30; i++) mira._stayAtSpot(1 / 30);
+    assert.equal(mira.fijo.foco, null);
+    assert.ok(Math.abs(mira.root.rotation.y - rumbo) < .08, 'vuelve a menos de cinco grados en un segundo');
+    bus.group.visible = false;
+  }
+});

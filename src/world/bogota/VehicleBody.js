@@ -174,7 +174,7 @@ function mirrorAnchors(spec, body) {
 /** Dos espejos en una sola malla: se roban y reaparecen juntos, y así solo cuestan una llamada de dibujo. */
 function mirrorGeometry(spec, body) {
   const b = new Batch(), { x, y, big } = spec.mirror;
-  const anchorZ = mirrorAnchors(spec, body)[1].z, baseZ = anchorZ - (big ? .30 : .115);
+  const anchorZ = mirrorAnchors(spec, body)[1].z;
   const sx = big ? .055 : .058, sy = big ? .17 : .056, sz = big ? .085 : .095;
   const shell = new THREE.SphereGeometry(1, 7, 4);
   // Superelipse: carcasa de esquinas redondeadas, no una bola.
@@ -191,8 +191,16 @@ function mirrorGeometry(spec, body) {
   const face = new THREE.PlaneGeometry(sz * 1.62, sy * 1.62);
   face.rotateY(-Math.PI / 2);
   addGeo(b, face, { position: [x + .006 - sx * .5, y, anchorZ], color: [.62, .68, .72], metal: 1, mirror: true });
-  bar(b, [x + .01, big ? y + .15 : y - .05, anchorZ - sz * .55], [x + .02, big ? y + .05 : y - .065, baseZ], .03, big ? .03 : .022, { color: COLOR.plastic, mirror: true });
-  if (big) bar(b, [x + .01, y - .15, anchorZ - sz * .55], [x + .02, y - .05, baseZ], .03, .03, { color: COLOR.plastic, mirror: true });
+  if (big) {
+    for (const side of [-1, 1]) {
+      // A la altura de los brazos el pilar se recoge varios centímetros frente a la línea de cintura.
+      const footY = y + side * .05, footZ = body.sideZ(x + .02, footY) - .008;
+      bar(b, [x + .01, y + side * .15, anchorZ - sz * .55], [x + .02, footY, footZ], .03, .03, { color: COLOR.plastic, mirror: true });
+    }
+  } else {
+    const footY = Math.min(y - .065, body.belt(x + .02) - .036), footZ = body.sideZ(x + .02, footY) - .032;
+    bar(b, [x + .01, y - .05, anchorZ - sz * .55], [x + .02, footY, footZ], .03, .022, { color: COLOR.plastic, mirror: true });
+  }
   return b.toGeometry(`Espejos ${spec.id}`);
 }
 
@@ -210,6 +218,8 @@ function wiperGeometry(spec, body) {
 /** Dónde nace la plumilla y cuánto mide: en reposo y al final del barrido debe quedarse sobre el vidrio. */
 function wiperFit(spec, body) {
   const [x0, x1] = spec.windshield, rise = body.topY(x1, 0) + .06;
+  // En el vidrio vertical de la buseta las plumillas descansan casi paralelas al zócalo.
+  const rest = spec.id === 'buseta' ? -1.523 : WIPER_REST;
   let xb = x1 - .05;
   // 5 cm en X bastan en un parabrisas tendido; en uno casi vertical son media altura del vidrio. Allí se busca por altura.
   if (body.topY(xb, 0) > rise) {
@@ -221,13 +231,13 @@ function wiperFit(spec, body) {
   const glass = Math.hypot(x0 - xb, body.topY(x0, 0) - body.topY(xb, 0)), halfWidth = body.edgeZ(xb);
   // Topes: la punta no pasa del borde alto del vidrio al barrer, ni del pilar en reposo. El marco baja hacia los lados
   // y la plumilla flota unos centímetros sobre el vidrio curvo: con menos de 12 cm de margen la punta se ve por encima del marco.
-  const length = Math.min(nominal, (glass - .12) / Math.cos(WIPER_REST + WIPER_SWEEP), ((1 + WIPER_PIVOTS[0]) * halfWidth - .03) / Math.sin(-WIPER_REST));
-  return { xb, length, halfWidth, dirX: (x0 - xb) / glass };
+  const length = Math.min(nominal, (glass - .12) / Math.cos(rest + WIPER_SWEEP), ((1 + WIPER_PIVOTS[0]) * halfWidth - .03) / Math.sin(-rest));
+  return { xb, length, halfWidth, rest, dirX: (x0 - xb) / glass };
 }
 
 /** El marco fijo alinea Z con la normal del vidrio; el hijo gira en Z sobre ese plano. Sin malla: el parqueado las lleva en sus molduras. */
 function wiperPivots(spec, body) {
-  const { xb, length, halfWidth, dirX } = wiperFit(spec, body), x0 = spec.windshield[0];
+  const { xb, length, halfWidth, rest, dirX } = wiperFit(spec, body), x0 = spec.windshield[0];
   const up = new THREE.Vector3(x0 - xb, body.topY(x0, 0) - body.topY(xb, 0), 0).normalize();
   return WIPER_PIVOTS.map(f => {
     const frame = new THREE.Group(); frame.name = 'Soporte de limpiaparabrisas';
@@ -238,13 +248,13 @@ function wiperPivots(spec, body) {
       const reach = length * .75, x = xb + dirX * Math.cos(angle) * reach, zTip = z + Math.sin(angle) * reach;
       return new THREE.Vector3(x, body.topY(x, zTip), zTip).sub(origin);
     };
-    const normal = under(WIPER_REST).cross(under(WIPER_REST + WIPER_SWEEP)).normalize();
+    const normal = under(rest).cross(under(rest + WIPER_SWEEP)).normalize();
     const along = up.clone().addScaledVector(normal, -up.dot(normal)).normalize();
     frame.position.copy(origin);
     frame.setRotationFromMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(along, normal), along, normal));
     const pivot = new THREE.Group(); pivot.name = 'Limpiaparabrisas';
     // En reposo quedan tumbados sobre la base del parabrisas, con la punta hacia el conductor.
-    pivot.userData.restAngle = WIPER_REST; pivot.userData.sweepAngle = WIPER_SWEEP; pivot.rotation.z = pivot.userData.restAngle;
+    pivot.userData.restAngle = rest; pivot.userData.sweepAngle = WIPER_SWEEP; pivot.rotation.z = pivot.userData.restAngle;
     frame.add(pivot);
     return pivot;
   });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { streetWetness } from '../../character/streetMaterials.js';
 import { chainSunField, sunFieldUniforms } from './SunFieldShader.js';
 
 /** Tiempo común: el distrito lo avanza una vez, incluso después de fusionar las copas. */
@@ -191,28 +192,36 @@ function barkTexture() {
     for (let k = 0; k < 3; k++) patches.push({ x: x + (r() - .5) * 11, y: y + (r() - .5) * 26, rx: 2.5 + r() * 4.5, ry: 6 + r() * 9 });
   }
   const streaks = Array.from({ length: cell }, () => (r() - .5) * 11);
+  const grain = random(8107);
   const edges = new Float32Array(fissures.length + 1), widths = new Float32Array(fissures.length + 1);
   for (let y = 0; y < height; y++) {
     fissures.forEach((f, i) => {
-      edges[i] = f.x + f.sway * Math.sin(y * turn * f.waves + f.phase);
+      // Cambios de dirección más pequeños donde la placa se quiebra.
+      edges[i] = f.x + f.sway * Math.sin(y * turn * f.waves + f.phase)
+        + .47 * Math.sin(y * turn * 11 + 3 * f.phase) + (grain() - .5) * .55;
       widths[i] = f.width * (.45 + .75 * Math.abs(Math.sin(y * turn * f.breath * .5 + f.phase * 2)));
     });
     edges[fissures.length] = edges[0] + cell; widths[fissures.length] = widths[0];
     for (let x = 0; x < cell; x++) {
-      const px = x < edges[0] ? x + cell : x;
+      // La veta se tuerce en grupo alrededor de los nudos. La deformación se
+      // repite exactamente al cerrar el tronco y entre alturas de la textura.
+      const wave = Math.sin((x * 6 + y * 5) * turn);
+      const grainX = x + wave * 1.3 + .42 * Math.cos((x * 18 - y * 11) * turn);
+      const px = (grainX - edges[0] + cell) % cell + edges[0];
       let i = 0;
       while (i < fissures.length - 1 && edges[i + 1] <= px) i++;
       const cuts = fissures[i].cuts, span = edges[i + 1] - edges[i], dl = px - edges[i], dr = edges[i + 1] - px;
       const across = 2 * dl / span - 1;
       let plate = cuts[cuts.length - 1], crack = 0;
       for (const cut of cuts) {
-        const line = cut.y + across * cut.slant * 2.5;
+        const line = cut.y + across * cut.slant * 3.2 + Math.sin(across * 4 + cut.y) * .76;
         if (line <= y) plate = cut;
         const gap = Math.min(Math.abs(y - line), height - Math.abs(y - line));
         crack = Math.max(crack, cut.deep * Math.exp(-gap * gap / .7));
       }
-      const groove = 64 * Math.max(Math.exp(-((dl / widths[i]) ** 2)), Math.exp(-((dr / widths[i + 1]) ** 2)));
-      let shade = plate.tone + 13 * (1 - across * across) + streaks[x] + 6 * Math.sin(x * turn * 4 + y * turn * 2) + (r() - .5) * 12 - groove - crack;
+      const groove = (49 + 25 * wave) * Math.max(Math.exp(-((dl / widths[i]) ** 2)), Math.exp(-((dr / widths[i + 1]) ** 2)));
+      const fiber = 12 * Math.sin(across * 8 + y * turn * 3) + (r() - .5) * 28;
+      let shade = plate.tone + 13 * (1 - across * across) + streaks[x] + fiber - groove - crack;
       shade = Math.max(110, Math.min(230, Math.round(shade)));
       const clean = (y * width + x) * 4, aged = clean + cell * 4;
       pixels[clean] = shade; pixels[clean + 1] = shade - 3; pixels[clean + 2] = shade - 9; pixels[clean + 3] = 255;
@@ -246,8 +255,12 @@ function barkTexture() {
 }
 
 const WIND_DISPLACEMENT = `
-  transformed.x += sin(foliageTime * treeWind.y + treeWind.x) * treeWind.z;
-  transformed.z += cos(foliageTime * treeWind.y * .8 + treeWind.x) * treeWind.z * .72;
+  // Las ramillas de las puntas se agitan más y ceden bajo el agua.
+  float gust = sin(foliageTime * 3.15 + treeWind.x + treeWind.z * 155.);
+  float reach = treeWind.z * (.81 + .09 * gust + .1 * foliageWet);
+  transformed.x += sin(foliageTime * treeWind.y + treeWind.x) * reach;
+  transformed.z += cos(foliageTime * treeWind.y * .8 + treeWind.x) * reach * .72;
+  transformed.y += treeWind.z * (.075 * gust - .26 * foliageWet);
 `;
 
 // De noche la copa vuelve a un verde oscuro y frío, también la que está en flor. El piso de cielo que comparten
@@ -261,11 +274,15 @@ function withWind(material, key) {
   material.customProgramCacheKey = () => key;
   material.onBeforeCompile = shader => {
     shader.uniforms.foliageTime = foliageWind;
-    shader.vertexShader = 'uniform float foliageTime;\nattribute vec3 treeWind;\n' + shader.vertexShader
+    shader.uniforms.foliageWet = streetWetness;
+    shader.vertexShader = 'uniform float foliageTime;\nuniform float foliageWet;\nattribute vec3 treeWind;\n' + shader.vertexShader
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_DISPLACEMENT}`);
     if (!shader.fragmentShader?.includes('#include <opaque_fragment>')) return;
     shader.uniforms.foliageSky = sunFieldUniforms.uSunSkyFloor;
-    shader.fragmentShader = 'uniform float foliageSky;\n' + shader.fragmentShader
+    shader.fragmentShader = 'uniform float foliageSky;\nuniform float foliageWet;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor *= 1. - .31 * foliageWet;
+        diffuseColor.rgb *= vec3(1.) - vec3(.21, .15, .1) * foliageWet;`)
       .replace('#include <opaque_fragment>', `${NIGHT_GREEN}\n#include <opaque_fragment>`);
   };
   return material;
@@ -309,7 +326,8 @@ function materials() {
   const depth = withWind(new THREE.MeshDepthMaterial({
     map: atlas, alphaTest: ALPHA_TEST, side: THREE.DoubleSide, depthPacking: THREE.RGBADepthPacking
   }), 'urban-tree-foliage-depth-v1');
-  const bark = new THREE.MeshStandardMaterial({ map: barkTexture(), vertexColors: true, roughness: .96 });
+  const wood = barkTexture();
+  const bark = new THREE.MeshStandardMaterial({ map: wood, bumpMap: wood, bumpScale: .009, vertexColors: true, roughness: .96 });
   bark.name = 'Troncos urbanos'; bark.userData.staticMergeKey = 'urban-tree:bark-v1';
   shared = { leaves, depth, bark };
   // El distrito libera el banco una vez. Una nueva ciudad construye un banco fresco.

@@ -27,13 +27,26 @@ const CLOUD = {
 };
 const MOON_GRAZE_LIMIT = .25;
 const SUN = { day: C(0xfff0dc), low: C(0xff7c55), dawn: C(0xffbe96), overcast: C(0xdde4ec), night: C(0xa5b9d2), moon: C(0xbecde0) };
-const HEMI = { day: C(0xbcc3ca), dayOvercast: C(0xb4bcc6), twilight: C(0xc9b2c0), dawn: C(0xa7adc6), night: C(0x9aaac0), groundDay: C(0x8f806c), groundNight: C(0x8a7a66) };
+const HEMI = { day: C(0xbdcee0), dayOvercast: C(0xb9c2ca), twilight: C(0xc9b2c0), dawn: C(0xa7adc6), night: C(0x9aaac0), groundDay: C(0xa89b88), groundNight: C(0x8a7a66) };
 const OCTAVES = { baja: 2, media: 3, alta: 4 };
 // Los colores del sol bajo según sea de mañana o de tarde; se reescriben en cada llamada.
 const LOW = { sun: C(0), fill: C(0), top: C(0), horizon: C(0), cloudLight: C(0), cloudShadow: C(0) };
 
 // La curva del degradado del cielo: la misma para la cúpula y para la niebla, o no empalman.
 const SKY_RAMP = 'pow( max( y + .04, 0. ), .78 )';
+
+// Desde la altura, el suelo de la ciudad se ve más oscuro y frío que el cielo.
+// La cúpula y el plano de cierre lo aplican después de la conversión de color.
+const GROUND_HAZE = /* glsl */`
+  float hazeNight( vec3 horizon ) {
+    return 1. - smoothstep( .07, .2, dot( horizon, vec3( .2126, .7152, .0722 ) ) );
+  }
+  vec3 groundHazeTint( vec3 ray, float aloftNight ) {
+    float down = smoothstep( 0., .25, -normalize( ray ).y );
+    float above = smoothstep( 14., 60., cameraPosition.y );
+    return 1. - down * ( above * vec3(.34, .29, .22) + aloftNight * vec3(-.04, .01, .08) );
+  }
+`;
 
 /**
  * Color de la niebla en la dirección de cada fragmento: lo lejano se funde con el cielo que tiene
@@ -92,6 +105,7 @@ THREE.ShaderChunk.fog_pars_fragment = /* glsl */`
   #endif
   // El cielo sin sol ni nubes sueltas, ya en color de pantalla. Lo que el sol y las nubes le suman
   // a la cúpula solo la aclara: lo lejano queda fundido o apenas más oscuro, nunca más claro.
+  ${GROUND_HAZE}
   vec3 skyFogColor() {
     float y = normalize( vSkyFogRay ).y;
     vec3 sky = mix( skyFogLow, skyFogHigh, ${SKY_RAMP} );
@@ -106,7 +120,7 @@ THREE.ShaderChunk.fog_pars_fragment = /* glsl */`
   // pesa menos y su velo queda más hondo que el cielo. A pie de calle (cámara bajo 14 m) vale cero.
   vec2 skyFogAloft() {
     float aloft = smoothstep( 14., 50., cameraPosition.y );
-    float night = 1. - smoothstep( .07, .2, dot( skyFogLow, vec3( .2126, .7152, .0722 ) ) );
+    float night = hazeNight( skyFogLow );
     return aloft * vec2( night, ( 1. - night ) * smoothstep( 0., .3, skyFogLayer.w ) );
   }
   // Lo claro se apaga antes que lo oscuro: una fachada al sol con bruma encima no queda más clara que
@@ -121,8 +135,7 @@ THREE.ShaderChunk.fog_pars_fragment = /* glsl */`
     float rest = 1. - amount;
     vec2 aloft = skyFogAloft();
     vec3 veil = sky * ( 1. - ( skyFogCool + .45 * aloft.x + .15 * aloft.y ) * rest );
-    // De noche, mirada desde lo alto, la ciudad bajo la bruma queda más oscura que el cielo; en el horizonte empalma.
-    veil *= 1. - .3 * aloft.x * smoothstep( 0., .25, - normalize( vSkyFogRay ).y );
+    veil *= groundHazeTint( vSkyFogRay, aloft.x );
     veil += skyFogVeil * ( 4. * amount * rest * exp( - max( cameraPosition.y + vSkyFogRay.y, 0. ) * .06 ) );
     vec3 mixed = mix( color, veil, amount );
     float day = smoothstep( .14, .32, dot( sky, vec3( .3, .6, .1 ) ) );
@@ -147,7 +160,9 @@ THREE.ShaderChunk.fog_fragment = /* glsl */`
   float fogDepth = vFogDepth;
   if ( cameraPosition.y > 14. ) {
     vec2 fogAloft = skyFogAloft();
-    fogDepth *= 1. - .3 * fogAloft.x - .3 * fogAloft.y;
+    float down = smoothstep( 0., .25, - normalize( vSkyFogRay ).y );
+    float clearance = .32 * down * smoothstep( 14., 60., cameraPosition.y );
+    fogDepth *= 1. - max( .3 * ( fogAloft.x + fogAloft.y ), clearance );
   }
   #ifdef FOG_EXP2
     float fogFactor = 1. - exp( - fogDensity * fogDensity * fogDepth * fogDepth );
@@ -285,6 +300,7 @@ function createSkyDome() {
                    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
       }
 
+      ${GROUND_HAZE}
       ${daylightCloudShader}
 
       // Se conserva la proyección y la luz de las nubes de noche.
@@ -324,8 +340,10 @@ function createSkyDome() {
         // Luz de sodio dispersada por la humedad: una franja suave sobre la ciudad.
         float urbanHaze = exp(-max(dir.y, 0.0) * 8.0);
         sky += cityGlowColor * cityGlow * urbanHaze;
-        float sunDot = max(dot(dir, sunDirection), 0.0);
-        sky += sunGlowColor * (pow(sunDot, 5.0) * 0.6 + pow(sunDot, 48.0) * 0.5) * sunGlowIntensity;
+        float sunDot = clamp(dot(dir, sunDirection), 0.0, 1.0);
+        // Aureola estrecha en torno al disco y difusión más amplia en la calima.
+        float corona = 1. / (1. + 360. * (1. - sunDot));
+        sky += sunGlowColor * (.43 * pow(sunDot, 5.) + .37 * pow(sunDot, 42.) + 1.55 * corona) * sunGlowIntensity;
 
         if (nightFactor > 0.05 && dir.y > 0.12) {
           vec2 starCoord = floor(dir.xz / (dir.y + 0.45) * 320.0);
@@ -358,7 +376,7 @@ function createSkyDome() {
         }
 
         // Disco solar nítido; las nubes lo tapan más abajo.
-        sky += sunGlowColor * smoothstep(0.99955, 0.9998, sunDot) * sunDisc * 6.0;
+        sky += sunGlowColor * smoothstep(.99979, .999912, sunDot) * sunDisc * 6.;
 
         // El relieve diurno se funde con la capa nocturna cuando empieza a verse el cielo estrellado.
         if (cloudCover > 0.01) {
@@ -374,10 +392,8 @@ function createSkyDome() {
         gl_FragColor = vec4(sky, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
-        // Desde lo alto, de noche, lo que queda bajo el horizonte se oscurece igual que la bruma sobre la
-        // ciudad (skyFogMix): donde no hay ciudad que tapar, la cúpula empalma con ella.
-        float aloftNight = smoothstep(14.0, 50.0, cameraPosition.y) * (1.0 - smoothstep(0.07, 0.2, dot(bottomColor, vec3(0.2126, 0.7152, 0.0722))));
-        gl_FragColor.rgb *= 1.0 - 0.3 * aloftNight * smoothstep(0.0, 0.25, -normalize(vRay).y);
+        float aloftNight = smoothstep(14.0, 50.0, cameraPosition.y) * hazeNight(bottomColor);
+        gl_FragColor.rgb *= groundHazeTint(vRay, aloftNight);
       }
     `,
     side: THREE.BackSide,
@@ -535,10 +551,12 @@ export class SceneManager {
     }
 
     // Relleno difuso en espacio lineal: conserva detalle en ropa y andenes durante la noche.
-    // De día despejado baja mucho: si no, las sombras no se ven y todo queda plano.
-    const dayFill = THREE.MathUtils.lerp(1.35 + .25 * cloud, 1.26, clear);
+    // El cielo abierto tiñe de azul las caras superiores. El andén devuelve luz más cálida por abajo.
+    const dayFill = THREE.MathUtils.lerp(1.4 + .2 * cloud, 1.44, clear);
     sunFieldUniforms.uSunLitFloor.value = (1 - sunLit) * .6;
     sunFieldUniforms.uSunSkyFloor.value = THREE.MathUtils.lerp(.62, .4, day);
+    // Rebote de las fachadas de enfrente. Al ponerse el sol o cerrarse el cielo lo reemplaza el relleno.
+    sunFieldUniforms.uSunBounce.value.copy(this.sun.color).multiplyScalar(sunLit * (.07 + .25 * clear) * lowFade);
     // Con el sol bajo todavía arriba el cielo es lo que más alumbra la calle; al ponerse, el relleno vuelve a lo de antes.
     const lowFill = THREE.MathUtils.lerp(.34, .75, smooth(sunAlt, -0.1, 0.1));
     this.ambient.intensity = (THREE.MathUtils.lerp(1.3, dayFill, day) + twilight * lowFill)
@@ -593,7 +611,7 @@ export class SceneManager {
     u.moonVisibility.value = smooth(moonAlt, -0.02, 0.06) * (0.25 + 0.75 * night);
     u.sunGlowColor.value.copy(SUN.day).lerp(LOW.sun, lowSun);
     u.sunGlowIntensity.value = (twilight * 1.0 + day * 0.35 * (1 - cloud)) * (1 - rain * 0.85);
-    u.sunDisc.value = smooth(sunAlt, -0.02, 0.03) * (1 - rain);
+    u.sunDisc.value = smooth(sunAlt, -0.02, 0.03) * (1 - rain) * (1 - smooth(cloud, .5, .85));
     u.nightFactor.value = night; // las nubes tapan las estrellas en el shader
     u.cityGlow.value = night * (.035 + cloud * .055 + rain * .025);
     u.cloudCover.value = cloud;

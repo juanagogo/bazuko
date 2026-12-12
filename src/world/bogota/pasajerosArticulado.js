@@ -110,6 +110,16 @@ export function dibujaPasajero(kit, x, z, { floor, seed, rail = null }) {
       : rail ? [x + side * .176, hip + .064, z + .099] : [x + side * .098, hip + .114, z + .237];
     kit.tube([shoulder, elbow, wrist], .046, 4, shade(shirt, grabbing ? .96 : .8), open);
     const fingers = grabbing ? [wrist[0], rail.y, wrist[2]] : [wrist[0], wrist[1] - .019, wrist[2] + .011];
-    kit.ellipsoid(fingers, [.030, .031, .027], v => shade(skin, .69 + v * .42), { rows: 2, cols: 4 });
+    // El mismo octaedro de la mano lejana, sin repetir los polos ni los ocho
+    // triángulos de área nula de un elipsoide de dos filas.
+    const [a, b, c] = fingers;
+    const lo = kit.vertex([a, b - .031, c], [0, -1, 0], shade(skin, .69));
+    const hi = kit.vertex([a, b + .031, c], [0, 1, 0], shade(skin, 1.11));
+    for (let i = 0; i < 4; i++) {
+      const u = Math.sin(i * Math.PI / 2), v = Math.cos(i * Math.PI / 2);
+      const k = kit.vertex([a + u * .03, b, c + v * .027], [u, 0, v], shade(skin, .9));
+      const next = hi + 1 + (i + 1) % 4;
+      kit.indices.push(lo, next, k, k, next, hi);
+    }
   }
 }

@@ -7,7 +7,7 @@ import * as THREE from 'three';
 // Todo sale de la exposición que ya publica la escena; no hay uniformes, pasadas ni texturas nuevas.
 export const GRADO = Object.freeze({
   // El pie baja hasta este tanto lo más oscuro y se desvanece al llegar a `pieHasta` (luminancia lineal).
-  pieHondura: .34,
+  pieHondura: .29,
   // De noche casi todo es sombra: el pie no baja, y lo más oscuro (hasta `subidaNocheHasta`) sube este tanto
   // para que la calzada, el prado y la gente se lean lejos de los faroles.
   pieHonduraNoche: 0,

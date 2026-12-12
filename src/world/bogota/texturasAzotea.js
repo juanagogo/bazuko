@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from './textures.js';
 import { detailAtlas } from './textures-calle.js';
+import { vestirLote } from './AcabadoFachada.js';
 
 // Three sortea un identificador por cada material, geometría y malla. Lo que nace aquí lo hace con un azar propio para
 // que la ciudad y su gente gasten los mismos números de siempre.
@@ -315,6 +316,7 @@ export function vestirRelleno({ shell, visibilidad, x, z, ancho, fondo, alto, ru
       else losaGris(piezas, UV, r, { ancho, fondo, alto });
       vidaDeAzotea(piezas, UV, r, { ancho, fondo, alto, ruina, conPesos: tipo === 'latas', encima });
       geometry = geometriaDe(piezas);
+      if (molde.userData.batchAttributes?.includes('acabado')) vestirLote(geometry);
       // Copia del material de las azoteas de las casas: se atenúa con este techo y cierra en sus lotes de siempre.
       const material = molde.clone(), losa = techo.material;
       parte.materials[parte.materials.indexOf(losa)] = material;

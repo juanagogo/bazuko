@@ -62,13 +62,15 @@ export class Memory {
   }
 
   /** Recuerda un hecho del jugador. `victim`: se lo hizo a él. `heard`: se lo contaron. */
-  remember(tipo, intensidad, now, { victim = false, heard = false } = {}) {
+  remember(tipo, intensidad, now, { victim = false, heard = false, remaining = Infinity } = {}) {
     const value = Math.max(0, Math.min(1, intensidad));
+    const life = victim ? MEMORY.victim : heard ? Math.min(MEMORY.heard, remaining) : MEMORY.witness;
     // El mismo hecho otra vez (el siguiente golpe de la pelea): se refresca, no ocupa otro puesto.
     for (const act of this.acts) {
       if (act.tipo !== tipo || act.victim !== victim || act.heard !== heard || this._weight(act, now) <= 0) continue;
       act.intensidad = Math.max(this._weight(act, now), value);
       act.cuando = now;
+      act.life = life;
       return;
     }
     let slot = this.acts[0], weakest = Infinity;
@@ -78,7 +80,7 @@ export class Memory {
     }
     slot.tipo = tipo; slot.cuando = now; slot.intensidad = value;
     slot.victim = victim; slot.heard = heard;
-    slot.life = victim ? MEMORY.victim : heard ? MEMORY.heard : MEMORY.witness;
+    slot.life = life;
   }
 
   _weight(act, now) {
@@ -129,9 +131,10 @@ export class Memory {
     const act = this.strongest(now);
     if (!act) return false;
     const value = this._weight(act, now) * MEMORY.hearsay;
-    if (value < MEMORY.floor || other.grudge(now) >= value) return false;
+    if (value < MEMORY.floor || other.grudge(now) + 1e-9 >= value) return false;
     this.gossipAt = now;
-    other.remember(act.tipo, value, now, { heard: true });
+    // Repetir una historia vieja no la rejuvenece. Tampoco puede durar más que el recuerdo original.
+    other.remember(act.tipo, value, now, { heard: true, remaining: act.cuando + act.life - now });
     return true;
   }
 }

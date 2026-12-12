@@ -3,6 +3,7 @@ import * as THREE from 'three';
 const UP = new THREE.Vector3(0, 1, 0);
 const STRIDE = 8, SCORE = 7;
 const SOLE_ACTORS = 12, SOLE_RANGE = 18;
+const PAWS = 4;
 const vertexShader = `
   attribute float contactAlpha;
   varying vec2 vPoint;
@@ -69,7 +70,7 @@ export class ContactShadows {
     this.group.visible = false;
     scene.add(this.group); // Raíz dinámica directa, fuera de los lotes estáticos.
     this._soleCapacity = Math.min(SOLE_ACTORS, this.capacity);
-    this.actors = batch(this.capacity + this._soleCapacity * 2, 0);
+    this.actors = batch(this.capacity + this._soleCapacity * 2 + PAWS, 0);
     this.actors.name = 'Contacto de personas y perro';
     this.vehicles = batch(this.capacity, 1);
     this.vehicles.name = 'Contacto de vehículos';
@@ -90,6 +91,7 @@ export class ContactShadows {
     this._frustum = new THREE.Frustum();
     this._sphere = new THREE.Sphere();
     this._soles = Array.from({ length: 2 }, () => ({ center: new THREE.Vector3(), valid: false }));
+    this._paws = Array.from({ length: PAWS }, () => ({ center: new THREE.Vector3(), valid: false }));
   }
 
   get count() { return this.actors.count + this.vehicles.count; }
@@ -166,7 +168,8 @@ export class ContactShadows {
     const distance = this._data[at + 6];
     const fade = 1 - THREE.MathUtils.smoothstep(distance, this._range * .65, this._range);
     const heightFade = (1 - THREE.MathUtils.smoothstep(Math.max(0, above), .06, maxHeight)) ** 2;
-    const alpha = this._opacity * (type === 2 ? 1.15 : 1) * fade * heightFade * (1 - submerged / .3);
+    const opacity = type === 1 ? this._opacity + (source.sleeping ? .13 : .045) : this._opacity * (type === 2 ? 1.15 : 1);
+    const alpha = opacity * fade * heightFade * (1 - submerged / .3);
     if (alpha < .008) return;
 
     // Ajuste local a rampas: tres consultas acotadas por sombra, sin rayos a triángulos.
@@ -190,6 +193,10 @@ export class ContactShadows {
       const strength = this._drawSoles(source, groundHeight, floor, distance, submerged);
       // La sombra difusa cede a la de las suelas para evitar oclusión doble bajo el cuerpo.
       mesh.geometry.attributes.contactAlpha.setX(bodyIndex, alpha * (1 - this._soleHaloReduction * strength));
+    } else if (type === 1 && groundHeight && distance < SOLE_RANGE && source.samplePawContacts) {
+      for (const paw of this._paws) paw.valid = false;
+      source.samplePawContacts(this._paws);
+      this._drawContacts(this._paws, groundHeight, floor, distance, submerged);
     }
   }
 
@@ -198,9 +205,13 @@ export class ContactShadows {
     this._soleActors++;
     for (const sole of this._soles) sole.valid = false;
     actor.character.sampleSoleContacts(this._soles);
+    return this._drawContacts(this._soles, groundHeight, referenceY, distance, submerged);
+  }
+
+  _drawContacts(contacts, groundHeight, referenceY, distance, submerged) {
     const rangeFade = 1 - THREE.MathUtils.smoothstep(distance, 9, SOLE_RANGE);
     let strongest = 0;
-    for (const { center: { x, y, z }, width, length, yaw, valid } of this._soles) {
+    for (const { center: { x, y, z }, width, length, yaw, valid } of contacts) {
       if (!valid) continue;
       const floor = heightOf(groundHeight(x, z, referenceY));
       const gap = y - floor;
@@ -260,9 +271,13 @@ export class ContactShadows {
     this.actors.count = this.vehicles.count = 0;
     this.actors.boundingBox.makeEmpty(); this.vehicles.boundingBox.makeEmpty();
     this._offer(player, 0, -2000);
-    this._offer(dog, 1, -1000);
+    if (!dog?.riding) this._offer(dog, 1, -1000);
     for (const npc of npcs) if (npc !== player && npc !== dog) this._offer(npc, 0);
-    for (const vehicle of vehicles) this._offer(vehicle, 2);
+    for (const vehicle of vehicles) {
+      this._offer(vehicle, 2);
+      const passengers = actorOf(vehicle)?.relevo?.contactos;
+      if (passengers) for (const passenger of passengers) this._offer(passenger, 0);
+    }
     for (let index = 0; index < this._queued; index++) this._draw(index, groundHeight, getWaterInfo);
     this._finish(this.actors); this._finish(this.vehicles);
     this.group.visible = this.count > 0;

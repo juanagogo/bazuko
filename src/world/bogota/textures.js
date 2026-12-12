@@ -1,6 +1,7 @@
 // src/world/bogota/textures.js — texturas procedurales portadas de rebusque.
 // Añade a facade() los estilos de Bogotá: 'ladrillo' (ladrillo a la vista) y 'ruina' (El Cartucho).
 import * as THREE from 'three';
+import { asphaltMaps } from './AsphaltMaps.js';
 import { NEIGHBORHOODS } from './NeighborhoodIdentity.js';
 
 /** Generador pseudoaleatorio determinista (mulberry32). */
@@ -138,40 +139,10 @@ export function parkPavers() {
   return maps;
 }
 
-/** Asfalto mineral: árido, reparaciones y humedad; el acabado mojado lo mezcla el material. */
+/** La textura solo aporta el material. Las reparaciones, grietas y frenadas se colocan en la calle. */
 export function asphalt(seed = 7, size = 1024) {
-  const r = rng(seed);
   size = THREE.MathUtils.clamp(Math.round(Number.isFinite(size) ? size : 1024), 64, 1024);
-  const s = surface(size, size, '#41474c', 212);
-  const { x, xb, xr } = s;
-  aggregate(s, r, Math.round(size * size * .065), ['#4b5054', '#3b4146', '#505450', '#464b4e', '#585953'], Math.max(1, size / 512));
-  for (let i = 0; i < 12; i++) {
-    const px = r() * size, py = r() * size, radius = size * (.035 + r() * .13);
-    softPatch(x, size, size, px, py, radius, radius * .7,
-      r() > .5 ? 'rgba(31,36,40,.3)' : 'rgba(114,110,99,.17)');
-    softPatch(xr, size, size, px, py, radius, radius * .7, 'rgba(175,175,175,.6)');
-  }
-  // Grietas finas en albedo y altura; la rugosidad queda mate en el interior.
-  for (let i = 0; i < 13; i++) {
-    let px = r() * size, py = r() * size;
-    const points = [[px, py]];
-    for (let k = 0; k < 12; k++) {
-      px += (r() - .42) * size * .02; py += (r() - .3) * size * .012;
-      points.push([px, py]);
-    }
-    for (const [ctx, color] of [[x, 'rgba(28,32,35,.6)'], [xb, '#727272'], [xr, '#dedede']]) {
-      ctx.strokeStyle = color; ctx.lineWidth = Math.max(.7, size / 1024); ctx.beginPath();
-      ctx.moveTo(...points[0]); for (const point of points.slice(1)) ctx.lineTo(...point); ctx.stroke();
-    }
-  }
-  // La máscara conserva una rugosidad mínima moderada; nunca genera espejos negros ni relieve de charcos.
-  for (let i = 0; i < 15; i++) {
-    const px = r() * size, py = r() * size;
-    const rx = size * (.025 + r() * .10), ry = size * (.015 + r() * .055);
-    softPatch(xr, size, size, px, py, rx, ry, 'rgba(185,185,185,.9)');
-    softPatch(x, size, size, px, py, rx, ry, 'rgba(28,35,39,.10)');
-  }
-  return surfaceMaps(s);
+  return asphaltMaps(size, rng(seed));
 }
 
 /** Losas de andén fundidas una a una: juntas finas, tono propio, reparaciones y manchas grandes sin grano que parpadee. */

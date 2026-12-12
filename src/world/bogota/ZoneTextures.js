@@ -4,6 +4,7 @@
 // por sector, en vez de una fachada por casa. Sin DOM (pruebas en Node) devuelven texturas vacías.
 import * as THREE from 'three';
 import { rng } from './textures.js';
+import { paintHomeTextures } from './EastHouseTextures.js';
 import { paintCobblestoneMaps } from './CobblestoneMaps.js';
 
 const hasCanvas = () => typeof document !== 'undefined' && typeof document.createElement === 'function';
@@ -144,6 +145,8 @@ export function colonialWallSheet() {
         X.fillStyle = r() < .5 ? 'rgba(50,42,30,.07)' : 'rgba(255,250,235,.07)'; X.fillRect(x, y, d, d);
         B.fillStyle = r() < .5 ? '#7a7a7a' : '#949494'; B.fillRect(x, y, d, d);
       }
+      // La pintura escurre desde el alero en dos o tres hilos irregulares.
+      const patina = rng(4723 + strip);
       // Chorreados bajo el alero y bajo la línea del entrepiso.
       for (const top of [3.25, 6.35]) {
         const yt = y1 - top * pm;
@@ -151,10 +154,15 @@ export function colonialWallSheet() {
         band.addColorStop(0, 'rgba(36,30,24,.42)'); band.addColorStop(1, 'rgba(36,30,24,0)');
         X.fillStyle = band; X.fillRect(0, yt, W, .55 * pm);
         for (let i = 0; i < 26; i++) {
-          const x = r() * W, len = (.5 + r() * 1.6) * pm, width = 2 + r() * 7;
-          const g = X.createLinearGradient(0, yt, 0, yt + len);
-          g.addColorStop(0, 'rgba(46,40,30,.2)'); g.addColorStop(1, 'rgba(46,40,30,0)');
-          X.fillStyle = g; X.fillRect(x, yt, width, len);
+          const x = r() * W, len = (.5 + r() * 1.6) * pm, width = 1.5 + r() * 3;
+          for (let k = 0; k < 3; k++) {
+            const px = x + (patina() - .5) * width * 3, run = (.28 + patina() * .72) * len;
+            const g = X.createLinearGradient(0, yt, 0, yt + run);
+            g.addColorStop(0, 'rgba(46,37,20,.2)'); g.addColorStop(1, 'rgba(46,37,20,0)');
+            X.fillStyle = g;
+            X.beginPath(); X.moveTo(px, yt); X.lineTo(px + width * .85, yt);
+            X.lineTo(px + width * .4, yt + run); X.closePath(); X.fill();
+          }
         }
       }
       // Pañete caído, casi siempre cerca del andén: desportillado, sin formas redondas ni borde parejo.
@@ -173,6 +181,18 @@ export function colonialWallSheet() {
         X.strokeStyle = 'rgba(46,38,28,.22)'; X.lineWidth = 1; X.stroke();
         path(B); B.fillStyle = '#747474'; B.fill();
       }
+      // Fisuras finas que atraviesan la cal y dejan ver el tono de la capa inferior.
+      for (let i = 0; i < 13; i++) {
+        let x = 14 + patina() * (W - 28), y = y1 - (1.1 + patina() * 4.6) * pm;
+        const slope = (patina() - .5) * 3.2;
+        X.beginPath(); X.moveTo(x, y);
+        for (let j = 0; j < 9; j++) {
+          x += 4 * (patina() - .5) + slope; y += 1.2 + 2 * patina();
+          X.lineTo(x, y);
+          if (j === 4) { X.lineTo(x - 4, y + 3); X.lineTo(x - 5, y + 6); X.moveTo(x, y); }
+        }
+        X.strokeStyle = 'rgba(43,36,27,.33)'; X.lineWidth = .7; X.stroke();
+      }
       // Humedad que sube del andén.
       const damp = X.createLinearGradient(0, y1 - 1.9 * pm, 0, y1 - .75 * pm);
       damp.addColorStop(0, 'rgba(52,44,30,0)'); damp.addColorStop(1, 'rgba(52,44,30,.34)');
@@ -182,6 +202,20 @@ export function colonialWallSheet() {
       X.beginPath(); X.moveTo(0, y1);
       for (let x = 0; x <= W; x += 16) X.lineTo(x, y1 - (.86 + Math.sin(x * .02) * .012 + r() * .012) * pm);
       X.lineTo(W, y1); X.closePath(); X.fill();
+      if (strip % 2 === 1) {
+        X.fillStyle = shade(plinth, 1.13);
+        X.fillRect(0, y1 - .96 * pm, W, 1.4);
+      }
+      // Manchas de humedad en el zócalo y pintura que se descascara junto al sardinel.
+      for (let i = 0; i < 34; i++) {
+        const x = patina() * W, y = y1 - (.23 + patina() * .39) * pm;
+        blot(X, W, x, y, 6 + patina() * 33, 2 + patina() * 8, 'rgba(174,155,121,.2)');
+        if (i % 3) continue;
+        for (let j = 0; j < 14; j++) {
+          X.fillStyle = patina() < .42 ? 'rgba(233,219,192,.34)' : 'rgba(37,28,17,.42)';
+          X.fillRect(x + (patina() - .5) * 12, y + patina() * 4, .6 + patina() * 3, .6 + patina() * 1.45);
+        }
+      }
       for (let i = 0; i < 700; i++) {
         X.fillStyle = r() < .5 ? 'rgba(235,230,215,.08)' : 'rgba(10,10,10,.1)';
         X.fillRect(r() * W, y1 - r() * .86 * pm, 1 + r() * 3, 1 + r() * 2);
@@ -279,7 +313,7 @@ export function clayTiles() {
         const color = colors[Math.floor(r() * colors.length)];
         const g = A.createLinearGradient(x, 0, x + tw, 0), h = B.createLinearGradient(x, 0, x + tw, 0);
         for (const [u, raised] of CLAY_PROFILE) {
-          g.addColorStop(u, shade(color, .74 + raised * 4.5));
+          g.addColorStop(u, shade(color, .73 + raised * 3.6));
           h.addColorStop(u, gray(Math.round(116 + raised * 590)));
         }
         A.fillStyle = g; A.fillRect(x, y, tw, th);
@@ -287,7 +321,14 @@ export function clayTiles() {
         const shadow = A.createLinearGradient(0, y, 0, y + 11);
         shadow.addColorStop(0, 'rgba(33,17,12,.48)'); shadow.addColorStop(1, 'rgba(33,17,12,0)');
         A.fillStyle = shadow; A.fillRect(x, y, tw, 11);
-        A.fillStyle = 'rgba(250,181,136,.15)'; A.fillRect(x + tw * .25, y + th - 3, tw * .5, 1.4);
+        A.fillStyle = 'rgba(250,181,136,.19)'; A.fillRect(x + tw * .25, y + th - 3, tw * .5, 1.4);
+        // El canal retiene una banda más oscura de agua y musgo junto al traslapo.
+        for (const along of [.19, .81]) {
+          const px = x + tw * along, stain = A.createLinearGradient(px, y, px, y + th);
+          stain.addColorStop(0, 'rgba(50,41,21,.38)'); stain.addColorStop(1, 'rgba(62,49,24,.07)');
+          A.fillStyle = stain;
+          A.beginPath(); A.moveTo(px - 7, y); A.lineTo(px + 5, y); A.lineTo(px + 2, y + th); A.lineTo(px - 3, y + th); A.closePath(); A.fill();
+        }
         B.fillStyle = 'rgba(26,26,26,.43)'; B.fillRect(x, y, tw, 2.2);
       }
     }
@@ -314,7 +355,10 @@ export const DETAIL_CELLS = Object.freeze({
   stoneLight: cell(4, 1), concrete: cell(5, 1), terracotta: cell(6, 1), hedge: cell(7, 1),
   glassDark: cell(0, 2), glassSky: cell(1, 2), glassLit: cell(2, 2), glassCurtain: cell(3, 2),
   glassCold: cell(4, 2), shutterGreen: cell(5, 2), shutterBlue: cell(6, 2), shutterBrown: cell(7, 2),
-  halfTimber: cell(0, 3), redStripe: cell(1, 3), blueStripe: cell(2, 3), greenTarp: cell(3, 3),
+  // El entramado inglés ya es geometría. La hoja propia del mercado sigue usando la celda entera.
+  halfTimber: cell(0, 3), bookcase: cell(0, 3, .5, .75), roomWall: cell(.5, 3, .25, .75),
+  geranium: cell(.75, 3, .25, .25), coral: cell(.75, 3.25, .25, .25), leaf: cell(.75, 3.5, .25, .25),
+  enamel: cell(0, 3.75, 1, .25), redStripe: cell(1, 3), blueStripe: cell(2, 3), greenTarp: cell(3, 3),
   orangeTarp: cell(4, 3), blueTarp: cell(5, 3), burlap: cell(6, 3), shopDark: cell(7, 3),
   barrier: cell(0, 7), plywood: cell(1, 7), mesh: cell(2, 7), sheetMetal: cell(3, 7),
   lampGlass: cell(4, 7), fruit: cell(5, 7), produce: cell(6, 7), rollerDoor: cell(7, 7),
@@ -362,7 +406,7 @@ export function detailSheet() {
       }
       noise(c.x, c.y, c.w, c.h, 140);
     };
-    wood('woodDark', '#3c2616'); wood('woodRed', '#5b2c1b'); wood('woodLight', '#7a5533');
+    wood('woodDark', '#3c2616'); wood('woodRed', '#703729'); wood('woodLight', '#8c633f');
     const door = (name, base) => {
       const c = at(name);
       X.fillStyle = base; X.fillRect(c.x, c.y, c.w, c.h);
@@ -387,7 +431,7 @@ export function detailSheet() {
       X.fillStyle = '#b09660'; X.fillRect(c.x + c.w / 2 + 4, c.y + c.h * .52, 3, 8);
       noise(c.x, c.y, c.w, c.h, 90);
     };
-    door('doorGreen', '#2f4c3a'); door('doorBlue', '#2d4a6b'); door('doorRed', '#6e2a20'); door('doorBrown', '#4b2f1c');
+    door('doorGreen', '#32735c'); door('doorBlue', '#375d8d'); door('doorRed', '#973d2f'); door('doorBrown', '#74452c');
     const solid = (name, base, count = 120, light = .05, dark = .08) => {
       const c = at(name);
       X.fillStyle = base; X.fillRect(c.x, c.y, c.w, c.h);
@@ -405,8 +449,8 @@ export function detailSheet() {
       g.addColorStop(0, top); g.addColorStop(1, bottom);
       X.fillStyle = g; X.fillRect(c.x, c.y, c.w, c.h);
     };
-    glass('glassDark', '#27343a', '#141b1f');
-    glass('glassSky', '#566e7c', '#2a3a42');
+    glass('glassDark', '#58676a', '#212628');
+    glass('glassSky', '#84979f', '#40565f');
     const lit = (name, top, bottom, glow, shade) => {
       glass(name, top, bottom);
       const c = at(name);
@@ -416,15 +460,9 @@ export function detailSheet() {
       E.fillStyle = g; E.fillRect(c.x, c.y, c.w, c.h);
     };
     // De día una ventana encendida sigue siendo vidrio: el color de la luz solo vive en el emisivo.
-    lit('glassLit', '#4a4a44', '#2d2c28', '#cf9f62', '#8d6538');
+    lit('glassLit', '#78776c', '#4d463c', '#cf9f62', '#8d6538');
     lit('glassCurtain', '#5a544a', '#37332d', '#a07444', '#6a4827');
     lit('glassCold', '#54646c', '#354248', '#86a0ae', '#4f6672');
-    {
-      // Cortina recogida en la ventana encendida: la luz no llena todo el vidrio.
-      const c = at('glassCurtain');
-      X.fillStyle = 'rgba(176,152,120,.86)'; X.fillRect(c.x, c.y, c.w * .34, c.h);
-      E.fillStyle = 'rgba(0,0,0,.72)'; E.fillRect(c.x, c.y, c.w * .34, c.h);
-    }
     const shutter = (name, base) => {
       const c = at(name);
       X.fillStyle = base; X.fillRect(c.x, c.y, c.w, c.h);
@@ -438,16 +476,10 @@ export function detailSheet() {
     };
     shutter('shutterGreen', '#3b5a45'); shutter('shutterBlue', '#3b5b7d'); shutter('shutterBrown', '#59391f');
     {
-      // Hastial estilo inglés: entramado de vigas oscuras sobre pañete claro.
       const c = at('halfTimber');
-      X.fillStyle = '#ded6c2'; X.fillRect(c.x, c.y, c.w, c.h);
+      paintHomeTextures(X, E, at);
+      // El mismo grano y la misma secuencia de la celda que antes vestía el hastial.
       noise(c.x, c.y, c.w, c.h, 200, .05, .06);
-      X.strokeStyle = '#2f2118'; X.lineWidth = 7; X.beginPath();
-      for (const x of [.04, .5, .96]) { X.moveTo(c.x + c.w * x, c.y); X.lineTo(c.x + c.w * x, c.y + c.h); }
-      X.moveTo(c.x, c.y + c.h * .98); X.lineTo(c.x + c.w, c.y + c.h * .98);
-      X.moveTo(c.x + c.w * .04, c.y + c.h * .9); X.lineTo(c.x + c.w * .5, c.y + c.h * .15);
-      X.moveTo(c.x + c.w * .96, c.y + c.h * .9); X.lineTo(c.x + c.w * .5, c.y + c.h * .15);
-      X.stroke();
     }
     // Desgaste de las lonas, con un azar propio de cada celda: nada de lo que se pinta después en la hoja se corre.
     // Las manchas van más altas que anchas porque la celda se estira a lo ancho sobre un toldo.
@@ -672,6 +704,22 @@ export function muralSheet() {
       for (let k = 0; k < 900; k++) {
         X.fillStyle = `rgba(190,180,160,${.05 + r() * .12})`;
         X.fillRect(cx + r() * cellSize, cy + r() * cellSize, 1 + r() * 4, 1 + r() * 3);
+      }
+      // La pintura no cubre el pañete uniformemente. En los bordes, pequeñas
+      // pérdidas revelan el muro real y conservan el contorno de la brocha.
+      const age = rng(18119 + i);
+      for (let j = 0; j < 150; j++) {
+        const off = (cellSize - 2 * m) * age(), depth = 2 + 9 * age() ** 3;
+        const span = 2 + age() * 14;
+        const bottom = cy + cellSize - m, right = cx + cellSize - m;
+        if (j % 4 === 0) X.clearRect(cx + m + off, cy + m, span, depth);
+        if (j % 4 === 1) X.clearRect(cx + m + off, bottom - depth, span, depth);
+        if (j % 4 === 2) X.clearRect(cx + m, cy + m + off, depth, span);
+        if (j % 4 === 3) X.clearRect(right - depth, cy + m + off, depth, span);
+      }
+      for (let j = 0; j < 15; j++) {
+        const x = cx + m + age() * (cellSize - 2 * m), y = cy + m + (1 - age() ** 2) * (cellSize - 2 * m);
+        for (let k = 0; k < 14; k++) X.clearRect(x + age() * 17, y + age() * 8, .7 + age() * 5, .7 + age() * 2);
       }
       X.restore();
     });

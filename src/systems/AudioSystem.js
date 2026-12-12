@@ -1,6 +1,8 @@
 // src/systems/AudioSystem.js
 import { Howl, Howler } from 'howler';
 import { VehicleAudio } from './VehicleAudio.js';
+import { CarDoorAudio } from './CarDoorAudio.js';
+import { FootstepAudio, STEP_SPRITES } from './FootstepAudio.js';
 import { STREET_VOICES, StreetVoices } from './StreetVoices.js';
 import { setPan, voicePan } from './voiceVariety.js';
 import { PoliceSirenAudio } from './PoliceSirenAudio.js';
@@ -17,10 +19,6 @@ export const MIX_CATEGORIES = ['ambient', 'traffic', 'voices', 'effects'];
 const AUDIO_BASE = `${import.meta.env?.BASE_URL ?? '/'}audio/`;
 // Mientras suena una frase, tráfico y ambiente bajan a esta fracción para que se entienda.
 const VOICE_DUCK = .45, DUCK_ATTACK = 10, DUCK_RELEASE = 2.5;
-// Pisadas aisladas de Sounds_of_a_steps.opus (inicio y duración en ms).
-const STEP_SPRITES = { step1: [215, 300], step2: [605, 300], step3: [995, 300], step4: [1385, 300],
-  step5: [1785, 300], step6: [2185, 300], step7: [2575, 280] };
-const STEP_NAMES = Object.keys(STEP_SPRITES);
 
 // Las tomas originales que carecen de transcripción completa conservan un subtítulo de acción.
 const RECLAMOS_ESPEJO = [
@@ -30,11 +28,6 @@ const RECLAMOS_ESPEJO = [
 
 // Metros entre pisadas: con la animación escalada por velocidad mantiene el ritmo de los pies.
 const STRIDE_WALK = 1.25, STRIDE_RUN = 1.45;
-const STEP_SURFACES = {
-  grass: { volume: .3, rate: .88 }, dirt: { volume: .34, rate: .9 },
-  road: { volume: .46, rate: 1 }, busway: { volume: .46, rate: 1 },
-  sidewalk: { volume: .5, rate: 1 }, floor: { volume: .5, rate: 1 }, plaza: { volume: .5, rate: 1 }
-};
 const TIMBRES_GOLPE = {
   punos: [
     { onda: 'sine', inicio: 150, fin: 48, duracion: .09, nivel: .45 },
@@ -102,7 +95,7 @@ export class AudioSystem {
       full: sound('full.wav', { volume: .5 }),
       empty: sound('empty.wav', { volume: .4 }),
       carAlarm: sound('Sonido De Alarma De Auto.opus', { volume: .6, loop: false, pool: 6 }),
-      steps: sound('Sounds_of_a_steps.opus', { volume: .65, sprite: STEP_SPRITES, pool: 6 }),
+      steps: sound('Sounds_of_a_steps.opus', { volume: .65, sprite: STEP_SPRITES, pool: 6, onplayerror: stopBlockedVoice }),
       ambient: sound('city_atmosphere_soun.opus', { volume: .18, loop: true }),
       rain: sound('rain_sound_01.mp3', { volume: .45, loop: true })
     };
@@ -128,7 +121,8 @@ export class AudioSystem {
     this.streetVoiceSounds = Object.fromEntries(STREET_VOICES.map(clip => [clip.key,
       sound(clip.file, { volume: 0, loop: false, pool: 1, onplayerror: stopBlockedVoice })]));
     this._theftVoices = new Map();
-    this.vehicles = new VehicleAudio(this.vehicleSounds, Math.random, this.driverSounds);
+    this.vehicles = new VehicleAudio(this.vehicleSounds, Math.random, this.driverSounds, () => this._fx('traffic'));
+    this._syncRoad();
     this.streetVoices = new StreetVoices({ bank: this.streetVoiceSounds });
     // Conversaciones entre peatones: sus audios se cargan al empezar cada una y se sueltan al terminar.
     this.conversations = new NpcConversations({
@@ -220,7 +214,7 @@ export class AudioSystem {
     this._stepsPlaying = false;
     this._golpesSonoros = 0;
     this._stepDistance = 0;
-    this._lastStep = -1;
+    this._feet = new FootstepAudio(this.sounds.steps, () => this._fx());
     this._boostPlaying = false;
     this._ambientStarted = false;
     this._lastGroundType = 'sidewalk';
@@ -272,6 +266,9 @@ export class AudioSystem {
   setMix(category, value) {
     if (!MIX_CATEGORIES.includes(category)) return 1;
     this.mix[category] = Math.max(0, Math.min(1, Number(value) || 0));
+    if (category === 'effects') this._feet.setLevel(this.mix.effects);
+    if (category === 'effects' && !this.mix.effects) this._doorAudio?.stop();
+    if (category === 'traffic') this._syncRoad();
     if (this._effectsBus) this._effectsBus.gain.value = this._paused ? 0 : this._level('effects');
     this._applyLevels(true);
     try { globalThis.localStorage?.setItem('bazuko.audio_mix', JSON.stringify(this.mix)); } catch { /* sin almacenamiento */ }
@@ -297,9 +294,18 @@ export class AudioSystem {
 
   _voiceActive() { return this.vehicles.externalVoiceActive() || this.vehicles.remarkPlaying(); }
 
+  _syncRoad() {
+    this.vehicles.setRoadEnabled(!this.muted && this.volume > 0 && this.mix.traffic > 0);
+  }
+
   /** Ajusta los bucles que no se recalculan cada cuadro (ambiente y lluvia). */
   _applyLevels(force = false) {
-    this.vehicles.levels = { traffic: this._level('traffic'), voices: this._level('voices') };
+    this.vehicles.levels.traffic = this._level('traffic');
+    this.vehicles.levels.voices = this._level('voices');
+    if (this._trafficBus && this._trafficLevel !== this.vehicles.levels.traffic) {
+      this._trafficLevel = this.vehicles.levels.traffic;
+      this._trafficBus.gain.value = this._paused ? 0 : this._trafficLevel;
+    }
     this.streetVoices.levels.voices = this._level('voices');
     this.voces.levels.voices = this._level('voices');
     this.conversations.levels.voices = this._level('voices');
@@ -312,6 +318,11 @@ export class AudioSystem {
   }
   _applySettings(guardar = true) {
     this.howler.volume(this.muted ? 0 : this.volume);
+    this._syncRoad();
+    if (this.muted || !this.volume) {
+      this._feet.stop();
+      this._doorAudio?.stop();
+    }
     if (!guardar) return;
     try {
       globalThis.localStorage?.setItem('bazuko.audio_volume', String(this.volume));
@@ -374,9 +385,22 @@ export class AudioSystem {
     this.sounds[name]?.stop();
   }
 
+  playCarDoor(car, action) {
+    if (!car || (action !== 'open' && action !== 'close') || this._paused || this.muted ||
+        this.volume === 0 || this.mix?.effects === 0 || globalThis.document?.hidden) return false;
+    try {
+      const fx = this._fx();
+      if (!fx?.ctx.createBuffer || !fx.ctx.createBufferSource) return false;
+      this._doorAudio ??= new CarDoorAudio();
+      return this._doorAudio.play(fx, car, action, this._listenerPosition, this.vehicles?.camera);
+    } catch { return false; } // Un dispositivo sin audio no interrumpe la entrada al carro.
+  }
+
   playCarAlarm(car) {
     const sound = this.sounds.carAlarm;
-    if (!car || car.traffic || this._paused || sound.state() !== 'loaded') return false;
+    // Si hay que rodear un parqueado, al alcanzar la puerta ya se encendieron
+    // las luces de tráfico. Se distingue por su puesto y el control del jugador.
+    if (!car || (car.traffic && !(car.driven && car._puesto)) || this._paused || sound.state() !== 'loaded') return false;
     const current = this._carAlarms.get(car);
     if (current && (current.paused || sound.playing(current.id))) return false;
     const alarm = { id: sound.play(), paused: false, volume: this._alarmVolume(car, this._listenerPosition) };
@@ -439,35 +463,43 @@ export class AudioSystem {
    * Pisadas sueltas cada cierta distancia recorrida en el suelo (travelled, en metros por cuadro).
    * Sin distancia (llamadas antiguas) se estima con la velocidad nominal del jugador.
    */
-  updateSteps(moving, running, groundType = 'sidewalk', isRaining = false, travelled = null, dt = 1 / 60) {
+  updateSteps(moving, running, groundType, isRaining = false, travelled = null, dt = 1 / 60, player = null) {
     const stride = running ? STRIDE_RUN : STRIDE_WALK;
-    if (!moving) {
+    if (!moving || this._paused || player?.isGrounded === false || player?.isSwimming || player?.ridingBike) {
       // Al arrancar, la primera pisada llega pronto en lugar de esperar un paso completo.
       this._stepDistance = stride * .6;
       this._stepsPlaying = false;
+      this._scraping = false;
       return;
     }
     this._stepsPlaying = true;
-    this._lastGroundType = groundType;
+    if (groundType) this._lastGroundType = groundType;
     this._lastRunning = running;
-    if (this._paused) return;
-    this._stepDistance += travelled ?? (running ? 6 : 3) * dt;
-    if (this._stepDistance < stride) return;
-    this._stepDistance %= stride;
-    this._playStep(running, groundType);
+    // El aterrizaje o el chapuzón de entrada ya son el primer apoyo.
+    if (player?.landing === 1 || player?.waterFrame?.entered) {
+      this._stepDistance = 0;
+      return;
+    }
+    const distance = travelled ?? (running ? 6 : 3) * dt;
+    if (!(distance > 0 && dt > 0)) return;
+    this._stepDistance += distance;
+    const step = this._stepDistance >= stride;
+    if (step) this._stepDistance %= stride;
+    // La misma transferencia de peso que inclina el cuerpo. Un solo arrastre
+    // al clavar la planta, incluso si el giro dura varios cuadros.
+    const pose = player?.movement?.stride;
+    const force = pose ? Math.max(pose.brake ?? 0, Math.abs(pose.bank ?? 0)) : 0;
+    const scrape = !this._scraping && force > .56;
+    if (scrape || force < .2) this._scraping = scrape;
+    if (!step && !scrape) return;
+    this._playStep({ running, groundType, isRaining, player, step, scrape: scrape ? force : 0 });
   }
 
-  _playStep(running, groundType) {
-    const s = this.sounds.steps;
-    if (!s || s.state() !== 'loaded') return;
-    // Evita repetir la misma pisada dos veces seguidas.
-    let index = Math.floor(Math.random() * (STEP_NAMES.length - 1));
-    if (index >= this._lastStep) index++;
-    this._lastStep = index;
-    const surface = STEP_SURFACES[groundType] ?? STEP_SURFACES.sidewalk;
-    const id = s.play(STEP_NAMES[index]);
-    s.volume(surface.volume * (running ? 1.12 : 1) * (.85 + Math.random() * .15) * this._level('effects'), id);
-    s.rate(surface.rate * (.98 + Math.random() * .04), id);
+  _playStep(contact) {
+    if (this._paused || this.muted || !this.volume || globalThis.document?.hidden) return;
+    const level = this._level('effects');
+    if (!level || (this.howler.ctx && this.howler.ctx.state !== 'running')) return;
+    this._lastGroundType = this._feet.play(contact, level);
   }
 
   updateBoost(active) {
@@ -522,6 +554,7 @@ export class AudioSystem {
     if (this._paused === paused) return;
     this._paused = paused;
     if (this._effectsBus) this._effectsBus.gain.value = paused ? 0 : this._level('effects');
+    if (this._trafficBus) this._trafficBus.gain.value = paused ? 0 : this._level('traffic');
     this._syncRain();
     this.vehicles.setPaused(paused);
     this.streetVoices.setPaused(paused);
@@ -537,6 +570,8 @@ export class AudioSystem {
       } else if (!alarm.paused && !sound.playing(alarm.id)) this._carAlarms.delete(car);
     }
     if (paused) {
+      this._feet.stop();
+      this._doorAudio?.stop();
       this.updateSteps(false, false); this.updateBoost(false);
       this.actualizarDerrape(0);
       if (this._ambientId !== undefined) this.sounds.ambient.pause(this._ambientId);
@@ -545,6 +580,7 @@ export class AudioSystem {
 
   updateWorld(dt, position, camera, vehicles, bus, pedestrians, contexto) {
     this._listenerPosition = position;
+    if (globalThis.document?.hidden) { this.setPaused(true); return; }
     if (this.vocesMundo.jibaroAbierto) return;
     this.setPaused(false);
     const duckTarget = this._voiceActive() ? VOICE_DUCK : 1;
@@ -586,6 +622,11 @@ export class AudioSystem {
   }
 
   dispose() {
+    this._feet.dispose();
+    this._doorAudio?.stop();
+    this._doorAudio = null;
+    this._trafficBus?.disconnect?.();
+    this._trafficBus = null;
     this.actualizarDerrape(0);
     this._effectsBus?.disconnect?.();
     this._effectsBus = this._ruidoChoque = null;
@@ -607,16 +648,17 @@ export class AudioSystem {
   /** ===== Efectos Procedurales (Web Audio) ===== */
 
   /** Contexto activo para efectos sintetizados; pasan por el volumen maestro y callan en pausa. */
-  _fx() {
+  _fx(category = 'effects') {
     if (this._paused || this.muted || typeof window === 'undefined') return null;
     const ctx = this.howler.ctx;
     if (!ctx || ctx.state !== 'running' || !this.howler.masterGain) return null;
-    if (!this._effectsBus || this._effectsBus.context !== ctx) {
-      this._effectsBus = ctx.createGain();
-      this._effectsBus.connect(this.howler.masterGain);
+    const channel = category === 'traffic' ? '_trafficBus' : '_effectsBus';
+    if (!this[channel] || this[channel].context !== ctx) {
+      this[channel] = ctx.createGain();
+      this[channel].connect(this.howler.masterGain);
     }
-    this._effectsBus.gain.value = this._level('effects');
-    return { ctx, out: this._effectsBus };
+    this[channel].gain.value = this._level(category);
+    return { ctx, out: this[channel] };
   }
 
 
@@ -864,14 +906,15 @@ export class AudioSystem {
 
   /** Salpicadura breve reutilizable; sigue el canal de efectos, silencio y pausa. */
   playWaterSplash(intensity = .5) {
+    if (!this.volume || !this._level('effects') || globalThis.document?.hidden) return;
     const fx = this._fx();
     if (!fx || !fx.ctx.createBuffer) return;
     try {
       const { ctx, out } = fx;
       if (!this._splashBuffer || this._splashBuffer.sampleRate !== ctx.sampleRate) {
         this._splashBuffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * .36), ctx.sampleRate);
-        const data = this._splashBuffer.getChannelData(0);
-        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 1.6);
+        const data = this._splashBuffer.getChannelData(0), random = azarDeVoces(0x4a6f);
+        for (let i = 0; i < data.length; i++) data[i] = (random() * 2 - 1) * Math.pow(1 - i / data.length, 1.6);
       }
       const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
       source.buffer = this._splashBuffer;
@@ -883,24 +926,10 @@ export class AudioSystem {
     } catch { /* El audio opcional no bloquea la natación. */ }
   }
 
-  playLanding() {
-    const fx = this._fx();
-    if (!fx) return;
-    try {
-      const { ctx, out } = fx;
-      const t = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(95, t);
-      osc.frequency.exponentialRampToValueAtTime(35, t + 0.12);
-      gain.gain.setValueAtTime(0.42, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-      osc.connect(gain);
-      gain.connect(out);
-      osc.start(t);
-      osc.stop(t + 0.13);
-    } catch {}
+  playLanding(player = null) {
+    if (player?.inWater || player?.ridingBike || player?.isStunned || player?.isRagdollActive) return;
+    this._stepDistance = 0;
+    this._playStep({ player, isRaining: player?.game?.weather?.isRaining, step: true, impact: player?.landingImpact ?? .5 });
   }
 
   _ruidoDeCarro(ctx) {
@@ -1049,7 +1078,8 @@ export class AudioSystem {
   }
 
   /** Volumen del bucle de lluvia según la intensidad del clima (llovizna suave, tormenta fuerte). */
-  setRainLevel(level = 0) {
+  setRainLevel(level = 0, wetness = level) {
+    if (this.vehicles?.road) this.vehicles.road.wetness = Math.max(0, Math.min(1, wetness));
     const sound = this.sounds.rain;
     if (this._rainId === undefined || !sound?.volume) return;
     const mix = typeof this._level === 'function' ? this._level('ambient') : 1;

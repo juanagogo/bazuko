@@ -1,6 +1,7 @@
 // La guardia de puños solo cuenta si se pidió. La pose del combo entre dos golpes no da protección.
 const MIN_ENERGY = 6;
 const RAISE = .055, PERFECT = .235, REARM = .32;
+const ABSORB = .055, RELEASE = .21;
 
 function libre(p) {
   return p.equippedWeapon === 'punos' && !p.action && !p.attack && !p.isStunned &&
@@ -17,9 +18,11 @@ export class Guardia {
   bajar(movement) {
     this.active = false;
     this.raised = 0;
+    this.impact = null;
     if (movement) {
       movement.guardBacking = false;
       movement.guardWeight = movement.guardSide = 0;
+      movement.guardImpact = movement.guardHitSide = 0;
     }
   }
 
@@ -44,6 +47,16 @@ export class Guardia {
     if ((this.active || w) && !libre(player)) return this.bajar(m);
     m.guardWeight = this.active ? Math.min(1, w + dt * 9) : Math.max(0, w - dt * 7);
     m.guardBacking = false;
+    // La base cede después de que toque el puño. La curva usa tiempo de juego, incluida la pausa.
+    const hit = this.impact;
+    if (hit && m.guardWeight && (hit.t += dt) < RELEASE) {
+      const k = hit.t < ABSORB ? hit.t / ABSORB : (RELEASE - hit.t) / (RELEASE - ABSORB);
+      m.guardImpact = hit.weight * k * k * (3 - 2 * k);
+      m.guardHitSide = hit.side;
+    } else {
+      this.impact = null;
+      m.guardImpact = m.guardHitSide = 0;
+    }
     if (!m.guardWeight) { m.guardSide = 0; return; }
     const x = player.position.x - before.x, z = player.position.z - before.z;
     const avance = x * Math.sin(yaw) + z * Math.cos(yaw), viaje = Math.hypot(x, z);
@@ -68,6 +81,10 @@ export class Guardia {
     const perfect = this.held <= PERFECT && this.rearm <= 0;
     player.stats.energia -= perfect ? 4 : MIN_ENERGY;
     if (player.stats.energia < MIN_ENERGY) this.bajar(player.movement);
+    else {
+      const yaw = player.root.rotation.y;
+      this.impact = { t: 0, weight: perfect ? .45 : 1, side: (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / Math.hypot(dx, dz) };
+    }
     this.rearm = REARM;
     if (perfect) player.melee.cooldownRemaining = 0;
     // El tronco acusa el contacto sin activar la caída.

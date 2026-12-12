@@ -147,7 +147,6 @@ export class TransitStop extends Prop {
   }
   get title() { return this.stop.name; }
   get gpsWaypoint() {
-    if (this.stop.id !== 'metro72') return null;
     return { x: this.position.x, z: this.position.z, arrivalDistance: INTERACT_RANGE };
   }
   acceptsGpsArrival(_position, target) { return target === this; }

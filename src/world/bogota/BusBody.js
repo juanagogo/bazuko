@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MeshKit, rgb, shade, canvasTexture, drawLedText, ledTextColumns } from './MeshKit.js';
 import { MUGRE_ANCHO, MUGRE_ALTO, ESCAPE, DEFENSA, pintarMugreArticulado, uvCostado, uvTecho, uvExtremo } from './mugreArticulado.js';
 import { cabezaDePasajero, dibujaPasajero } from './pasajerosArticulado.js';
+import { pasajeroDePuerta } from './RelevoB12.js';
 
 /**
  * Carrocería del articulado, armada por código sobre las medidas de bus.json. Coordenadas del modelo:
@@ -470,8 +471,10 @@ function buildInterior(kits, layout, index) {
   for (const x of [-railX, railX]) interior.tube([[x, railY, first - .3], [x, railY, last + .5]], .016, 5, C.pole, { caps: false });
   for (const c of left.doors) for (const dz of [-.72, .72]) interior.tube([[1.18, FLOOR, c + dz], [1.18, 2.8, c + dz]], .018, 5, C.pole, { caps: false });
   // Gente de pie cerca de las puertas.
-  [[-.05, left.doors[0] + .4], [.15, left.doors[1] - .6], [.1, (left.doors[0] + left.doors[1]) / 2]].forEach(([x, z], i) =>
-    dibujaPasajero(interior, x, z, { floor: FLOOR, seed: i + 3 + index, rail: { x: Math.sign(x) * railX, y: railY } }));
+  [[-.05, left.doors[0] + .4], [.15, left.doors[1] - .6], [.1, (left.doors[0] + left.doors[1]) / 2]].forEach(([x, z], i) => {
+    if (!index && !i) return; // Al de la primera puerta se le reserva el final del lote para animarlo.
+    dibujaPasajero(interior, x, z, { floor: FLOOR, seed: i + 3 + index, rail: { x: Math.sign(x) * railX, y: railY } });
+  });
 }
 
 function buildRoof(kits, layout, index) {
@@ -1105,6 +1108,7 @@ export function busGeometry(spec) {
       sideDecal(kits.decals, DECAL.name, -1, -4.3, 1.24, 2.6, .43);
       sideDecal(kits.decals, DECAL.name, 1, -9.35, 1.26, 1.5, .25);
     }
+    if (index === 0) pasajeroDePuerta(kits.interior, BUS_DOOR_Z[0], FLOOR);
     return Object.fromEntries(Object.entries(kits).map(([name, kit]) => [name, kit.geometry()]));
   });
   built = { sections, wheel: buildWheel(), bellows: buildBellows(spec.accordions?.[0] ?? { min: .665, max: -1.513 }) };

@@ -103,8 +103,8 @@ function writeDirection(out, hourAngle, declination) {
   const east = -cosD * Math.sin(hourAngle);
   const north = cosL * sinD - sinL * cosD * Math.cos(hourAngle);
   const up = sinL * sinD + cosL * cosD * Math.cos(hourAngle);
-  // Mundo: los cerros orientales están en −X; el Portal del Centro (norte) en −Z.
-  out.x = -east; out.y = up; out.z = -north;
+  // Monserrate y Guadalupe quedan más allá de La Candelaria (+X). El Portal está al norte (−Z).
+  out.x = east; out.y = up; out.z = -north;
   return out;
 }
 

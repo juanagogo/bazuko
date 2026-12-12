@@ -29,6 +29,7 @@ export const sunFieldUniforms = {
   // Lo mínimo que llega a la sombra: de noche la luna casi no marca y un rincón oscuro sigue siendo jugable.
   uSunLitFloor: { value: 0 },
   uSunSkyFloor: { value: .22 },
+  uSunBounce: { value: new THREE.Color(0) },
   // Cuánto sol quita una copa: a medias, porque entre las hojas pasa luz.
   uSunCanopyShade: { value: .62 },
 };
@@ -61,6 +62,7 @@ uniform vec2 uSunFieldSun;
 uniform float uSunFieldOn;
 uniform float uSunLitFloor;
 uniform float uSunSkyFloor;
+uniform vec3 uSunBounce;
 uniform float uSunCanopyShade;
 varying vec3 vSunFieldPos;
 varying vec3 vSunFieldNormal;
@@ -127,6 +129,11 @@ export function patchSunFieldShader(shader, reach = 0) {
       .replace(DIRECTIONAL_ANCHOR, `${DIRECTIONAL_ANCHOR}\n\t\tdirectLight.color *= sunFieldLit;`))
     .replace('#include <aomap_fragment>', /* glsl */`#include <aomap_fragment>
 reflectedLight.indirectDiffuse *= sunFieldSky;
+// Los costados que miran a la cuadra iluminada reciben parte de su luz difusa. El piso mira al cielo,
+// los salientes al andén. La oclusión anterior sigue cerrando portales y rincones. No toca los reflejos.
+float streetFacing = clamp( .58 - .45 * dot( vSunFieldNormal.xz, uSunFieldSun ), .1, 1. );
+float streetWall = 1. - .94 * clamp( vSunFieldNormal.y, 0., 1. );
+reflectedLight.indirectDiffuse *= 1. + uSunBounce * ( streetFacing * streetWall * uSunFieldOn );
 #if defined( USE_ENVMAP ) && defined( STANDARD )
   reflectedLight.indirectSpecular *= sunFieldSky;
 #endif

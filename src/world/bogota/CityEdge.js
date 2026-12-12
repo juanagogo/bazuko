@@ -65,8 +65,7 @@ function dressFence(f, detail, side, start, end, plane) {
   }
 }
 
-/** Cierre de obra: lámina, polisombra, barreras y separadores. keepClear deja libre lo que recorre el bus. */
-function dressClosure(f, detail, side, start, end, plane, seed, keepClear = () => false) {
+function dressSheets(f, detail, side, start, end, plane, seed) {
   const toU = v => toFrameU(side.face, v), planeN = toFrameN(side.face, plane);
   // Hoja de lámina cada 1,22 m con la unión visible; arriba, malla de obra sobre varas.
   for (let t = start, i = 0; t < end; i++) {
@@ -87,6 +86,16 @@ function dressClosure(f, detail, side, start, end, plane, seed, keepClear = () =
   f.box(detail, toU((start + end) / 2), 2.32, planeN + .1, end - start, .08, .05, 'woodDark', NO_BACK);
   // Aviso de la obra en mitad de la calzada.
   f.panel(detail, toU((start + end) / 2), 1.15, planeN + .08, 2.6, 1.04, 'signObra');
+}
+
+/** Al fondo del Portal la lámina termina en la cochera. Los separadores y los conos
+ * se siguen distribuyendo en el mismo tramo para no cambiar la calle a los lados. */
+function dressClosure(f, detail, side, start, end, plane, seed, keepClear = () => false, opening = null) {
+  const toU = v => toFrameU(side.face, v), planeN = toFrameN(side.face, plane);
+  if (opening) {
+    dressSheets(f, detail, side, start, opening[0], plane, seed);
+    dressSheets(f, detail, side, opening[1], end, plane, seed);
+  } else dressSheets(f, detail, side, start, end, plane, seed);
   // Separadores de concreto, con un perfil de dos niveles.
   for (let t = start + .15, i = 0; t < end - 1; i++) {
     const length = 1.95;
@@ -173,10 +182,10 @@ export function buildTerminalEdge({ x0, x1, z0, z1, lanes }, { detail, collision
   fence.finish(group, { castShadow: true, receiveShadow: true, name: 'Reja de la terminal' });
   const closure = new Batch();
   const onLanes = t => t > lanes[0] && t < lanes[1];
-  dressClosure(closure.frame(north.face, 0), detail, north, x0, x1, z0 - .3, 7301, onLanes);
+  dressClosure(closure.frame(north.face, 0), detail, north, x0, x1, z0 - .3, 7301, onLanes, lanes);
   closure.finish(group, { castShadow: true, receiveShadow: true, name: 'Cierre al final de la vía' });
   if (collisions) {
-    // Solo los tramos con barreras: el carril del bus sigue libre hasta la lámina.
+    // Solo los tramos con barreras. El carril del bus queda libre hasta el portón.
     for (const [a, b] of [[x0, lanes[0]], [lanes[1], x1]]) {
       const object = new THREE.Object3D();
       object.position.set((a + b) / 2, 0, z0 + 1.2);

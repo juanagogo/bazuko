@@ -133,6 +133,42 @@ test('cada suela sigue su cota, pierde sombra al levantarse y respeta el límite
   shadows.dispose();
 });
 
+test('las cuatro patas comparten el lote de actores, cada par en su piso, y se apagan al subir', () => {
+  const shadows = new ContactShadows(new THREE.Scene(), { capacity: 1 });
+  const dog = person(0, .12);
+  const frames = new Set();
+  let lift = 0;
+  dog.samplePawContacts = out => {
+    frames.add(out);
+    for (let i = 0; i < 4; i++) {
+      out[i].center.set(i % 2 ? -.08 : .08, (i < 2 ? .12 : .06) + (i === 1 ? lift : 0), i < 2 ? .22 : -.22);
+      Object.assign(out[i], { valid: true, width: .08, length: .11, yaw: 0 });
+    }
+  };
+  const frame = { dog, npcs: [dog], camera, quality: 'alta', groundHeight: (x, z) => z < 0 ? .06 : .12 };
+  shadows.update(frame);
+  const upright = alpha(shadows.actors);
+  const matrices = shadows.actors.instanceMatrix.array;
+  dog.sleeping = true;
+  for (let i = 0; i < 5; i++) shadows.update(frame);
+  assert.equal(shadows.actors.count, 5);
+  assert.equal(shadows.group.children.length, 2);
+  assert.ok(alpha(shadows.actors) > upright);
+  for (let i = 1; i <= 4; i++) {
+    assert.ok(Math.abs(matrix(shadows.actors, i).elements[13] - (i <= 2 ? .126 : .066)) < 1e-6);
+  }
+  dog.sleeping = false;
+  lift = .2;
+  shadows.update(frame);
+  assert.equal(shadows.actors.count, 4);
+  assert.equal(frames.size, 1, 'reutiliza los mismos contactos');
+  assert.equal(shadows.actors.instanceMatrix.array, matrices);
+  dog.riding = {};
+  shadows.update(frame);
+  assert.equal(shadows.count, 0);
+  shadows.dispose();
+});
+
 test('el presupuesto global elige vecinos cercanos y mantiene al jugador y perro', () => {
   const shadows = new ContactShadows(new THREE.Scene(), { capacity: 4 });
   const player = person(), dog = person(1);
@@ -183,6 +219,13 @@ test('el modelo interno de Car no sustituye al actor y El Chato no se duplica co
   assert.equal(transform.elements[12], 4);
   assert.equal(transform.elements[14], 1);
   assert.ok(Math.abs(new THREE.Vector3().setFromMatrixColumn(transform, 0).length() - 2.2) < 1e-6);
+  dog.riding = car;
+  shadows.update({ dog, npcs: [dog], vehicles: [car], groundHeight, camera });
+  assert.equal(shadows.actors.count, 0, 'el pasajero no deja una sombra aparte en el asfalto');
+  assert.equal(shadows.vehicles.count, 1);
+  dog.riding = null;
+  shadows.update({ dog, npcs: [dog], vehicles: [car], groundHeight, camera });
+  assert.equal(shadows.actors.count, 1, 'al bajarse vuelve a tener apoyo');
   shadows.dispose();
 });
 

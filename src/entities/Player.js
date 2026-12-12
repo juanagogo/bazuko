@@ -7,6 +7,7 @@ import {
   CHARACTER_SCALE
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
+import { advanceStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
 import { HitLean } from '../character/HitLean.js';
 import { Guardia } from '../systems/Guardia.js';
 import { CollisionSystem } from '../systems/CollisionSystem.js';
@@ -89,6 +90,7 @@ export class Player {
     this.speedMult = 1; // debuff por salud mental baja
     this.velocity = new THREE.Vector3();
     this.hasInertia = true;
+    this._onFoot = new OnFootMotion();
     this._direction = new THREE.Vector3();
     this._forward = new THREE.Vector3();
     this._right = new THREE.Vector3();
@@ -103,6 +105,8 @@ export class Player {
 
     // Contenedor raíz (posición + rumbo); el personaje va escalado adentro
     this.root = new THREE.Group();
+    // El cabeceo y el balanceo se aplican en el rumbo del cuerpo, no en los ejes del mapa.
+    this.root.rotation.order = 'YXZ';
     this.root.position.copy(this.position);
     scene.add(this.root);
 
@@ -396,6 +400,7 @@ export class Player {
       this._realistic.clearSleepPose?.();
     } else {
       this.hitLean.remove(this.character.group); // la inclinación no se queda en el cuerpo que sale
+      this.character.leaveDriver?.();
       this.root.remove(this.character.group);
       this.character = this.procedural;
       this.modelScale = CHARACTER_SCALE;
@@ -464,6 +469,7 @@ export class Player {
    */
   animateScripted(dt, { speed = 0, action = null, actionProgress = 0, yaw = null } = {}) {
     if (!(dt > 0)) return;
+    this._resetStride();
     this.time += dt;
     this.guardia?.reset(this.movement);
     this._punchBuffered = false;
@@ -475,6 +481,7 @@ export class Player {
       this._faceYaw = null;
     }
     this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, 1 - Math.exp(-12 * dt));
+    this.root.rotation.x *= Math.exp(-10 * dt);
     this.speed = Math.max(0, speed);
     this.state = this.speed < .25 ? 'idle' : 'walk';
     Object.assign(this.movement, { grounded: true, verticalVelocity: 0, airTime: 0, landing: 0, swimming: false,
@@ -485,6 +492,12 @@ export class Player {
       look: 0, t: this.time, load: this.load,
       dirt: this.stats ? Math.max(0, (40 - this.stats.higiene) / 40) : 0
     });
+  }
+
+  _resetStride() {
+    if (!this._onFoot) return;
+    this._onFoot.reset();
+    this.movement.stride = null;
   }
 
   /** Al volante no corre `update`: el aturdimiento se descuenta desde el carro. */
@@ -502,6 +515,7 @@ export class Player {
 
   /** Dormir congela `update`: la inercia, el empujón de un golpe y el aterrizaje de ese instante volverían al despertar, resbalando y de pie de golpe. */
   settleForSleep(anchor = null) {
+    this._resetStride();
     this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
@@ -538,7 +552,7 @@ export class Player {
     this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, 1 - Math.exp(-12 * dt));
     this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, 1 - Math.exp(-10 * dt));
     const rest = this._shelterRest;
-    Object.assign(this.movement, { landing: 0, turnRate: 0 });
+    Object.assign(this.movement, { landing: 0, turnRate: 0, stride: null });
     if (rest) Object.assign(this.movement, {
       grounded: true, swimming: false, airborne: false, footSupport: undefined, restSurface: rest.surface
     });
@@ -614,6 +628,7 @@ export class Player {
   }
 
   receiveVehicleImpact(direction, speed, { collisions = this._lastCollisions } = {}) {
+    this._resetStride();
     this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
@@ -656,6 +671,7 @@ export class Player {
   get isRagdollActive() { return !!this.ragdoll?.active; }
 
   clearVehicleImpact() {
+    this._resetStride();
     this._punchBuffered = false;
     this.melee?.cancel();
     this.velocity?.set(0, 0, 0);
@@ -665,10 +681,11 @@ export class Player {
     this._impactHeavy = false;
     this.hitLean.remove(this.character.group);
     this.hitLean.clear();
-    this.root.rotation.z = 0;
+    this.root.rotation.x = this.root.rotation.z = 0;
   }
 
   resetGrounding() {
+    this._resetStride();
     this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
@@ -732,6 +749,7 @@ export class Player {
     this._lastCollisions = collisions;
     if (this.ragdoll?.active) {
       // Tumbado no se puede saltar ni sigue el aterrizaje: no queda guardado nada que salga al levantarse.
+      this._resetStride();
       this._jumpBuffer = this._coyote = 0;
       this.landing = this.landingImpact = this.landingSpeed = 0;
       this.landingTime = Infinity;
@@ -827,6 +845,10 @@ export class Player {
         dir.x * Math.sin(yaw) + dir.z * Math.cos(yaw) > .68 * inputStrength;
       if (!seguir) speed *= .55;
     }
+    // Las maniobras de la bicicleta, la zorra, el agua y los contactos dirigidos conservan sus controles.
+    const free = !this.ridingBike && !this.hasCart && !this.atWheel && !this.inWater && !stunned
+      && !this.melee.active && !this.guardia.active && !this._basket?.gesture && !this._basket?.release;
+    const vx = this.velocity?.x ?? 0, vz = this.velocity?.z ?? 0;
     let delta;
     if (this.hasInertia && dt > 0) {
       this.velocity ??= new THREE.Vector3();
@@ -839,11 +861,20 @@ export class Player {
       const targetSpeed = moving ? speed * (1 - JUMP.landingSlow * heavy) * brake : 0;
       const targetVelX = moving ? dir.x * targetSpeed : 0;
       const targetVelZ = moving ? dir.z * targetSpeed : 0;
-      // En el aire queda poco control: el arco se lee balístico.
-      const air = !this.isGrounded && !this.waterMovement.swimming ? JUMP.airControl : 1;
-      const accelRate = (this.waterMovement.swimming ? (moving ? 5 : 4) : (moving ? 22 : 18)) * air;
-      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVelX, 1 - Math.exp(-accelRate * dt));
-      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVelZ, 1 - Math.exp(-accelRate * dt));
+      if (free && !hard) {
+        const wet = THREE.MathUtils.clamp(this.game?.weather?.wetness ?? 0, 0, 1);
+        const grip = 1 - .16 * wet - .11 * Math.min(1, this.load);
+        // Sigue habiendo corrección de trayectoria en el salto. Soltar la tecla en el aire
+        // conserva el impulso de salida: solo se puede clavar el pie al recuperar el suelo.
+        const rate = this.isGrounded ? (moving ? 17 : 21) * grip : moving ? 17 * JUMP.airControl : 1.6;
+        const acceleration = this.isGrounded ? (moving ? 37 : 46) * grip : 37 * JUMP.airControl;
+        delta = advanceStride(this.velocity, this._delta, targetVelX, targetVelZ, dt, rate, acceleration);
+      } else {
+        const air = !this.isGrounded && !this.waterMovement.swimming ? JUMP.airControl : 1;
+        const rate = (this.waterMovement.swimming ? (moving ? 5 : 4) : (moving ? 22 : 18)) * air;
+        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVelX, 1 - Math.exp(-rate * dt));
+        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVelZ, 1 - Math.exp(-rate * dt));
+      }
       // Mientras frena, la curva manda: cada cuadro avanza lo que la curva avanza en ese tramo (`hardSlide`),
       // así que el patinazo es el mismo a cualquier FPS.
       if (hard && this.landingTime < HARD_LANDING.fall + HARD_LANDING.hold) {
@@ -855,7 +886,7 @@ export class Player {
       if (!moving && this.velocity.lengthSq() < 0.0005) {
         this.velocity.set(0, 0, 0);
       }
-      delta = this._delta.copy(this.velocity).multiplyScalar(dt);
+      delta ??= this._delta.copy(this.velocity).multiplyScalar(dt);
     } else {
       delta = this._delta.copy(dir).multiplyScalar(moving ? speed * dt : 0);
     }
@@ -867,7 +898,7 @@ export class Player {
     }
     this._basket?.approach(dt, delta, moving);
     // Al fallar la caída articulada de un atropello se conserva el ladeo del cuerpo.
-    this.root.rotation.z = this._impactHeavy ? .85 * this._impactTime : 0;
+    if (this._impactHeavy) this.root.rotation.z = .85 * this._impactTime;
 
     const before = this._before.copy(this.position);
     const people = npcs?.length && !this.ridingBike && !this.atWheel && !this.isSwimming && !stunned && (delta.x || delta.z) ? npcs : null;
@@ -906,6 +937,8 @@ export class Player {
       this.position.x = surface.allowedX;
       this.position.z = surface.allowedZ;
     }
+    const blockedSpeed = free && this.hasInertia && dt > 0
+      ? stopAtContact(this.velocity, delta, before, this.position, vx, vz, this._onFoot.contact) : 0;
     this.speed = dt > 0 ? before.distanceTo(this.position) / dt : 0;
     const groundY = Number.isFinite(surface?.height) ? surface.height : 0;
     // En una rampa el piso de debajo sube (o baja) mientras avanza: el tiempo hasta el suelo y el golpe lo cuentan.
@@ -1044,7 +1077,7 @@ export class Player {
         }
         // La pose del aterrizaje sale de `landing`; la acción del salto no debe tapar un golpe ni la pipa.
         if (this.action === 'saltar') { this.action = null; this.actionTimer = 0; }
-        this.audio?.playLanding?.();
+        this.audio?.playLanding?.(this);
       }
     } else if (typeof groundHeight === 'function') {
       // El apoyo sigue la pendiente directamente; interpolar hacia la calle
@@ -1065,22 +1098,34 @@ export class Player {
       const diff = this.guardia.active ? 0 : shortestTurn(Math.atan2(dir.x, dir.z) - this.root.rotation.y);
       // Al levantarse voltea solo lo que ya se enderezó: acostado barrería el piso como una aspa.
       const upright = 1 - (this.character.sleepWeight ?? 0);
-      const turnWeight = Math.min(1, 14 * dt) * upright;
+      // Al cambiar de dirección corriendo aún queda impulso de lado o hacia atrás. El tronco
+      // anticipa la curva, sin darle la espalda al pie que sigue apoyado. Desde parado gira al instante.
+      let turnTime = 14 * dt;
+      if (free && this.isGrounded && dt > 0 && inputStrength > 0) {
+        const dx = this.position.x - before.x, dz = this.position.z - before.z;
+        const across = (dx * dir.z - dz * dir.x) / (dt * inputStrength);
+        const reverse = Math.min(0, dx * dir.x + dz * dir.z) / (dt * inputStrength);
+        turnTime /= 1 + .05 * (across * across + reverse * reverse);
+      }
+      const turnWeight = -Math.expm1(-turnTime) * upright;
       this.root.rotation.y = vehicleYaw ?? previousYaw + diff * turnWeight;
 
-      // Inclinación centrífuga (banking lateral en giros)
+      // Integrar el ángulo que falta en el balanceo da la misma curva aunque un giro
+      // se dibuje en dos cuadros o en diez.
       const turn = vehicleYaw === null ? diff : shortestTurn(vehicleYaw - previousYaw) / Math.max(.001, turnWeight);
-      const targetBank = THREE.MathUtils.clamp(-turn * (this.isSwimming ? .08 : running ? 0.38 : 0.22), -0.22, 0.22) * upright;
-      this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, targetBank, 1 - Math.exp(-14 * dt));
-      // Inclinación hacia adelante con la aceleración
-      this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, (this.isSwimming ? 0 : running ? 0.08 : 0.02) * upright, 1 - Math.exp(-10 * dt));
+      const lean = !this.isGrounded ? .04 : this.isSwimming ? .06 : running ? .215 : .13;
+      const bank = (this.root.rotation.z - turn * lean * turnTime * upright) * Math.exp(-turnTime);
+      this.root.rotation.z = THREE.MathUtils.clamp(bank, -.155, .155);
+      const pitch = running ? .068 : .02;
+      const forward = this.isSwimming || this.speed < .05 ? 0 : pitch * upright * (this.isGrounded ? 1 : .72);
+      this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, forward, 1 - Math.exp(-10 * dt));
     } else {
-      this.root.rotation.z = THREE.MathUtils.lerp(this.root.rotation.z, 0, 1 - Math.exp(-12 * dt));
+      if (!this._impactHeavy) this.root.rotation.z *= Math.exp(-12 * dt);
       this.root.rotation.x = THREE.MathUtils.lerp(this.root.rotation.x, 0, 1 - Math.exp(-10 * dt));
       if (vehicleYaw !== null) this.root.rotation.y = vehicleYaw;
       if (this._faceYaw != null) {
         const diff = shortestTurn(this._faceYaw - previousYaw);
-        if (vehicleYaw === null) this.root.rotation.y += diff * Math.min(1, 9 * dt);
+        if (vehicleYaw === null) this.root.rotation.y += diff * -Math.expm1(-9 * dt);
         if (Math.abs(diff) < .01) this._faceYaw = null;
       }
     }
@@ -1140,6 +1185,19 @@ export class Player {
     m.footSupportHeight = groundY;
     // Aturdido (un golpe, un carro) la pose suelta los pies clavados del aterrizaje.
     m.stunned = stunned;
+    const walkPose = free && this.isGrounded && !this.inWater && !this.landing && !this.action && !this.sorting
+      && !this._holdingCigarette && !this.basuco && !this.comboTimer && !this._basket?.carrying
+      && this.equippedWeapon === DEFAULT_WEAPON && !(this.character.sleepWeight > .01);
+    if (walkPose && dt > 0 && this.hasInertia) {
+      const dy = groundY - before.y;
+      const step = wasGrounded && !this._groundRate && this.speed > .05 && Math.abs(dy) > .04 && Math.abs(dy) < .22
+        && !m.footSupport ? dy : 0;
+      m.stride = this._onFoot.update(dt, this, Math.hypot(vx, vz), blockedSpeed, step);
+    } else if (!walkPose || !this.hasInertia) {
+      // El salto y su aterrizaje son dueños de las articulaciones, pero no quitan el cansancio.
+      this._onFoot.reset(free && !this.inWater && (airborne || this.landing > 0));
+      m.stride = null;
+    }
 
     const riding = !!this.ridingBike;
     const reacting = stunned && !this._impactHeavy && this.hitLean.active && this.isGrounded && !this.isSwimming && !riding && !this.atWheel;

@@ -76,7 +76,7 @@ La buseta lleva su propio vidrio claro (opacidad 0,48) con el mismo programa que
 
 ## Buses de la troncal
 
-Los articulados se generan por código (dos secciones, fuelle y seis ruedas), con las medidas de `public/models/bus-articulado/bus.json`, y se arman en `ArticulatedBusRig.js`. Ambos sentidos conservan su parada de cuatro segundos, la adaptación a las rampas y el desvanecimiento de los extremos.
+Los articulados se generan por código (dos secciones, fuelle y seis ruedas), con las medidas de `public/models/bus-articulado/bus.json`, y se arman en `ArticulatedBusRig.js`. Ambos sentidos conservan su parada de cuatro segundos y la adaptación a las rampas. En el Portal el bus entra y sale de una cochera, donde el relevo ocurre detrás del portón cerrado. En el extremo del lago se conserva el fundido.
 
 El articulado tiene su propio mapa de mugre (`mugreArticulado.js`), un lienzo de 1024 × 512 que no se repite: barro en el tercio bajo, chorreones bajo las ventanas y la canal, hollín en la cola y junto al escape, y el techo percudido. La pintura se vuelve mate donde está sucia y en todo el techo, y con aguacero sale más oscura y lisa con el mismo `streetWetness` de los carros. Lleva un escape corto bajo la cola, del lado libre; el fuelle es de caucho gris con pliegues, y de noche su luz de adentro es fría.
 

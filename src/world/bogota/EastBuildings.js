@@ -9,6 +9,9 @@ import { Batch, ALL_FACES, NO_BACK, SKIN, FACES, shellBox, wallStripUV, brickUV 
 import { CANDELARIA_END_Z, COMMERCIAL_STREET, eastBlocks, inChurch, inTowerLot } from './EastZones.js';
 import { WALL_STRIP_COUNT, WALL_SHEET, RED_BRICK_METERS, detailRect } from './ZoneTextures.js';
 import { clayRidge, claySlope } from './EastRoofTiles.js';
+import { flowerBox, foldedWeave } from './EastHouseBalconies.js';
+import { courtyardGate, doorFittings, enamelPlate, porch } from './EastHouseEntries.js';
+import { aroundWindow, livingRoom, openColonialWindow, windowAwning } from './EastHouseRooms.js';
 import { addCalle7ShopRooms, calle7ShopRoom } from './ShopFrontRooms.js';
 
 const T = 2;
@@ -175,13 +178,6 @@ function gableEnds(walls, material, { width, depth, height, rise, uvOf }) {
 
 const DOORS = ['doorGreen', 'doorBlue', 'doorRed', 'doorBrown'];
 
-/** Jardinera de barro con flores: la única nota de color vivo que no sale de la pintura de la pared. */
-function flowerBox(f, m, u, y, n, width) {
-  f.box(m.detail, u, y, n, width, .15, .18, 'terracotta', NO_BACK);
-  f.box(m.detail, u, y + .15, n, width + .06, .05, .2, 'hedge', ALL_FACES & ~FACES.bottom & ~FACES.back);
-  f.box(m.detail, u, y + .2, n, width - .02, .09, .17, 'fruit', ALL_FACES & ~FACES.bottom & ~FACES.back);
-}
-
 function windowShutters(f, m, u, y, w, h, { wood, pose, side }) {
   for (const sign of [-1, 1]) {
     if (pose > .91 && sign === side) continue;
@@ -193,7 +189,7 @@ function windowShutters(f, m, u, y, w, h, { wood, pose, side }) {
     const b = sign < 0 ? [hinge, near] : [end, far];
     const P = ([x, n], height, thickness = 0) => [x, height, n + thickness];
     f.quad(m.detail, P(a, y), P(b, y), P(b, y + h), P(a, y + h), wood);
-    f.quad(m.detail, P(b, y, -.038), P(a, y, -.038), P(a, y + h, -.038), P(b, y + h, -.038), wood);
+    if (partlyFolded) f.quad(m.detail, P(b, y, -.038), P(a, y, -.038), P(a, y + h, -.038), P(b, y + h, -.038), wood);
     f.quad(m.detail, P(b, y), P(b, y, -.038), P(b, y + h, -.038), P(b, y + h), wood);
     f.quad(m.detail, P(a, y, -.038), P(a, y), P(a, y + h), P(a, y + h, -.038), wood);
     f.quad(m.detail, P(a, y + h), P(b, y + h), P(b, y + h, -.038), P(a, y + h, -.038), wood);
@@ -202,24 +198,24 @@ function windowShutters(f, m, u, y, w, h, { wood, pose, side }) {
 
 function barredWindow(f, m, u, y, w, h, { glass, frame = 'woodDark', trim = null, bars = true, shutters = null, sill = 'stoneLight', flowers = false }) {
   if (trim) {
-    for (const side of [-1, 1]) f.box(m.detail, u + side * (w / 2 + .055), y - .03, .026, .13, h + .06, .1, trim, NO_BACK);
+    for (const side of [-1, 1]) f.box(m.detail, u + side * (w / 2 + .055), y - .03, .026, .13, h + .06, .1, trim, SKIN);
     f.box(m.detail, u, y + h + .008, .035, w + .29, .13, .12, trim, NO_BACK);
     f.box(m.detail, u, y + h + .133, .049, w + .37, .042, .15, trim, NO_BACK);
   }
-  f.panel(m.detail, u, y, .025, w, h, glass);
+  if (glass) f.panel(m.detail, u, y, .025, w, h, glass);
   // Marco de madera que sobresale del pañete y arroja sombra sobre el vidrio.
-  f.box(m.detail, u - w / 2 + .03, y, .061, .078, h, .083, frame, NO_BACK);
-  f.box(m.detail, u + w / 2 - .03, y, .061, .078, h, .083, frame, NO_BACK);
+  f.box(m.detail, u - w / 2 + .03, y, .061, .078, h, .083, frame, SKIN);
+  f.box(m.detail, u + w / 2 - .03, y, .061, .078, h, .083, frame, SKIN);
   f.box(m.detail, u, y + h - .03, .063, w, .082, .085, frame, NO_BACK);
   f.box(m.detail, u, y - .015, .048, w, .055, .067, frame, NO_BACK);
   // Parteluz en cruz.
   f.box(m.detail, u, y + .03, .046, .045, h - .055, .035, frame, SKIN);
   f.box(m.detail, u, y + h * .58, .047, w - .08, .05, .036, frame, SKIN | FACES.top);
   if (sill) {
-    f.box(m.detail, u, y - .078, .063, w + .13, .085, .13, sill, NO_BACK);
+    f.box(m.detail, u, y - .078, .063, w + .13, .085, .13, sill, SKIN | FACES.bottom);
     f.box(m.detail, u, y - .028, .079, w + .22, .036, .17, sill, NO_BACK);
   }
-  if (flowers) flowerBox(f, m, u, y - .02, .16, w);
+  if (flowers) flowerBox(f, m, u, y - .015, .175, w * .84);
   if (bars) {
     const spacing = .15, count = Math.floor(w / spacing);
     for (let i = 1; i < count; i++) f.box(m.detail, u - w / 2 + i * w / count, y + .01, .12, .022, h - .02, .022, 'iron', SKIN);
@@ -257,9 +253,9 @@ function colonialDoor(f, m, u, width, height, leaf, surround) {
   f.panel(m.detail, u, y, .025, width, height, leaf);
   for (const side of [-1, 1]) {
     const jamb = u + side * (width / 2 + .068);
-    f.box(m.detail, jamb, y, .064, .16, height + .015, .14, surround, NO_BACK);
-    f.box(m.detail, jamb - side * .047, y, .113, .048, height, .065, surround, NO_BACK);
-    f.box(m.detail, jamb, y, .09, .235, .28, .21, surround, NO_BACK);
+    f.box(m.detail, jamb, y, .064, .16, height + .015, .14, surround, SKIN);
+    f.box(m.detail, jamb - side * .047, y, .113, .048, height, .065, surround, SKIN);
+    f.box(m.detail, jamb, y, .09, .235, .28, .21, surround, SKIN | FACES.top);
   }
   if (surround === 'stoneLight') transom(f, m, u, y + height, width, 'glassSky');
   else {
@@ -274,11 +270,11 @@ function colonialPlinth(f, m, left, right, strip, uShift, wallWidth) {
   if (w < .06) return;
   const u = (left + right) / 2, from = uShift + (left + wallWidth / 2) / WALL_SHEET.uMeters;
   const paint = (w, h) => wallStripUV(strip, from, w, h, SIDEWALK_Y);
-  f.box(m.wall, u, SIDEWALK_Y, .019, w, .704, .057, paint, NO_BACK);
-  f.box(m.detail, u, SIDEWALK_Y, .034, w, .15, .08, 'stoneGray', NO_BACK);
+  f.box(m.wall, u, SIDEWALK_Y, .019, w, .704, .057, paint, SKIN | FACES.top);
+  f.box(m.detail, u, SIDEWALK_Y, .034, w, .15, .08, 'stoneGray', SKIN | FACES.top);
 }
 
-function woodBalcony(f, m, u, width, y, wood, flowers = false) {
+function woodBalcony(f, m, u, width, y, wood, flowers, seed) {
   // Baranda tallada: dos largueros, balaustres y canes bajo la losa.
   const depth = .78, n = depth / 2, rail = wood;
   f.box(m.detail, u, y - .1, n, width, .11, depth, rail, ALL_FACES & ~FACES.back);
@@ -298,6 +294,7 @@ function woodBalcony(f, m, u, width, y, wood, flowers = false) {
   }
   // Colgada por fuera de la baranda, como se riega desde adentro.
   if (flowers) flowerBox(f, m, u + (width > 2 ? -width / 4 : 0), y + .68, depth + .1, Math.min(1.1, width * .45));
+  if ((seed >>> 6) % 3 !== 1 && width > 3) foldedWeave(f, m, u + width * .23, y, depth, seed & 1);
   const count = Math.floor(width / .17);
   for (let i = 1; i < count; i++) {
     const bu = u - width / 2 + i * width / count;
@@ -378,16 +375,36 @@ export function buildColonialHouse(lot, m, muralRects) {
     return x < .2 ? 'glassLit' : x < .36 ? 'glassCurtain' : x < .54 ? 'glassDark' : 'glassSky';
   };
   const lantern = random() < .34;
+  const awnings = [];
+  const roomBay = bays < 2 ? -1 : (doorBay + 1 + lot.seed % (bays - 1)) % bays;
   for (let bay = 0; bay < bays; bay++) {
     const u = -width / 2 + bayWidth * (bay + .5);
     if (bay === doorBay) {
       const wide = bayWidth > 2.8 && random() < .55;
       const doorWidth = wide ? 1.75 : 1.14, half = doorWidth / 2 + .19;
       colonialDoor(f, m, u, doorWidth, floors === 1 ? 2.3 : 2.42, wide ? 'doorBrown' : leaf, surround);
+      doorFittings(f, m.detail, u, doorWidth, .025, wide || lot.seed % 3 !== 0);
+      const plateSide = doorBay < bays - 1 ? 1 : -1;
+      enamelPlate(f, m, lot, u, u + plateSide * (half + .232), 1.82, .059, .36);
       colonialPlinth(f, m, -width / 2, u - half, strip, uShift, width);
       colonialPlinth(f, m, u + half, width / 2, strip, uShift, width);
     } else {
-      barredWindow(f, m, u, 1.02, Math.min(1.05, bayWidth - .75), 1.34, { glass: glassFor(), frame: wood, trim, bars: true, shutters: shutterPose(bay, 0) });
+      const glass = glassFor(), room = bay === roomBay;
+      const awning = room && lot.seed % 7 === 4;
+      const sign = awning ? ['signLibros', 'signArtes', null][(lot.seed >>> 8) % 3] : null;
+      const w = Math.min(sign ? 1.64 : 1.13, bayWidth - .75), y = sign ? .95 : 1.02, h = 2.36 - y;
+      if (room) {
+        const opening = { u, y, w, h };
+        openColonialWindow(wallGroup.children[0], lot.face, width, opening);
+        livingRoom(f, m, opening, { seed: lot.seed, depth: 1.12, shop: sign });
+        if (awning) {
+          const corners = windowAwning(f, m, opening, sign, bay < doorBay ? -1 : 1);
+          awnings.push(corners.map(p => p.add(shell.root.position)));
+        }
+      }
+      barredWindow(f, m, u, y, w, h, { glass: room ? null : glass, frame: wood, trim: awning ? null : trim,
+        bars: !sign, shutters: awning ? null : shutterPose(bay, 0),
+        flowers: !awning && (lot.seed + bay) % 4 === 2 });
     }
   }
   if (floors === 2) {
@@ -400,9 +417,12 @@ export function buildColonialHouse(lot, m, muralRects) {
       if (inBalcony) {
         // Puertaventana del balcón: dos hojas de madera, abiertas o entornadas.
         const w = Math.min(1.1, bayWidth - .5), y = 3.42, h = 2.1;
-        f.panel(m.detail, u, y, .025, w, h, glassFor());
-        f.box(m.detail, u - w / 2 + .03, y, .05, .06, h, .07, 'woodDark', NO_BACK);
-        f.box(m.detail, u + w / 2 - .03, y, .05, .06, h, .07, 'woodDark', NO_BACK);
+        const glass = glassFor();
+        f.panel(m.detail, u, y, .025, w, h, bay === start && lot.seed % 3 !== 0 ? 'glassCurtain' : glass);
+        f.box(m.detail, u, y + h * .72, .042, w, .066, .056, wood, SKIN | FACES.bottom);
+        f.box(m.detail, u, y, .052, w, .37, .064, wood, SKIN | FACES.top);
+        f.box(m.detail, u - w / 2 + .03, y, .05, .06, h, .07, 'woodDark', SKIN);
+        f.box(m.detail, u + w / 2 - .03, y, .05, .06, h, .07, 'woodDark', SKIN);
         f.box(m.detail, u, y + h - .03, .05, w + .1, .08, .07, 'woodDark', NO_BACK);
         f.panel(m.detail, u, y + .03, .04, .04, h - .06, 'woodDark');
         for (const side of [-1, 1]) if (random() < .7) f.box(m.detail, u + side * (w / 2 + .24), y, .04, .46, h, .04, shutter ?? 'woodRed', FACES.front | FACES.left | FACES.right);
@@ -415,7 +435,7 @@ export function buildColonialHouse(lot, m, muralRects) {
       const u = -width / 2 + bayWidth * (start + span / 2);
       const rail = random() < .6 ? 'woodRed' : 'woodDark', flowers = random() < .55;
       if (lot.seed % 5 === 0) cabinetBalcony(f, m, u, bayWidth * span - .22, 3.36, rail, flowers);
-      else woodBalcony(f, m, u, bayWidth * span - .22, 3.36, rail, flowers);
+      else woodBalcony(f, m, u, bayWidth * span - .22, 3.36, rail, flowers, lot.seed);
     }
   }
   const lanternAt = lantern ? -width / 2 + bayWidth * (doorBay + .5) + (doorBay < bays - 1 || bays === 1 ? bayWidth * .5 : -bayWidth * .5) : null;
@@ -452,7 +472,7 @@ export function buildColonialHouse(lot, m, muralRects) {
     mural.finish(shell.walls.get(face), { name: 'Mural de culata', castShadow: false });
   }
   const lanternWorld = lantern ? lanternPosition(lot, depth, cx, cz, lanternAt, Math.min(height - .95, 2.9)) : null;
-  return { shell, height, lantern: lanternWorld };
+  return { shell, height, lantern: lanternWorld, awnings };
 }
 
 function lanternPosition(lot, depth, cx, cz, u, y) {
@@ -485,9 +505,9 @@ function brickLintel(f, m, u, y, width) {
 function sashWindow(f, m, u, y, w, h, glass, brickHeader = false) {
   // Ventana inglesa de guillotina, con marco blanco y dintel de piedra.
   f.panel(m.detail, u, y, .03, w, h, glass);
-  f.box(m.detail, u - w / 2, y - .02, .05, .08, h + .04, .08, 'whiteTrim', NO_BACK);
-  f.box(m.detail, u + w / 2, y - .02, .05, .08, h + .04, .08, 'whiteTrim', NO_BACK);
-  f.box(m.detail, u, y + h, .05, w + .08, .08, .08, 'whiteTrim', NO_BACK);
+  f.box(m.detail, u - w / 2, y - .02, .05, .08, h + .04, .08, 'whiteTrim', SKIN);
+  f.box(m.detail, u + w / 2, y - .02, .05, .08, h + .04, .08, 'whiteTrim', SKIN);
+  f.box(m.detail, u, y + h, .05, w + .08, .08, .08, 'whiteTrim', SKIN | FACES.bottom);
   f.box(m.detail, u, y - .09, .08, w + .26, .08, .15, 'stoneLight', NO_BACK);
   if (brickHeader) {
     brickLintel(f, m, u, y + h + .078, w + .31);
@@ -498,16 +518,25 @@ function sashWindow(f, m, u, y, w, h, glass, brickHeader = false) {
   for (const k of [.25, .75]) f.panel(m.detail, u, y + h * k, .046, w, .025, 'whiteTrim');
 }
 
-function bayWindow(f, m, u, y, w, h, glass, projection) {
+function bayWindow(f, m, u, y, w, h, glass, projection, room) {
   // Los tres paños de la ventana se apoyan en un basamento con la misma planta achaflanada.
   const inner = w / 2 - Math.min(.48, w * .21), top = y + h;
   const footprint = [[-w / 2, .017], [-inner, projection], [inner, projection], [w / 2, .017]];
   const edge = footprint.map(([x, n], i) => [x + (i < 2 ? -.044 : .044), n + .06]);
   const P = ([x, n], height) => [u + x, height, n];
+  livingRoom(f, m, { u, y, w, h }, room);
   for (let i = 0; i < 3; i++) {
     const a = footprint[i], b = footprint[i + 1], l = edge[i], r = edge[i + 1];
     brickFace(f, m.brick, P(a, SIDEWALK_Y), P(b, SIDEWALK_Y), P(b, y), P(a, y));
-    f.quad(m.detail, P(a, y), P(b, y), P(b, top), P(a, top), glass);
+    // La franja alta conserva el vidrio. El alféizar, continuo a través de los
+    // chaflanes, cierra el espacio entre el salón y el frente de la bahía.
+    f.quad(m.detail, P(a, y + h * .7), P(b, y + h * .7), P(b, top), P(a, top), glass);
+    const sill = [a[0], .017], end = [b[0], .017];
+    if (i === 1) f.quad(m.detail, P(a, y), P(b, y), P(end, y), P(sill, y), 'woodLight');
+    else {
+      const [s, t, e, v] = detailRect('woodLight');
+      f.tri(m.detail, P(a, y), P(b, y), P(i === 0 ? end : sill, y), [s, t, e, t, e, v]);
+    }
     for (const [height, thick, material] of [[y - .063, .078, 'stoneLight'], [y + h * .7, .052, 'whiteTrim'], [top, .09, 'whiteTrim']]) {
       f.quad(m.detail, P(l, height), P(r, height), P(r, height + thick), P(l, height + thick), material);
       f.quad(m.detail, P(l, height + thick), P(r, height + thick), P(b, height + thick), P(a, height + thick), material);
@@ -577,7 +606,13 @@ export function buildEnglishHouse(lot, m) {
   // Ala saliente: su hastial es lo que hace inglesa a la casa.
   const pitchWing = THREE.MathUtils.degToRad(46), riseWing = (wingWidth / 2 + .28) * Math.tan(pitchWing);
   const wl = wingU - wingWidth / 2, wr = wingU + wingWidth / 2;
-  brickFace(f, m.brick, [wl, 0, project], [wr, 0, project], [wr, height, project], [wl, height, project]);
+  const bayW = Math.min(wingWidth - .7, 2.9), bay = { u: wingU, y: .92, w: bayW, h: 1.82 };
+  aroundWindow(bay, wl, wr, 0, height, (l, r, b, t) => {
+    const left = (l - wl) / RED_BRICK_METERS, right = (r - wl) / RED_BRICK_METERS;
+    const low = b / RED_BRICK_METERS, high = t / RED_BRICK_METERS;
+    f.quadUV(m.brick, [l, b, project], [r, b, project], [r, t, project], [l, t, project],
+      [left, low, right, low, right, high, left, high]);
+  });
   brickFace(f, m.brick, [wr, 0, project], [wr, 0, 0], [wr, height, 0], [wr, height, project]);
   brickFace(f, m.brick, [wl, 0, 0], [wl, 0, project], [wl, height, project], [wl, height, 0]);
   // Banda de piedra entre pisos y zócalo oscuro: rompen el paño de ladrillo.
@@ -591,14 +626,18 @@ export function buildEnglishHouse(lot, m) {
   // Bay window bajo el hastial y dos ventanas arriba.
   const glassChoices = () => { const x = random(); return x < .24 ? 'glassLit' : x < .4 ? 'glassCurtain' : x < .57 ? 'glassDark' : 'glassSky'; };
   const brickHeader = (lot.seed & 3) !== 0;
-  const bayW = Math.min(wingWidth - .7, 2.9);
   // Ventana en saliente: desde el ala hacia afuera sin salirse del antejardín.
   const bayFrame = facade.frame(lot.face, depth / 2 + project);
-  bayWindow(bayFrame, m, wingU, .92, bayW, 1.82, glassChoices(), Math.min(.68, garden - project - .09));
+  bayWindow(bayFrame, m, bay.u, bay.y, bay.w, bay.h, glassChoices(), Math.min(.68, garden - project - .09),
+    { seed: lot.seed, depth: project - .06, bay: true });
   const upperCount = wingWidth > 3.6 ? 2 : 1;
   for (let i = 0; i < upperCount; i++) {
     const u = wingU + (upperCount === 1 ? 0 : (i - .5) * 1.7);
     sashWindow(bayFrame, m, u, 3.42, 1.05, 1.66, glassChoices(), brickHeader);
+  }
+  if ((lot.seed >>> 7) % 3 !== 0) {
+    const windowU = wingU + (upperCount === 1 ? 0 : (lot.seed % 2 ? -.85 : .85));
+    flowerBox(bayFrame, m, windowU, 3.405, .104, .91);
   }
   // Resto de la fachada: puerta con techito y ventanas de guillotina.
   const restLeft = wingSide > 0 ? -width / 2 : wr, restRight = wingSide > 0 ? wl : width / 2;
@@ -613,7 +652,8 @@ export function buildEnglishHouse(lot, m) {
   f.box(m.detail, doorU, 2.66, .44, 1.8, .1, .95, 'whiteTrim', ALL_FACES);
   f.quadUV(m.clayDark, [doorU - .95, 2.76, .95], [doorU + .95, 2.76, .95], [doorU + .95, 3.28, 0], [doorU - .95, 3.28, 0],
     [0, 0, .95, 0, .95, .54, 0, .54]);
-  for (const side of [-1, 1]) f.box(m.detail, doorU + side * .78, SIDEWALK_Y, .84, .09, 2.56, .09, 'whiteTrim', NO_BACK);
+  doorFittings(f, m.detail, doorU, 1.08, .03, false);
+  porch(f, m, doorU, (lot.seed >>> 2) % 3 !== 0);
   if (restWidth > 3.6) sashWindow(f, m, doorU + wingSide * 1.9, 1.04, 1.1, 1.62, glassChoices(), brickHeader);
   const upper = Math.max(1, Math.floor(restWidth / 2.1));
   for (let i = 0; i < upper; i++) {
@@ -682,8 +722,13 @@ export function buildEnglishHouse(lot, m) {
   y.quad(m.detail, [pathU - .55, .15, 0], [pathU + .55, .15, 0], [pathU + .55, .15, G], [pathU - .55, .15, G], 'stoneLight');
   const hedgeHeight = .72 + random() * .28;
   for (const [a, b] of [[-width / 2, pathU - .75], [pathU + .75, width / 2]]) {
-    if (b - a < .3) continue;
     const mid = (a + b) / 2, len = b - a;
+    if (len < .3) {
+      // En los solares estrechos solo cabe el machón que recibe la bisagra.
+      y.box(m.brick, mid, .12, -.1, len, 1.56, .36, metricBrick, ALL_FACES & ~FACES.bottom);
+      y.box(m.detail, mid, 1.68, -.1, len + .02, .08, .42, 'stoneLight', ALL_FACES & ~FACES.bottom);
+      continue;
+    }
     y.box(m.detail, mid, .1, -.5, len, hedgeHeight, .52, 'hedge', ALL_FACES & ~FACES.bottom);
     y.box(m.brick, mid, .12, -.1, len, .52, .24, metricBrick, ALL_FACES & ~FACES.bottom);
     y.box(m.detail, mid, .64, -.1, len + .02, .07, .3, 'stoneLight', ALL_FACES & ~FACES.bottom);
@@ -699,9 +744,7 @@ export function buildEnglishHouse(lot, m) {
       y.box(m.detail, u, 1.68, -.1, .42, .08, .42, 'stoneLight', ALL_FACES & ~FACES.bottom);
     }
   }
-  // Reja de la entrada, entreabierta.
-  for (let k = .1; k < .9; k += .14) y.panel(m.detail, pathU - .75 + k * 1.5, .16, -.08, .024, 1.4, 'iron');
-  y.box(m.detail, pathU, 1.5, -.08, 1.5, .04, .04, 'iron', SKIN | FACES.top);
+  courtyardGate(y, m, pathU, lot);
   yard.finish(shell.base, { name: 'Antejardín', castShadow: false, visualOnly: [m.brick] });
   return { shell, height };
 }

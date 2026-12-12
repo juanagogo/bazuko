@@ -2,6 +2,17 @@
 // +X local es el frente, +Z el lado del pasajero. La normal apunta del obstáculo al carro.
 const limitar = (n, max) => Math.max(-max, Math.min(max, n));
 export const MIN_ABOLLADURA = 1.8; // m/s de entrada normal. Apoyarse contra una pared no cuenta.
+export const UMBRAL_FRENADA = 4;
+
+// Un roce conserva la velocidad tangente. El otro conductor también frena:
+// como máximo absorbe su mitad del impulso, de modo que un alcance por detrás
+// nunca reste velocidad al carro de adelante.
+export function impulsoNormal(entrada, relativa, avance, restitucion = .2) {
+  if (!(relativa > 1e-8)) return 0;
+  const impulso = entrada * (1 + restitucion * Math.min(1, entrada / relativa));
+  const cedido = entrada >= UMBRAL_FRENADA ? Math.min(Math.max(0, avance), impulso / 2) : 0;
+  return impulso - cedido;
+}
 
 // Tramo de apoyo de una caja proyectado en la tangente. Con las caras casi paralelas lo va
 // cerrando hacia la esquina: una diferencia de un milímetro no debe mover el golpe un metro.
@@ -51,6 +62,26 @@ function inverso(otro, punto, centro = otro.position) {
   };
 }
 
+// El vecino debe frenar antes del subpaso siguiente, incluso si falta dibujar
+// el cuadro que le comunicará el golpe al conductor.
+export function frenarTrafico(sistema, punto, rapidez) {
+  const { otro, nx, nz } = punto;
+  if (rapidez < UMBRAL_FRENADA || !otro || otro === sistema.car || otro._disposed || punto.frenado) return;
+  const conductor = sistema.game.traffic?.vehicles?.find(v => v.car === otro);
+  if (!conductor) return;
+  punto.frenado = true;
+  conductor.impactStop = true;
+  conductor.impactWait = Math.max(conductor.impactWait ?? 0, .65 + Math.min(1, rapidez / 13) * 1.4);
+  const h = otro.group.rotation.y;
+  const deFrente = nx * Math.cos(h) - nz * Math.sin(h);
+  if (deFrente > 0 && conductor.speed > 0) {
+    const resto = Math.max(0, 1 - deFrente * deFrente);
+    conductor.speed *= resto;
+    const v = sistema.traficoCercano?.porCarro.get(otro);
+    if (v) { v.x *= resto; v.z *= resto; }
+  }
+}
+
 /** Reparte un solo choque aunque la esquina tenga dos caras. No hay daño nuevo por cada paso del motor. */
 export function registrarImpacto(sistema, punto, rapidez) {
   if (!punto || rapidez < MIN_ABOLLADURA || !Number.isFinite(rapidez)) return;
@@ -60,23 +91,9 @@ export function registrarImpacto(sistema, punto, rapidez) {
   // mundo permite mirar el golpe desde atrás, de lado o de frente.
   sistema.impulsoVista = { nx, nz, t: 0, fuerza: severity * severity };
   car?.recibirChoque?.(punto, severity);
-  if (otro?.recibirChoque && otro !== car && !otro._disposed) {
-    otro.recibirChoque(punto.opuesto ?? inverso(otro, punto), severity);
-    const conductor = game.traffic?.vehicles?.find(v => v.car === otro);
-    if (conductor && rapidez >= 4) {
-      conductor.impactStop = true;
-      conductor.impactWait = Math.max(conductor.impactWait ?? 0, .65 + severity * 1.4);
-      // El tráfico sigue su carril. Si venía hacia nosotros, pierde en el
-      // contacto la componente de avance que lo haría seguir empujando.
-      const h = otro.group.rotation.y;
-      const deFrente = nx * Math.cos(h) - nz * Math.sin(h);
-      if (deFrente > 0 && conductor.speed > 0) {
-        const resto = Math.max(0, 1 - deFrente * deFrente);
-        conductor.speed *= resto;
-        const v = sistema.traficoCercano?.porCarro.get(otro);
-        if (v) { v.x *= resto; v.z *= resto; }
-      }
-    }
+  if (otro && otro !== car && !otro._disposed) {
+    otro.recibirChoque?.(punto.opuesto ?? inverso(otro, punto), severity);
+    frenarTrafico(sistema, punto, rapidez);
   }
   game.rastrosChoque?.emitir(car, punto, severity);
   game.audio?.playCarImpact?.(severity, !!otro);

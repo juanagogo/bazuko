@@ -17,11 +17,14 @@ import { streetCaneContactY } from '../character/streetCane.js';
 import { BENCH_EXIT, benchPush, HAND_ON_FLOOR } from '../character/stances.js';
 import { WEAPONS } from '../data/weapons.js';
 import { canReachCombatTarget, resolveCombatWalk } from '../systems/CombatGeometry.js';
+import { pasoDeRespuesta, seInterponeAlguien } from '../systems/DefensaPeaton.js';
+import { enRecorrido, prepararPuno, resolverPuno } from '../systems/TrayectoriaPuno.js';
 import { ATTACK_ENERGY, PUNCH_RANGE_EPSILON } from '../systems/MeleeCombat.js';
 import { canGreet } from '../systems/StreetVoices.js';
 import { acabarFrase, empezarFrase } from '../ui/frases.js';
 import { esElJugador, vocesDelJuego } from '../systems/voces/acceso.js';
 import { CONVERSATION_FLOOR_GAP, onSidewalk } from './npc/conversationSpace.js';
+import { sightClear } from './npc/room.js';
 import { sideStepRoom } from './npc/steering.js';
 import { seededRandom } from './npc/mind.js';
 
@@ -169,6 +172,7 @@ const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _conversationEye = new THREE.Vector3();
+const REVERSE_STEP = { guardBacking: true };
 // Conversando: a qué distancia da por llegado a su sitio, qué tan rápido se voltea hacia el otro y hasta dónde gira
 // la cabeza para mirarlo (más que al jugador: a quien le hablan lo miran de frente).
 const TALK = { arrive: .08, turn: 4, lookMax: 1.25 };
@@ -499,6 +503,7 @@ export class Npc {
   _fleeFrom(origin) {
     if (this._disposed || this.isDead) return;
     this._clearCounterAttack();
+    this.mind?.encounter?.interrupt();
     this.talk?.leave?.();
     this.fleeTimer = 8;
     this.target = null;
@@ -559,6 +564,7 @@ export class Npc {
       if (this._fleeRouted) this._fleeAlongRoute(dt);
       else if (!this.mind?.fleeSmart()) this._fleeStraight(dt); // con mente huye por la red, lejos de la amenaza
       if (this.fleeTimer <= 0 && this._fleeRouted) this._endFleeRoute();
+      if (this.fleeTimer <= 0) this.mind?.aware?.finishFlight();
       this.root.rotation.y += wrapAngle(Math.atan2(this.fleeDir.x, this.fleeDir.z) - this.root.rotation.y) * Math.min(1, dt * 10);
       return;
     }
@@ -927,7 +933,6 @@ export class Npc {
   _stayAtSpot(dt) {
     const fijo = this.fijo;
     if (!fijo.out) {
-      this.root.rotation.y += wrapAngle(fijo.facing - this.root.rotation.y) * Math.min(1, dt * CONDUCT.turn);
       if (fijo.alternas && (fijo.nextPose -= dt) <= 0) {
         fijo.nextPose = CONDUCT.alternateMin + this.idleRandom() * CONDUCT.alternateExtra;
         const was = this.stance;
@@ -938,6 +943,8 @@ export class Npc {
           other.fijo.nextPose = Math.min(other.fijo.nextPose, PAIR_REPLY + this.idleRandom() * PAIR_REPLY);
         }
       }
+      const facing = fijo.espera?.(this) ?? fijo.facing;
+      this.root.rotation.y += wrapAngle(facing - this.root.rotation.y) * Math.min(1, dt * CONDUCT.turn);
       return true;
     }
     if (this.target) return false;
@@ -1018,7 +1025,18 @@ export class Npc {
     if (talk?.ready && !(this._raining && person.paraguas !== null && !sheltered)) return talk.stance ?? null;
     if (this._raining && !this.isVendor && !sheltered) {
       if (person.paraguas !== null) return 'paraguas';
-      if (this.moving || this.fijo) return this._rainReaction() ?? this.stance;
+      const rain = (this.moving || this.fijo) && this._rainReaction();
+      if (rain) return rain;
+    }
+    if (this.mind?.startledUntil > this.mind?.system?.time) return null;
+    const reaction = this.mind?.aware?.posture?.();
+    if (reaction) return reaction;
+    const crossing = this.mind?.crossing;
+    if (crossing?.state === 1 && crossing.waited > 1.2 && !this.moving) {
+      return this.style?.carry || this.mind.temper.impatience < .6 ? 'cambiar-peso' : 'brazos-cruzados';
+    }
+    if (this.stance === 'celular' || this.stance === 'telefono') {
+      if (crossing?.state || crossing?.approach || this.mind?.asideLeft > 0 || this.mind?.aware?.level >= 2) return null;
     }
     return this.stance;
   }
@@ -1086,7 +1104,9 @@ export class Npc {
     }
     if (this._noseCooldown > 0) this._noseCooldown -= dt;
     else if ((ctx.hygiene ?? 100) < CONDUCT.noseHygiene && this._playerDist < CONDUCT.noseRange
-      && !this.koState && this.fleeTimer <= 0 && !LOW_STANCES.has(this.stance)) {
+      && !this.koState && this.fleeTimer <= 0 && !LOW_STANCES.has(this.stance)
+      && Math.abs(this.position.y - ctx.player.y) < 1.2
+      && sightClear(this.collisions, this.position.y, this.position.x, this.position.z, ctx.player.x, ctx.player.z)) {
       this._noseTimer = 2 + this.idleRandom() * 2;
       this._noseCooldown = this._noseTimer + 6 + this.idleRandom() * 8;
       // Con mal olor, el peatón huye corriendo de la peste
@@ -1111,7 +1131,12 @@ export class Npc {
       return Math.max(-TALK.lookMax, Math.min(TALK.lookMax, toPartner));
     }
     if (!ctx.player || !(this._playerDist < CONDUCT.glance)) return 0;
-    const angle = wrapAngle(Math.atan2(ctx.player.x - this.position.x, ctx.player.z - this.position.z) - this.root.rotation.y);
+    if (this.mind?.encounter) return 0; // el turno de atención ya decidió a quién mirar y hasta cuándo
+    return this._angleToPlayer(ctx.player);
+  }
+
+  _angleToPlayer(player) {
+    const angle = wrapAngle(Math.atan2(player.x - this.position.x, player.z - this.position.z) - this.root.rotation.y);
     if (Math.abs(angle) > CONDUCT.glanceBehind) return 0;
     return Math.max(-CONDUCT.glanceMax, Math.min(CONDUCT.glanceMax, angle));
   }
@@ -1270,16 +1295,28 @@ export class Npc {
     // Recién cambiado de modelo se anima ya: un cuadro con el modelo nuevo en su pose de reposo se ve como un destello.
     if (interval && this.animAcc < interval && !this._poseStale) return;
     const talk = this.talk, partner = talk?.partner;
-    const canAttend = this.poseParams?.look == null && !this.koState && this.fleeTimer <= 0 && !this.action
-      && !NO_GLANCE.has(stance) && !LOW_STANCES.has(stance);
+    const canLook = this.poseParams?.look == null && !this.koState && this.fleeTimer <= 0 && !this.action && !NO_GLANCE.has(stance);
+    const canAttend = canLook && !LOW_STANCES.has(stance);
     const attention = canAttend && talk?.attention;
     const attending = canAttend && !talk?.yielding && talk?.ready && partner?.talk?.ready && partner.talk.partner === this;
+    const encounter = canLook && !talk && this.mind?.encounter;
+    const other = encounter && encounter.target();
+    const wave = other && encounter.wave();
     let conversationEye = null;
     if (attention) {
       const { x, y, z } = attention.position;
       conversationEye = attention.character?.eyePosition?.(_conversationEye) ?? _conversationEye.set(x, y + 1.55, z);
     } else if (attending) conversationEye = partner.character?.eyePosition?.(_conversationEye) ?? null;
-    const look = this.isDead ? 0 : this.poseParams?.look ?? (stance === 'mirar-surtido' ? 0 : this.mind?.gaze(stance) ?? this._glanceAt(ctx, stance));
+    else if (other && !wave) {
+      const { x, y, z } = other.position;
+      const height = encounter.kind === 'gracias' ? 1.15 : 1.55;
+      conversationEye = other.character?.eyePosition?.(_conversationEye) ?? _conversationEye.set(x, y + height, z);
+    }
+    const look = wave ? this._angleToPlayer(other.position) : this.isDead ? 0 : this.poseParams?.look ??
+      (stance === 'mirar-surtido' ? 0 : this.mind?.gaze(stance) ?? this._glanceAt(ctx, stance));
+    if (canLook && !look && !other && !talk && this.fijo?.foco && !this.fijo.out && !this.mind?.busy()) {
+      conversationEye = this.fijo.foco;
+    }
     // La velocidad va en metros del modelo: con la talla cambia el largo del paso, no se patina.
     const scale = REALISTIC_SCALE * (this.look?.real?.talla?.alto ?? 1);
     this.character.update(Math.min(this.animAcc, 0.2), {
@@ -1290,14 +1327,16 @@ export class Npc {
       caneYaw: this.root.rotation.y,
       bench: this._bench,
       pedestrianMotion: measureStep ? sample : null,
+      movement: this._counter?.apoyo ?? (this.moving && this.mind?.aware?.backing ? REVERSE_STEP : undefined),
       ...this.poseParams,
-      state: this.state, action: this.action, actionProgress: this.actionProgress,
+      state: this.state, action: wave ? 'saludo' : this.action, actionProgress: this.actionProgress,
       troncoDirigido: this.hitLean.active,
       attack: this._counterPose ?? this.poseParams?.attack,
       combatGuard: this._counter?.phase === 'warning' || this._counter?.phase === 'wait' || !!this.poseParams?.combatGuard,
       look: conversationEye ? 0 : look,
       conversationEye,
-      conversationNod: attending ? talk.nod : 0,
+      speaking: this._bubbleTimer > 0 && !!this._bubbleEl,
+      conversationNod: attending ? talk.nod : other && !wave ? encounter.nod(this.mind.system.time) : 0,
       // Caer sigue a la misma mezcla que acuesta el cuerpo.
       stance,
       style: this.poseParams?.style ?? this.style,
@@ -1385,6 +1424,7 @@ export class Npc {
     resolveCombatWalk({ from: p, to: this._nextPosition, groundHeight: this.groundHeight, isWalkable: this.isWalkable,
       getWaterInfo: this.getWaterInfo, collisions }, p);
     counter.stepSpeed = Math.hypot(p.x - x, p.z - z) / dt;
+    counter.recorrido = (counter.recorrido || 0) + counter.stepSpeed * dt;
   }
 
   _updateCounterAttack(dt) {
@@ -1400,11 +1440,8 @@ export class Npc {
       if (counter.weapon === 'cuchillo' && !this.character) return true;
       counter.phase = 'warning';
       if (counter.weapon === 'punos') {
-        const dx = attacker.position.x - this.position.x, dz = attacker.position.z - this.position.z;
-        const d = Math.hypot(dx, dz);
-        if (d > 1.12 && d <= COUNTER_REACH + NPC_COMBAT.counterStep) {
-          counter.step = { t: 0, x: dx / d, z: dz / d, length: Math.min(d - 1.12, NPC_COMBAT.counterStep) };
-        }
+        counter.step = pasoDeRespuesta(this, attacker, COUNTER_REACH, NPC_COMBAT.counterStep);
+        counter.apoyo = { avisoPuno: 0, guardWeight: 0, guardSide: counter.step?.lateral ?? 0 };
       }
       if (counter.weapon === 'cuchillo') this.character?.setWeapon?.('cuchillo');
       this.say(counter.weapon === 'cuchillo' ? '¡Atrás, tengo cuchillo!' : any(DEFENSE_PHRASES), 2);
@@ -1419,19 +1456,29 @@ export class Npc {
     counter.elapsed += dt;
     if (counter.phase === 'warning') {
       const duration = counter.weapon === 'cuchillo' ? NPC_COMBAT.knifeWarning : NPC_COMBAT.counterWarning;
+      if (counter.apoyo) counter.apoyo.guardWeight = counter.apoyo.avisoPuno = smooth(Math.min(1, counter.elapsed / duration));
       if (counter.elapsed < duration) return true;
+      // Si no encontró sitio, no amaga a través de otra persona.
+      if (counter.apoyo && !counter.step && !this._canCounterHit(attacker, counter.weapon)) {
+        counter.resultado = 'fuera';
+        this._clearCounterAttack(); return false;
+      }
       counter.elapsed -= duration;
       counter.phase = 'windup';
       this._counterPose = { weapon: counter.weapon, step: 0, phase: 'windup', progress: 0,
         timing: { windup: NPC_COMBAT.counterWindup, active: NPC_COMBAT.counterActive, recovery: NPC_COMBAT.counterRecovery } };
     }
-    if (counter.phase === 'windup' && counter.weapon === 'punos' && counter.elapsed < NPC_COMBAT.counterWindup) {
-      // Puede haber levantado los brazos o salido de alcance durante el aviso.
-      apuntarPuno(this._counterPose, this.position, this._canCounterHit(attacker, counter.weapon) ? attacker : null);
+    if (counter.phase === 'windup' && counter.apoyo) {
+      const t = counter.elapsed / NPC_COMBAT.counterWindup;
+      counter.apoyo.guardWeight = counter.apoyo.avisoPuno = 1 - smooth(Math.min(1, t / .62));
+      this._counterPose.pasoDado = Math.min(1, (counter.recorrido || 0) / .25);
+      if (t < 1) prepararPuno(this._counterPose, this, this._canCounterHit(attacker, counter.weapon) ? attacker : null,
+        this.collisions ?? attacker._lastCollisions, t);
     }
     if (counter.phase === 'windup' && counter.elapsed >= NPC_COMBAT.counterWindup) {
       counter.phase = 'active'; counter.elapsed -= NPC_COMBAT.counterWindup;
       counter.resultado = this._counterContact(counter);
+      if (counter.apoyo) resolverPuno(this._counterPose, this, attacker, counter.resultado, this.collisions ?? attacker._lastCollisions);
     }
     if (counter.phase === 'active' && counter.elapsed >= NPC_COMBAT.counterActive) {
       counter.phase = 'recovery'; counter.elapsed -= NPC_COMBAT.counterActive;
@@ -1450,6 +1497,8 @@ export class Npc {
     const dx = player.position.x - this.position.x, dz = player.position.z - this.position.z;
     const distance = Math.hypot(dx, dz), yaw = this.root.rotation.y;
     if (distance > 1e-6 && (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / distance < WEAPONS[weapon].arc) return false;
+    if (weapon === 'punos' && (distance > COUNTER_REACH || !enRecorrido(this._counterPose, dx, dz)
+      || seInterponeAlguien(this, player))) return false;
     return canReachCombatTarget({ from: this.position, to: player.position, physicalContact: true,
       collisions: this.collisions ?? player._lastCollisions, getWaterInfo: this.getWaterInfo,
       maxDistance: weapon === 'punos' ? COUNTER_REACH : WEAPONS[weapon].range,
@@ -1944,6 +1993,7 @@ export class Npc {
 
   _updateSpeech(dt, ctx) {
     if (!ctx.player || this._bubbleEl || !canGreet(this)) return;
+    if (this.mind?.encounter) return this.mind.encounter.greet();
     const now = performance.now();
 
     if (this._playerDist < 2.8 && (now - this._lastSpokenTime > 14000)) {

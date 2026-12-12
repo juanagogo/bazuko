@@ -18,6 +18,7 @@ export class ConversationGaze {
     this.beforeNeck = new Quaternion();
     this.active = false;
     this.yaw = this.pitch = 0;
+    this.eyeYaw = this.eyePitch = 0;
   }
 
   eyePosition(target) { return this.head.localToWorld(target.copy(this.eye)); }
@@ -30,6 +31,7 @@ export class ConversationGaze {
   }
 
   update(dt, target, enabled, nod = 0) {
+    this.eyeYaw = this.eyePitch = 0;
     if (!enabled) { this.pitch = this.yaw = 0; return; }
     if (!target && !this.pitch && !this.yaw) return;
 
@@ -45,6 +47,8 @@ export class ConversationGaze {
         yaw = MathUtils.clamp(Math.atan2(Math.sin(turn), Math.cos(turn)) * .86, -56 * DEG, 56 * DEG);
         const inclination = Math.asin(MathUtils.clamp(_forward.y, -1, 1));
         const error = inclination - Math.atan2(target.y - _eye.y, flat);
+        this.eyeYaw = Math.atan2(Math.sin(turn), Math.cos(turn));
+        this.eyePitch = error;
         // Conserva parte del gesto y espera a que el interlocutor entre en el campo de la cara.
         pitch = MathUtils.clamp(error * .86 + nod, -30 * DEG, 24 * DEG) * MathUtils.smoothstep(Math.cos(turn), 0, .6);
       }
@@ -54,6 +58,10 @@ export class ConversationGaze {
     this.pitch += (pitch - this.pitch) * blend;
     if (Math.abs(this.yaw) < .002) this.yaw = 0;
     if (Math.abs(this.pitch) < .002) this.pitch = 0;
+    if (target) {
+      this.eyeYaw -= this.yaw;
+      this.eyePitch -= this.pitch;
+    }
     if (!this.yaw && !this.pitch) return;
 
     // La inclinación sigue el eje lateral de la cara: la cabeza ya puede venir girada por el clip.

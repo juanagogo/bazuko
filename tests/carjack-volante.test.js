@@ -93,7 +93,9 @@ test('con mando la Y del aviso se lee LB+B, el botón que roba, y el velocímetr
   const source = readFileSync(new URL('../src/ui/TableroCarro.js', import.meta.url), 'utf8');
   const hud = source.match(/hud\.innerHTML = `([^`]*)`/)[1];
   const kbds = hud.match(/<kbd[^>]*>/g);
-  assert.equal(kbds.length, 9);
+  assert.equal(kbds.length, 11);
+  assert.match(hud, /data-k="Shift">Shift<\/kbd> mirar atrás/);
+  assert.match(hud, /data-k="V">V<\/kbd> vista/);
   assert.match(hud, /data-k="G">G<\/kbd> pitar/);
   // Con mando, `body.mando kbd:not([data-k])` se esconde: cada tecla lleva su data-k.
   for (const kbd of kbds) assert.match(kbd, /data-k="/);

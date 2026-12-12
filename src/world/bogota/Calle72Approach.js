@@ -20,7 +20,7 @@ export function calle72DestinationBarrier(collisions) {
       new Vector3(east, 2, to + PLAYER_RADIUS)));
   }
   const ray = new Ray(), hit = new Vector3();
-  // El mapa también tiene un hito elevado. Solo el POI de pasajes recibe la restricción, incluido su guardado antiguo.
+  // Solo se guía por la cebra a quien marca el lector, incluso al restaurar una partida.
   return (goal, from) => {
     if (goal.name !== STOP.name || goal.x !== 77 || goal.z !== STOP.z) return null;
     // Quien ya quedó en la calzada al cargar o apartarse puede salir hacia el borde más próximo.

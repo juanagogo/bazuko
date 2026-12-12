@@ -472,7 +472,7 @@ test('con el celular acostado (568 × 320), dos avisos largos van a la derecha, 
   for (const c of cajas) expect(c.b).toBeLessThanOrEqual(320);
 });
 
-test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubiera cargado en ese tamaño', async ({ page, browser, baseURL }) => {
+test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubiera cargado en ese tamaño', async ({ context, browser, baseURL }) => {
   const textos = REALES.slice(2);
   const medir = (p) => p.evaluate(() => {
     const caja = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
@@ -483,18 +483,22 @@ test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubier
   });
   const recienCargado = async (width, height) => {
     const aparte = await browser.newContext({ baseURL, viewport: { width, height } });
-    const otra = await aparte.newPage();
-    await readyGame(otra);
-    await sinAvisos(otra);
-    await avisar(otra, textos);
-    await dosCuadros(otra);
-    const m = await medir(otra);
-    await aparte.close();
-    return m;
+    try {
+      const otra = await aparte.newPage();
+      await readyGame(otra);
+      await sinAvisos(otra);
+      await avisar(otra, textos);
+      await dosCuadros(otra);
+      return await medir(otra);
+    } finally {
+      await aparte.close();
+    }
   };
   const de320 = await recienCargado(320, 568);
   expect(de320.avisos).toHaveLength(1);
 
+  // La referencia anterior ya se cerró. Mantener una única pestaña de juego.
+  const page = await context.newPage();
   await page.setViewportSize({ width: 1280, height: 800 });
   await readyGame(page);
   await sinAvisos(page);

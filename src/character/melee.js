@@ -79,6 +79,25 @@ const smooth = (x) => x * x * (3 - 2 * x);
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const COCK_AMOUNT = -0.35;
 
+// Metros de recorrido del nudillo y giro extra del tronco tras el cuadro de contacto.
+// El bloqueo desvía el brazo, el roce lo deja seguir de lado y un fallo arrastra el hombro.
+export const SALIDA_PUNO = {
+  golpe:    { avance: -.036, lado: .012, baja: .008, giro:  .02, carga: -.022, codo: -.10 },
+  roce:     { avance: -.018, lado: .142, baja: .048, giro:  .15, carga:  .035, codo: -.03 },
+  justo:    { avance: -.188, lado: .158, baja: .010, giro: -.13, carga: -.095, codo: -.36 },
+  cubierto: { avance: -.119, lado: .078, baja: .024, giro: -.07, carga: -.056, codo: -.25 },
+  pared:    { avance: -.146, lado:    0, baja: .061, giro: -.04, carga: -.084, codo: -.31 },
+  interrumpido: { avance: -.10, lado: .04, baja: .083, giro: -.06, carga: -.07, codo: -.38 },
+  esquiva:  { avance:  .079, lado: .057, baja: .113, giro:  .17, carga:  .104, codo:  .04 },
+  aire:     { avance:  .049, lado: .038, baja: .058, giro:  .08, carga:  .054, codo:  .02 }
+};
+
+export function pesoSalida(attack) {
+  if (attack.phase === 'active') return smooth(clamp01((attack.progress - .23) / .77));
+  if (attack.phase === 'recovery') return 1 - smooth(clamp01(attack.progress / CHAIN_AT));
+  return 0;
+}
+
 /**
  * Qué tan extendido está el golpe: de -0.35 (cargado hacia atrás) a 1 (impacto), 0 en reposo.
  * Sirve para el cuerpo procedural, que no tiene huesos Mixamo.
@@ -177,6 +196,13 @@ export function createMeleeOverlay(bones, frame, fists = null) {
     reset() { cur.fill(0); goal.fill(0); initial.fill(0); attackKey = null; overlay.active = false; },
     apply(dt, attack, clipPunch = false) {
       target(attack);
+      const salida = attack?.weapon === 'punos' && SALIDA_PUNO[attack.resultado];
+      if (salida) {
+        const peso = pesoSalida(attack);
+        goal[TX] += salida.carga * peso;
+        goal[TY] += salida.giro * (attack.desvio || 1) * peso;
+        goal[attackSide(attack) === 'L' ? LF : RF] += salida.codo * peso;
+      }
       // La curva de fase ya suaviza el gesto. Filtrarla otra vez retrasaba el puño
       // y obligaba a saltar a la extensión al comenzar el intervalo de daño.
       const k = attack ? 1 : 1 - Math.exp(-FOLLOW * Math.max(0, dt));

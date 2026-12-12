@@ -480,15 +480,22 @@ export class HUD {
       : 'Busco la orilla para salir');
   }
 
-  setCameraMode(mode) {
+  setCameraMode(mode, cabinAvailable = false) {
     const thirdPerson = mode === 'third-person';
+    const driver = mode === 'driver';
+    document.body.classList.toggle('en-cabina', driver);
+    const current = driver ? 'cabina' : thirdPerson ? 'tercera persona' : 'isométrica';
+    const next = mode === 'isometric' ? 'third-person' : thirdPerson && cabinAvailable ? 'driver' : 'isometric';
+    const label = next === 'driver' ? 'desde la cabina' : next === 'third-person' ? 'en tercera persona' : 'isométrica';
     if (this.cameraButton) {
-      this.cameraButton.dataset.targetView = thirdPerson ? 'isometric' : 'third-person';
-      this.cameraButton.title = `Vista actual: ${thirdPerson ? 'tercera persona' : 'isométrica'}. Clic o V para cambiar.`;
+      this.cameraButton.dataset.targetView = next;
+      this.cameraButton.title = `Vista actual (${current}). Clic o V para cambiar a vista ${label}.`;
       this.cameraButton.setAttribute('aria-pressed', String(thirdPerson));
-      this.cameraButton.setAttribute('aria-label', `Cambiar a vista ${thirdPerson ? 'isométrica' : 'en tercera persona'} (V)`);
+      this.cameraButton.setAttribute('aria-label', `Cambiar a vista ${label} (V)`);
     }
-    if (this.cameraHint) this.cameraHint.textContent = thirdPerson
+    if (this.cameraHint) this.cameraHint.textContent = driver
+      ? 'Mouse o flechas para mirar. Shift para ver atrás. Rueda para acercar.'
+      : thirdPerson
       ? 'Clic: fijar el mouse. Arrastrar o flechas: girar. Rueda: distancia. Esc: soltar.'
       : 'V: cambiar a tercera persona';
   }

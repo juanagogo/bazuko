@@ -13,12 +13,13 @@ import { gaitStage, locomotionBlend, locomotionRate, measureLocomotion, stageRat
 import { bakeGaitFamily, buildGaitSources, resolveGait } from './gaitFamilies.js';
 import { DEFAULT_LOOK, PALETTES } from './look.js';
 import { addHairTone } from './weathering.js';
-import { applyStreetMaterial, createStreetFrame, curlsWithoutCards, GARMENTS, normalizeTonos, shoesWithoutSocks, streetFaceTint, streetMaterialSeed, streetSkinColor } from './streetMaterials.js';
+import { applyStreetMaterial, createStreetFrame, curlsWithoutCards, GARMENTS, isStreetColor, normalizeTonos, shoesWithoutSocks, streetFaceTint, streetMaterialSeed, streetSkinColor } from './streetMaterials.js';
 import { CIVIL_SHOE_PROFILES, CIVIL_TEXTILES } from './civilianFinish.js';
 import { curlVolume } from './curls.js';
 import { workwearStyle } from './workwear.js';
 import { RECYCLER_VEST_PROFILE } from './recyclerVest.js';
 import { createCarrySack } from './carrySack.js';
+import { seatDriver } from './DriverPose.js';
 import { CaneMotion } from './CaneMotion.js';
 import { attachAccessories, attachStreetProps, attachWeapon, FAR_ACCESSORIES, findBone, isStreetProp, placeInHold, swayStreetProps } from './props.js';
 import { garmentAllowed, normalizeTalla } from './archetypes.js';
@@ -31,6 +32,7 @@ import { ActionPose } from './ActionPose.js';
 import { buildCombatClips, CombatPose } from './CombatClips.js';
 import { createWeaponGrip } from './WeaponGrip.js';
 import { ConversationGaze } from './ConversationGaze.js';
+import { FacialMotion } from './FacialMotion.js';
 import { BicyclePose, bicycleGrips } from './bicyclePose.js';
 import { airborneStrideRate, nextFootfall } from './jumpMotion.js';
 import { BodyLanguage } from './BodyLanguage.js';
@@ -131,6 +133,7 @@ export function normalizeReal(catalog, raw = {}) {
   const tonos = normalizeTonos(r.tonos);
   if (tonos) r.tonos = tonos;
   else delete r.tonos;
+  if (r.calzado !== 'zapatos' || !isStreetColor(r.tonoCalzado)) delete r.tonoCalzado;
   return r;
 }
 
@@ -399,7 +402,8 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   if (bodyMesh) {
     streetSkinColor(look.piel, body.id, bodyMesh.material.color);
     applyStreetMaterial(bodyMesh.material, bodyMesh, {
-      ...streetOptions, kind: 'skin', faceTint: streetFaceTint(body.id),
+      ...streetOptions, kind: 'skin', bodyId: body.id, faceTint: streetFaceTint(body.id),
+      beardTone: real.barba === 'descuidada' ? hairTone : null,
       // Sombra de barba: a quien se afeita se le nota más cuanto más tiempo lleva en la calle.
       stubble: real.sexo === 'hombre' ? (real.barba === 'ninguna' ? .32 + wear * .19 : .3 + wear * .1) : 0,
       brows: useLod ? new THREE.Vector4(hairTone.r, hairTone.g, hairTone.b, .8) : null
@@ -435,7 +439,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
           textiles: civilian ? CIVIL_TEXTILES[real.ropa] : null, workwear, recyclerVest
         } : null),
         ...(p.cat === 'calzado' && !uniform ? {
-          leather: real.calzado === 'zapatos', shoeTone: real.tonos?.calzado,
+          leather: real.calzado === 'zapatos', shoeTone: real.tonos?.calzado ?? real.tonoCalzado,
           shoeFinish: civilian ? CIVIL_SHOE_PROFILES[real.calzado] : null
         } : null),
         ...(p.cat === 'pelo' && curls ? { curl: 1, curlRelief: curlRelief ? 1 : 0 } : null)
@@ -465,7 +469,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   });
   root.traverse(mesh => {
     if (mesh.isSkinnedMesh && /(?:low-poly|eyes?)(?:_|\.|$)/i.test(mesh.name) && !/eyebrow|eyelash/i.test(mesh.name)) {
-      applyStreetMaterial(mesh.material, mesh, { ...streetOptions, kind: 'eyes' });
+      applyStreetMaterial(mesh.material, mesh, { ...streetOptions, kind: 'eyes', iris: PALETTES.ojos[look.ojos] ?? PALETTES.ojos[0] });
     }
   });
   const mochila = !useLod && !!look.accesorios?.includes('mochila');
@@ -485,7 +489,10 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
   // Lo que carga la gente de la calle: de lejos solo lo que se nota.
   const streetProps = attachStreetProps(root, bones, (real.accesorios ?? []).filter((item) => !useLod || FAR_ACCESSORIES.has(item.id)), stanceLibrary?.holds, real.sexo);
   const cane = caneGrip(streetProps, stanceLibrary?.holds);
-  if (bodyMesh) hideCovered(bodyMesh, bodyGltf.scene.getObjectByName(bodyMesh.name)?.geometry.index ?? bodyMesh.geometry.index, hidden, !!useLod);
+  const bodySource = bodyMesh && (bodyGltf.scene.getObjectByName(bodyMesh.name)?.geometry ?? bodyMesh.geometry);
+  if (bodyMesh) hideCovered(bodyMesh, bodySource.index, hidden, !!useLod);
+  const ownedGeometries = bodyMesh ? [bodyMesh.geometry] : [];
+  const face = !lod && bodyMesh ? FacialMotion.create(root, bodyMesh, bodySource, ownedGeometries, seed, streetOptions.frame.miradaIris) : null;
 
   let clips = sourceClips;
   if (isMixamoProfile(profile.id)) {
@@ -539,7 +546,7 @@ function buildInstance(resources, look, lod, profile, acabadoCivil, costalJugado
     : hipBone && clips.walk?.userData.gait ? createGaitGroundContact(root, hipBone, soles) : null;
   const bodyLanguage = stanceLibrary ? new BodyLanguage(bones, stanceLibrary, { lod, seed, lean: clips.walk?.userData.lean ?? 0 }) : null;
   // Cada uno empieza en otro punto del paso: dos que salen juntos no marchan al compás. El banco de revisión empieza siempre en su primer cuadro.
-  return { root, bones, mixer, actions, real, bodySource: bodyGltf.scene, holds: stanceLibrary?.holds ?? null, streetProps, cane, accessories, carrySack, secondaryMotion, actionPose, combatClips, conversationGaze, bicyclePose, groundContact, hipBlend, bodyLanguage, swaying: streetProps.filter((mesh) => mesh.userData.sway), playback: {}, phase: mixamoPreview ? 0 : seed % 1, runShare: 0, ownedGeometries: bodyMesh ? [bodyMesh.geometry] : [] };
+  return { root, bones, mixer, actions, real, face, ownedGeometries, hygieneDirt: streetOptions.frame.hygieneDirt, bodySource: bodyGltf.scene, holds: stanceLibrary?.holds ?? null, streetProps, cane, accessories, carrySack, secondaryMotion, actionPose, combatClips, conversationGaze, bicyclePose, groundContact, hipBlend, bodyLanguage, swaying: streetProps.filter((mesh) => mesh.userData.sway), playback: {}, phase: mixamoPreview ? 0 : seed % 1, runShare: 0 };
 }
 
 /** Bastón en la mano: al andar apoya en el piso y al correr se agarra por la mitad; el peso cambia sin saltos. */
@@ -585,6 +592,7 @@ export function writeMotion(inst, weights, state) {
 
 export function disposeRealisticInstance(instance) {
   if (!instance || instance.disposed) return;
+  instance.driverPose?.leave();
   instance.disposed = true;
   instance.weaponGrip?.restore();
   instance.groundContact?.restore();
@@ -665,6 +673,7 @@ export async function createRealisticCharacter(look = {}, {
     const resources = await loadInstanceResources(catalog, l, lod, profile, gait);
     const next = buildVisual(() => buildInstance(resources, l, lod, profile, acabadoCivil, costalJugador, poseBicicleta));
     if (my !== token || disposed) { disposeRealisticInstance(next); return; }
+    if (inst) next.hygieneDirt.value = inst.hygieneDirt.value;
     disposeRealisticInstance(inst);
     inst = next;
     look = l;
@@ -762,6 +771,21 @@ export async function createRealisticCharacter(look = {}, {
     },
     /** Al cambiar de modelo, la postura que se esté pidiendo entra sin transición. */
     snapPose() { inst?.bodyLanguage?.snap(); },
+    drivePose(seat, car, dt, speed, impact) {
+      if (!inst) return false;
+      if (inst.driverPose?.seat !== seat) {
+        inst.driverPose?.leave();
+        inst.driverPose = seatDriver(inst, seat, car, group.scale);
+      }
+      if (!inst.driverPose) return false;
+      inst.driverPose.update(dt, car, speed, impact);
+      return true;
+    },
+    leaveDriver(seat = null) {
+      if (!inst?.driverPose || (seat && inst.driverPose.seat !== seat)) return;
+      inst.driverPose.leave();
+      inst.driverPose = null;
+    },
     fitBicycle(bike) {
       if (!inst?.bicyclePose) return;
       inst.weaponGrip?.restore();
@@ -786,8 +810,9 @@ export async function createRealisticCharacter(look = {}, {
       if (inst.cigarette) inst.cigarette.object.visible = false;
       if (inst.basucoProps) inst.basucoProps.pipe.object.visible = inst.basucoProps.lighter.object.visible = false;
     },
-    update(dt, { speed = 0, running = false, action = null, load = 0, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, startle = 0, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, bench = null, pedestrianMotion = null } = {}) {
+    update(dt, { speed = 0, running = false, action = null, load = 0, dirt, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, startle = 0, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, speaking = false, bench = null, pedestrianMotion = null } = {}) {
       if (!inst) return;
+      if (Number.isFinite(dirt)) inst.hygieneDirt.value = THREE.MathUtils.clamp(dirt, 0, 1);
       const a = inst.actions;
       const sourceCadence = isMixamoProfile(profile.id) && movement.previewCadence === 'source';
       const detached = movement.swimming || movement.grounded === false;
@@ -935,6 +960,8 @@ export async function createRealisticCharacter(look = {}, {
       if (contact) ajustarNudillos(inst.actionPose, attack, contact);
       if (inst.weapon?.object.visible) inst.weaponGrip?.apply();
       inst.conversationGaze?.update(dt, conversationEye, !(ko || rising || running || attack || smoke || pipeAllowed || point || action || handsBlocked), conversationNod);
+      inst.face?.update(dt, inst.conversationGaze, glance, action === 'dormir' || stance === 'dormido' || ko > .42,
+        startle, poseHit && (actionProgress ?? 0) < .55, speaking || stance === 'hablar', running, action === 'saludo');
       inst.cigarette?.setGlow(emberGlow(smokeAllowed ? smoke?.puff : null));
       if (pipeAllowed) inst.basucoProps?.update(pipeT);
       inst.accessories?.update();

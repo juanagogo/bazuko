@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { TILE_SIZE } from '../../utils/constants.js';
 import { chainSunField, sunFieldUniforms } from './SunField.js';
+import { TERMINAL, PORTAL_LANES } from './TransitTerminal.js';
 import { d69GroundReflection, followD69Reflections, installD69Projection } from './D69Reflections.js';
 
 const PAVED = new Set(['road', 'busway']);
@@ -197,20 +198,39 @@ uniform float uAsphaltWet;
 uniform float uAsphaltNight;
 float asphaltPolish = 0.;
 float asphaltGrain = .5;
+float asphaltWater = 0.;
+float asphaltSeal = 0.;
 `;
+
+// La avenida al norte de Z=0 no ocupa tiles. La distancia a los carriles se mide a ambos lados
+// de la isla a partir de las mismas franjas donde se pinta la línea de pare.
+const [laneStart, laneEnd] = PORTAL_LANES[1];
+const portalOffset = (laneStart + laneEnd) / 2 - TERMINAL.x, portalHalfLane = (laneEnd - laneStart) / 4;
 
 // Tres escalas: el tramo de cuadra (30 m), la mancha (3 m) y lo que deja el tráfico (huella, aceite y cuneta).
 const COLOR_FRAGMENT = /* glsl */`
 {
   vec2 asphaltAt = vSunFieldPos.xz;
   vec2 asphaltUv = ( asphaltAt + ${(TILE_SIZE / 2).toFixed(1)} ) * uAsphaltMaskScale;
-  // El viaducto, la terminal y el metro comparten este material: arriba y fuera del mapa no hay calles que leer.
+  // El viaducto y el metro comparten este material. La altura separa sus tableros de las calles de abajo.
   float asphaltLow = 1. - smoothstep( .3, .8, vSunFieldPos.y );
   float asphaltOn = asphaltLow * step( 0., asphaltUv.x ) * step( asphaltUv.x, 1. ) * step( 0., asphaltUv.y ) * step( asphaltUv.y, 1. );
   vec4 asphaltMask = mix( vec4( 1., .5, 1., 0. ), texture2D( uAsphaltMask, asphaltUv ), asphaltOn );
+  if ( asphaltAt.y < 0. && asphaltAt.y >= ${TERMINAL.z0.toFixed(1)} && asphaltLow > 0. ) {
+    float portalSide = abs( asphaltAt.x - ${TERMINAL.x.toFixed(1)} );
+    float portalAcross = abs( portalSide - ${portalOffset.toFixed(2)} );
+    float portalLane = abs( portalAcross - ${portalHalfLane.toFixed(2)} );
+    float portalCross = abs( abs( asphaltAt.y - ( ${TERMINAL.z.toFixed(1)} ) ) - 28. );
+    float portalCurb = min( 16. - portalSide, mix( 5., portalSide - 6.05, smoothstep( 2., 3., portalCross ) ) );
+    float portalOn = ( 1. - step( 5.5, portalAcross ) ) * asphaltLow;
+    vec4 portalMask = vec4( portalLane / ${REACH.toFixed(1)}, .6, clamp( portalCurb / ${REACH.toFixed(1)}, 0., 1. ), min( 1., portalCross / ${APPROACH.toFixed(1)} ) );
+    asphaltMask = mix( asphaltMask, portalMask, portalOn * smoothstep( 0., 1., -asphaltAt.y ) );
+    asphaltOn = max( asphaltOn, portalOn );
+  }
   float asphaltBig = texture2D( uSunCloud, asphaltAt * .0061 + .13 ).r;
   float asphaltMid = texture2D( uSunCloud, asphaltAt.yx * .029 + .47 ).g;
-  float asphaltFine = texture2D( uSunCloud, asphaltAt * .13 + .71 ).g;
+  vec2 asphaltDust = texture2D( uSunCloud, asphaltAt * .13 + .71 ).rg;
+  float asphaltFine = asphaltDust.g;
   // Lo fino se apaga con la distancia: en calidad baja, sin suavizado, una raya de medio metro titila.
   vec2 asphaltPixel = fwidth( asphaltAt );
   float asphaltNear = 1. - smoothstep( .3, .9, max( asphaltPixel.x, asphaltPixel.y ) );
@@ -224,11 +244,29 @@ const COLOR_FRAGMENT = /* glsl */`
   // Las huellas se apagan al entrar al cruce; en los metros de antes se frena: más caucho y más aceite.
   float asphaltRun = smoothstep( 0., ${(FADE / APPROACH).toFixed(3)}, asphaltMask.a ) * asphaltNear;
   float asphaltStop = 1. - smoothstep( .2, .8, asphaltMask.a );
-  float asphaltTrack = ( 1. - smoothstep( .15, .48, abs( asphaltLane - .85 ) ) ) * asphaltRun * ( .45 + 1.1 * asphaltMid ) * ( 1. + .4 * asphaltStop );
-  float asphaltOil = ( 1. - smoothstep( .05, .42 + .2 * asphaltStop, asphaltLane ) ) * asphaltRun * mix( smoothstep( .42, .68, asphaltFine * .55 + asphaltMid * .45 ), 1., asphaltStop * .6 ) * ( 1. + .8 * asphaltStop );
+  // El caucho deja una franja lavada con un núcleo pulido más estrecho. La trayectoria
+  // se desplaza unos centímetros y pierde definición al entrar al cruce.
+  float asphaltDrift = ( asphaltMid - .5 ) * .21 + ( asphaltDust.r - .5 ) * .08;
+  float asphaltRut = abs( asphaltLane - .85 + asphaltDrift );
+  float asphaltCore = 1. - smoothstep( .06, .19 + .1 * asphaltFine, asphaltRut );
+  float asphaltTrack = ( .54 * asphaltCore + .64 * ( 1. - smoothstep( .12, .5, asphaltRut ) ) ) * asphaltRun
+    * ( .42 + .86 * asphaltMid + .3 * asphaltFine ) * ( 1. + .3 * asphaltStop );
+  // Con un texel por metro, el centro de algunos carriles cae entre dos muestras de distancia .5.
+  float asphaltOil = ( 1. - smoothstep( .25, .66 + .09 * asphaltStop, asphaltLane ) ) * asphaltRun
+    * smoothstep( .39 - .16 * asphaltStop, .74, asphaltFine * .41 + asphaltMid * .34 + asphaltDust.r * .25 ) * ( 1. + .8 * asphaltStop );
   float asphaltCurb = asphaltMask.b * ${REACH.toFixed(1)} + ( asphaltFine - .5 ) * .7;
   float asphaltGutter = ( 1. - smoothstep( .2, .95 + .7 * asphaltMid, asphaltCurb ) ) * asphaltOn;
-  if ( uAsphaltSlab.x > .5 ) {
+  // El agua alcanza antes las rodadas y las cunetas. Las manchas no siguen el repetido del mapa mineral.
+  asphaltWater = uAsphaltWet * clamp( .24 + .76 * asphaltDust.r + .28 * asphaltFine + .26 * asphaltTrack + .2 * asphaltGutter, 0., 1. );
+  if ( uAsphaltSlab.x < -.5 ) {
+    // En el empedrado el polvo, la humedad y el rodamiento cruzan las hiladas. Su escala
+    // en metros rompe el repetido de 2,6 m sin desalinear el relieve y el color de los cantos.
+    float stoneAge = smoothstep( .25, .74, .46 * asphaltMid + .34 * asphaltDust.r + .2 * asphaltBig );
+    vec3 stoneDust = mix( vec3( 1.12, 1.07, .97 ), vec3( .73, .76, .79 ), stoneAge );
+    stoneDust *= 1. - .24 * asphaltGutter - .11 * min( asphaltTrack, 1. );
+    diffuseColor.rgb *= stoneDust;
+    asphaltPolish = .48 * asphaltTrack;
+  } else if ( uAsphaltSlab.x > .5 ) {
     // Troncal: losas de concreto con junta sellada, cada una de su tono, y el caucho negro de los articulados.
     #ifdef USE_MAP
       diffuseColor.rgb = diffuse * mix( texture2D( map, vMapUv, 5. ).rgb, texture2D( map, vMapUv ).rgb, .45 ) * 2.3;
@@ -239,21 +277,27 @@ const COLOR_FRAGMENT = /* glsl */`
     float slabTone = fract( sin( dot( slabCell, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
     float slabOther = fract( slabTone * 17.31 );
     vec2 slabEdge = ( .5 - abs( fract( slabAt ) - .5 ) ) * slabSize;
-    vec2 slabLine = ( 1. - smoothstep( vec2( .035 ), vec2( .036 ) + asphaltPixel, slabEdge ) ) * clamp( .09 / max( asphaltPixel, vec2( .0001 ) ), 0., 1. );
+    vec2 slabLine = ( 1. - smoothstep( vec2( .009 ), vec2( .016 ) + asphaltPixel, slabEdge ) ) * clamp( .045 / max( asphaltPixel, vec2( .0001 ) ), 0., 1. );
     float slabJoint = max( slabLine.x, slabLine.y ) * asphaltOn;
+    float slabSpall = ( 1. - smoothstep( .015, .06 + .075 * asphaltFine, min( slabEdge.x, slabEdge.y ) ) )
+      * smoothstep( .44, .87, asphaltFine * .7 + .3 * asphaltGrain ) * asphaltNear * asphaltOn;
+    asphaltSeal = max( slabJoint, .5 * slabSpall );
     // Una de cada doce se fundió después y quedó más clara; las demás varían poco, y el hollín las iguala.
     vec3 slabColor = vec3( .9 + .16 * slabTone ) * mix( vec3( 1. ), vec3( 1.2, 1.19, 1.15 ), step( .915, slabOther ) * asphaltOn );
     slabColor *= ( .9 + .2 * asphaltBig ) * ( .93 + .14 * asphaltMid );
     slabColor *= 1. - ${TRACK_SHADE.slab.toFixed(3)} * min( asphaltTrack, 1. );
     slabColor = mix( slabColor, slabColor * vec3( .5, .47, .43 ), asphaltGutter * .75 );
-    diffuseColor.rgb *= mix( vec3( 1. ), mix( slabColor, vec3( .3, .29, .28 ), slabJoint * .8 ), asphaltLow );
+    diffuseColor.rgb *= mix( vec3( 1. ), mix( slabColor, vec3( .3, .29, .28 ), asphaltSeal * .84 ), asphaltLow );
     asphaltPolish = asphaltTrack * .6;
   } else {
     float asphaltAge = clamp( asphaltMask.g + ( asphaltMid - .5 ) * .24 + ( asphaltBig - .5 ) * .3, 0., 1. );
     // Lo recién pavimentado es la excepción: uno de cada diez tramos; cuatro de cada diez ya están del todo viejos.
     float asphaltOld = smoothstep( .08, .62, asphaltAge );
     // Recién pavimentado es casi negro y azulado; viejo, gris claro y cálido con el agregado a la vista.
-    vec3 asphaltTone = mix( vec3( .58, .59, .63 ), vec3( 1.22, 1.19, 1.11 ), asphaltOld ) * ( .92 + .18 * asphaltBig );
+    vec3 asphaltTone = mix( vec3( .62, .63, .65 ), vec3( 1.23, 1.21, 1.14 ), asphaltOld ) * ( .86 + .28 * asphaltBig );
+    float asphaltSilt = smoothstep( .36, .82, asphaltDust.r * .47 + asphaltFine * .25 + asphaltMid * .28 );
+    asphaltSilt *= 1. - .57 * min( asphaltTrack, 1. );
+    asphaltTone *= mix( vec3( .94, .95, .97 ), vec3( 1.24, 1.17, 1.07 ), asphaltSilt * ( .6 + .4 * asphaltOld ) );
     // La huella pule y oscurece apenas el asfalto viejo; en el nuevo casi no se nota, un poco más gris.
     asphaltTone *= 1. - min( asphaltTrack, 1. ) * mix( ${TRACK_SHADE.fresh.toFixed(3)}, ${TRACK_SHADE.old.toFixed(3)}, asphaltOld );
     asphaltTone *= 1. - asphaltOil * .22;
@@ -261,16 +305,33 @@ const COLOR_FRAGMENT = /* glsl */`
     diffuseColor.rgb *= mix( vec3( 1. ), asphaltTone, asphaltLow );
     asphaltPolish = asphaltTrack;
   }
+  diffuseColor.rgb *= 1. - .2 * asphaltWater;
 }
 `;
 
 // La huella está pulida: brilla un poco más en seco y bastante más cuando llueve, sin tocar la rugosidad del material.
 // De noche y mojada, el agua se queda en el surco de la huella y lo deja liso; el agregado de alrededor sigue áspero.
-// De día la calzada mojada no cambia: devuelve el cielo entero.
+// La absorción ocupa el canal R del mapa de rugosidad. No hay una segunda lectura.
 const ROUGHNESS_FRAGMENT = /* glsl */`
+#ifdef USE_ROUGHNESSMAP
+  if ( uAsphaltSlab.x >= 0. ) roughnessFactor += asphaltWater * ( texelRoughness.r - .5 ) * .35;
+#endif
 roughnessFactor *= 1. - .22 * min( asphaltPolish, 1. );
 roughnessFactor = mix( roughnessFactor, max( roughnessFactor, ${NIGHT_ROAD.dryRoughness.toFixed(2)} - ${NIGHT_ROAD.dryPolish.toFixed(2)} * min( asphaltPolish, 1. ) ), uAsphaltNight * ( 1. - uAsphaltWet ) );
 roughnessFactor = mix( roughnessFactor, mix( ${NIGHT_ROAD.wetRoughness.toFixed(2)}, ${NIGHT_ROAD.wetTrackRoughness.toFixed(2)}, min( asphaltPolish, 1. ) ) * ( ${(1 - NIGHT_ROAD.wetGrain / 2).toFixed(2)} + ${NIGHT_ROAD.wetGrain.toFixed(2)} * asphaltGrain ), uAsphaltWet * uAsphaltNight );
+`;
+
+// Three normaliza los dos ejes de la pantalla al aplicar el relieve. Para que un milímetro de
+// árido dé la misma pendiente al acercarse, se expresa la diferencia por metro de superficie.
+const NORMAL_FRAGMENT = /* glsl */`
+#if defined( USE_BUMPMAP ) && ! defined( USE_NORMALMAP )
+  vec2 asphaltSpan = max( vec2( length( dFdx( vViewPosition ) ), length( dFdy( vViewPosition ) ) ), vec2( .012 ) );
+  vec2 asphaltSlope = dHdxy_fwd() * ( uAsphaltSlab.x < -.5 ? .28 : 1. ) * ( 1. - .6 * asphaltWater )
+    - .002 * vec2( dFdx( asphaltSeal ), dFdy( asphaltSeal ) );
+  normal = perturbNormalArb( -vViewPosition, normal, clamp( asphaltSlope / asphaltSpan, -.13, .13 ), faceDirection );
+#else
+  #include <normal_fragment_maps>
+#endif
 `;
 
 // De noche el entorno fijo son vitrinas encendidas: sobre el asfalto seco quedaba como un velo dorado parejo.
@@ -311,29 +372,31 @@ export function followAsphaltNight(...materials) {
 const masks = new WeakMap();
 
 /**
- * Viste la calzada (o la troncal, con `slabs`) con la máscara del mapa. Devuelve el mismo material.
- * La calzada y la troncal comparten un solo programa: solo cambia un uniforme.
+ * Viste la calzada con la máscara del mapa. El tipo de suelo ocupa un uniforme del mismo
+ * programa, con -1 para adoquín, 0 para asfalto y 1 para troncal.
  */
-export function dressAsphalt(material, map, { slabs = false } = {}) {
+export function dressAsphalt(material, map, { slabs = false, cobbles = false } = {}) {
   let mask = masks.get(map);
   if (!mask) masks.set(map, mask = buildAsphaltMask(map));
   const { width, depth, buswayEdge, slabWidth } = mask.userData;
   const uniforms = {
     uAsphaltMask: { value: mask },
     uAsphaltMaskScale: { value: new THREE.Vector2(1 / width, 1 / depth) },
-    uAsphaltSlab: { value: new THREE.Vector3(slabs ? 1 : 0, buswayEdge, slabWidth) },
+    uAsphaltSlab: { value: new THREE.Vector3(cobbles ? -1 : slabs ? 1 : 0, buswayEdge, slabWidth) },
   };
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms, roadUniforms, { uSunCloud: sunFieldUniforms.uSunCloud });
     shader.fragmentShader = DECLARATIONS + shader.fragmentShader
       .replace('#include <map_fragment>', `#include <map_fragment>\n${COLOR_FRAGMENT}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${ROUGHNESS_FRAGMENT}`)
+      .replace('#include <normal_fragment_maps>', NORMAL_FRAGMENT)
       .replace('#include <lights_fragment_maps>', NIGHT_LIGHTS_FRAGMENT)
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n${ENVIRONMENT_FRAGMENT}
         ${d69GroundReflection('mix( .07, .76 + .18 * asphaltGrain, uAsphaltWet )')}`);
     installD69Projection(shader);
   };
   material.customProgramCacheKey = () => 'asfalto-vivo';
+  if (cobbles) followAsphaltNight(material);
   return followD69Reflections(chainSunField(material));
 }
 

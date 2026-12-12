@@ -15,6 +15,8 @@ import { chainSunField, fadeGlowInFog } from './SunFieldShader.js';
 import { streetWetness } from '../../character/streetMaterials.js';
 import { followD69Reflections, installD69Projection } from './D69Reflections.js';
 import { Abolladuras } from './abolladuras.js';
+import { leerRoces } from './rocesCarro.js';
+import { DIAL_KMH } from './carUpholstery.js';
 
 export { PUBLIC_PLATES, PRIVATE_PLATES } from './carAtlas.js';
 export { CAR_MODEL_IDS };
@@ -70,15 +72,18 @@ const NEUTRAL_REFLECTION = `
   #endif
   ${REFLEJO_CALLE}`;
 const neutralReflection = material => {
+  material.defaultAttributeValues = { roce: [0, 0, 0, 0] };
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', NEUTRAL_REFLECTION);
     leerPolvo(shader, material.userData.mugre ?? 1, material.userData.matiz ?? SIN_MATIZ);
+    leerRoces(shader);
     installD69Projection(shader);
   };
   material.customProgramCacheKey = () => 'reflejo-calle-polvo-matiz';
   return followD69Reflections(chainSunField(material));
 };
-// Ahumado oscuro: lo que le da cuerpo es el reflejo del cielo. El panorámico va más claro y deja ver a quien maneja.
+// La opacidad del material fija el ahumado de fábrica y permite desvanecer el carro con su sombra.
+// La transmisión del laminado frente al ojo se calcula aparte, antes de sumar el reflejo de la calle.
 const GLASS_OPACITY = .8;
 // La buseta va con vidrio claro: de día se ven los pasajeros y de noche los tubos del techo.
 const VIDRIO_BUSETA = { color: '#2e3c44', opacity: .48 };
@@ -109,10 +114,16 @@ const glassWithShadow = material => {
         hilo *= ( 1. - smoothstep( .94, .99, lado ) ) * ( 1. - smoothstep( .28, .6, huellaHilo ) );
         diffuseColor.rgb *= 1. + .6 * usoPanoramico;
         diffuseColor.rgb = mix( diffuseColor.rgb, vec3( .15, .068, .033 ), .7 * hilo );
-        float claridad = mix( .30, .45, vidrioTurismo ) * ( 1. - .5 * smoothstep( .8, .9, uVidrioBase ) );
-        diffuseColor.a *= 1. - claridad * usoPanoramico;
-        diffuseColor.a += ( 1. - diffuseColor.a ) * ( .65 * visera + .3 * hilo );`)
-      .replace('#include <lights_fragment_end>', `${NEUTRAL_REFLECTION}
+        float polarizado = smoothstep( .8, .9, uVidrioBase );
+        float nocheLuna = saturate( ( uSunSkyFloor - .4 ) / .22 );
+        float ahumado = mix( .38, .29, vidrioTurismo ) - .115 * usoPanoramico + .20 * luneta;
+        ahumado = mix( ahumado * ( 1. - .18 * nocheLuna ), 1. - .225 * usoPanoramico, polarizado );`)
+      .replace('#include <lights_fragment_end>', `
+        // En rasante aumenta el recorrido en el vidrio. La luneta conserva su tinte y la visera su degradado.
+        float rasante = 1. - smoothstep( .04, .48, dot( geometryNormal, geometryViewDir ) );
+        diffuseColor.a *= mix( ahumado, 1., .55 * rasante );
+        diffuseColor.a += ( 1. - diffuseColor.a ) * ( .65 * visera + .3 * hilo );
+        ${NEUTRAL_REFLECTION}
         vec3 tinte = mix( vec3( 1. ), vec3( .36, .55, .50 ), visera );
         reflectedLight.indirectSpecular *= tinte * ( 1. - .55 * hilo );
         reflectedLight.indirectDiffuse *= tinte;`)
@@ -185,6 +196,7 @@ function shared() {
   // Son dos con el mismo programa: el de siempre y el de los carros con años, que llevan rin de acero y más polvo.
   const makeTrim = uso => {
   const trim = new THREE.MeshStandardMaterial({ map: atlas, vertexColors: true, roughness: .62, metalness: 0 });
+  trim.defaultAttributeValues = { roce: [0, 0, 0, 0] };
   trim.name = uso ? 'Molduras y ruedas con años' : 'Molduras y ruedas';
   trim.onBeforeCompile = shader => {
     // Alfa 2 o más marca una pieza pegada a la chapa; el resto del valor sigue siendo la máscara de metal.
@@ -194,6 +206,7 @@ function shared() {
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, .24, vColor.a);')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n  metalnessFactor = mix(metalnessFactor, 1., vColor.a);');
     polvoDeCalle(shader, uso);
+    leerRoces(shader, true);
   };
   trim.customProgramCacheKey = () => 'moldura-metal-sesgo-polvo';
   return chainSunField(trim);
@@ -391,21 +404,33 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   }
   if (beams) prepararHaz();
 
+  function piezasPropias() {
+    if (golpes) return golpes;
+    const base = parked && !wheels.length ? getParkedTrim(geo) : geo.trim;
+    return golpes = new Abolladuras(geo, bodyVisual, trimMesh, base, lampMesh, glassMesh, flareMesh);
+  }
+  function girarVolante(angulo, velocidadCabina = 0) {
+    const kmh = Number.isFinite(velocidadCabina) ? Math.min(DIAL_KMH, Math.round(Math.abs(velocidadCabina) * 36) / 10) : 0;
+    if (disposed || !Number.isFinite(angulo) || (!golpes && !kmh && Math.abs(angulo) < .0001)) return;
+    piezasPropias().girarVolante(angulo, kmh);
+    if (!angulo && !kmh && !golpes.huboImpacto) golpes = null;
+  }
   function abollar(punto, fuerza) {
     if (disposed || !(fuerza > 0)) return;
-    const base = parked && !wheels.length ? getParkedTrim(geo) : geo.trim;
-    golpes ??= new Abolladuras(geo, bodyVisual, trimMesh, base, lampMesh, glassMesh, flareMesh);
-    return golpes.recibir(punto, Math.min(1, fuerza));
+    return piezasPropias().recibir(punto, Math.min(1, fuerza));
   }
   function reparar() {
-    if (disposed || !golpes) return false;
+    if (disposed || !golpes?.huboImpacto) return false;
+    const { giro, kmh } = golpes;
     golpes.dispose();
     golpes = null;
+    if (giro || kmh) girarVolante(giro, kmh / 3.6);
     return true;
   }
   const dispose = () => {
     if (disposed) return;
-    reparar();
+    golpes?.dispose();
+    golpes = null;
     disposed = true;
     lamp.dispose();
     quitarHaz();
@@ -443,7 +468,8 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
     group, length: L, width: W, height: spec.H, model: modelId, wheels, tailMat, get beam() { return beam; }, prepararHaz,
     get clearanceProfile() { return geo.clearanceProfile; },
     flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
-    separarRuedas, abollar, reparar, asientosRuedas: () => wheelSeats(spec, body),
+    separarRuedas, girarVolante, abollar, reparar, animarAbolladuras: dt => golpes?.animar(dt),
+    asientosRuedas: () => wheelSeats(spec, body),
     frontWheelPivots, bodyVisual, trimMesh, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
     perfilRueda: geo.wheelRight.userData.perfilApoyo,
     mirrorAnchors: geo.mirrorAnchors.map(anchor => anchor.clone()), mirrorGeometry: geo.mirror, trimMaterial: trim,

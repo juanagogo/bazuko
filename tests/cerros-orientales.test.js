@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { buildBackdropTerrain, FIGURE_ANGLE, PEAK_ANGLE } from '../src/world/bogota/BackdropTerrain.js';
 import { buildCityBackdrop } from '../src/world/bogota/CityBackdrop.js';
+import { moonDirection, sunDirection } from '../src/world/Climate.js';
 
 const MAPA = { width: 400, height: 322, corridors: [] };
 
@@ -12,6 +13,16 @@ test('Monserrate y Guadalupe conservan sus apoyos sobre triángulos de la cresta
   const { peak, figurePeak } = fondo.userData;
   assert.ok(peak.z < MAPA.height / 2 && figurePeak.z > MAPA.height / 2);
   assert.ok(peak.x > MAPA.width && figurePeak.x > MAPA.width && figurePeak.y > peak.y);
+  // Contrastar el rumbo de la luz con los cerros que se dibujan, no con una brújula independiente.
+  const centro = new THREE.Vector3(MAPA.width / 2, 0, MAPA.height / 2);
+  const oriente = new THREE.Vector3().addVectors(peak, figurePeak).multiplyScalar(.5).sub(centro);
+  oriente.y = 0;
+  oriente.normalize();
+  for (const day of [1, 5, 9, 13]) {
+    assert.ok(oriente.dot(sunDirection(7, day)) > .8, 'amanece sobre los cerros en las cuatro temporadas');
+    assert.ok(oriente.dot(sunDirection(17, day)) < -.8, 'anochece hacia el lado contrario');
+  }
+  assert.ok(oriente.dot(moonDirection(19, 1)) > .75, 'la luna llena asoma también por los cerros');
   const rayo = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
   for (const cumbre of [peak, figurePeak]) {
     rayo.ray.origin.set(cumbre.x, 300, cumbre.z);

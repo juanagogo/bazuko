@@ -13,6 +13,7 @@ import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { npcSexo } from '../src/systems/StreetVoices.js';
 import { sightClear, solidAt } from '../src/entities/npc/room.js';
 import { AVOID } from '../src/entities/npc/steering.js';
+import { PLAYER_SPEED_RUN, PLAYER_SPEED_WALK } from '../src/utils/constants.js';
 
 // Ver, oír y reaccionar por grados: el cono y el oído, la alerta con histéresis, los temperamentos, el canal de
 // estímulos, la huida por la red y peatones de verdad (Npc real, red real) que ven un robo o una pelea.
@@ -82,6 +83,268 @@ const box = (x0, z0, x1, z1, height = 2.5) => new THREE.Box3(new THREE.Vector3(x
 
 /** Quieto en su sitio mirando hacia `yaw` (0 = +Z). */
 function stand(npc, yaw = 0) { npc.target = null; npc.route = []; npc.wait = 1e9; npc.root.rotation.y = yaw; npc.stance = null; }
+
+test('saluda una sola vez, deja de mirar y reconoce al vecino si de verdad se fue y volvió', async () => {
+  const npc = await walker([20, 0, 20], plaza(), 'estudiante'), player = new THREE.Vector3(21, 0, 22);
+  const s = scene([npc]), said = [];
+  stand(npc);
+  npc.style = {};
+  npc.say = text => said.push(text);
+  let waved = 0, looking = 0, pose;
+  npc.lodChar.update = (_dt, p) => { pose = p; };
+  await npc.preload();
+  npc.fullChar.update = npc.lodChar.update;
+  run(s, 25, player, t => {
+    if (pose.action === 'saludo') waved++;
+    if (pose.conversationEye) looking++;
+    if (t > 3) {
+      assert.equal(pose.action, null);
+      assert.equal(pose.conversationEye, null);
+      assert.equal(pose.look, 0, 'deja de seguir al jugador con la mirada');
+    }
+    assert.equal(npc.action, null, 'el gesto de paso no ocupa la acción física');
+  });
+  assert.ok(waved > 20 && waved < 35 && looking > 10);
+  assert.equal(said.length, 1);
+  player.z = 30; run(s, 1, player);
+  player.z = 22; run(s, 1, player);
+  assert.equal(npc.mind.encounter.kind, 'reencuentro');
+  assert.equal(said.length, 2);
+  assert.equal(npc.mind.refusesAlms(), false);
+  assert.equal(npc.position.distanceTo(npc.home), 0);
+  npc.dispose(); s.minds.dispose();
+});
+
+test('al acercarse y frenar ante un grupo solo uno levanta la mano aunque el jugador se quede un rato', async () => {
+  const nav = plaza(), a = await walker([19, 0, 20], nav), b = await walker([21, 0, 20], nav);
+  const s = scene([a, b]), player = new THREE.Vector3(20, 0, 25);
+  const greetings = [], waved = new Set();
+  for (const npc of [a, b]) {
+    stand(npc); npc.style = {};
+    npc.say = text => greetings.push(text);
+  }
+  run(s, 3 / PLAYER_SPEED_WALK, player, () => {
+    player.z -= PLAYER_SPEED_WALK / 30;
+    assert.equal(greetings.length, 0, 'primero lo miran acercarse');
+  });
+  run(s, 12, player, () => {
+    for (const npc of [a, b]) if (npc.mind.encounter.wave() && npc.mind.encounter.target()) waved.add(npc);
+  });
+  assert.equal(greetings.length, 1);
+  assert.equal(waved.size, 1);
+  a.dispose(); b.dispose(); s.minds.dispose();
+});
+
+test('con carga o bajo el paraguas saluda con la cabeza sin levantar la mano ni soltar lo que lleva', async () => {
+  for (const rain of [true, false]) {
+    const npc = await walker([20, 0, 20], plaza(), 'estudiante');
+    const s = scene([npc]), player = new THREE.Vector3(21, 0, 22);
+    stand(npc);
+    npc.person.paraguas = 0;
+    npc.style = rain ? {} : { carry: 'derecha' };
+    let nodded = false, said = false;
+    npc.character.update = (_dt, pose) => {
+      assert.notEqual(pose.action, 'saludo');
+      if (rain) assert.equal(pose.stance, 'paraguas');
+      else assert.equal(pose.style.carry, 'derecha');
+      if (pose.conversationNod > .1 && pose.conversationEye) nodded = true;
+      if (pose.speaking) said = true;
+    };
+    for (let frame = 0; frame < 60; frame++) {
+      s.minds.beginFrame(1 / 30, player);
+      npc.update(1 / 30, { player, isRaining: rain, rain: .8 });
+    }
+    assert.ok(nodded && said);
+    if (rain) assert.match(npc._bubbleEl.textContent, /agua|resbaloso/);
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
+test('sentado sigue los ojos y asiente sin deslizarse en la banca ni girar el asiento', async () => {
+  for (const stance of ['banca', 'sentado']) {
+    const npc = await walker([20, 0, 20], plaza(), 'senora', { fijo: { stance } });
+    const s = scene([npc]), player = new THREE.Vector3(21, 0, 22);
+    let nodded = false;
+    npc.character.update = (_dt, pose) => {
+      assert.equal(pose.stance, stance);
+      assert.notEqual(pose.action, 'saludo');
+      if (pose.conversationNod > .1 && pose.conversationEye?.y === 1.55) nodded = true;
+    };
+    run(s, 2, player, () => {
+      assert.equal(npc.position.distanceTo(npc.home), 0);
+      assert.equal(npc.root.rotation.y, 0);
+      assert.equal(npc._bench?.advance ?? 0, 0);
+    });
+    assert.ok(nodded);
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
+test('una emergencia interrumpe el saludo y conserva cualquier aviso urgente que ya lo haya sustituido', async () => {
+  for (const replaced of [true, false]) {
+    const npc = await walker([20, 0, 20], plaza()), player = new THREE.Vector3(20, 0, 22);
+    const s = scene([npc]);
+    stand(npc);
+    npc.style = {};
+    run(s, .65, player);
+    assert.ok(npc._bubbleEl && npc.mind.encounter.wave());
+    if (replaced) npc.say('¡Cuidado!');
+    s.minds.emit('choque', 20, 24, 8, .42, null, 0);
+    run(s, .28, player);
+    assert.equal(npc.mind.encounter.target(), null);
+    assert.equal(npc._bubbleEl?.textContent, replaced ? '¡Cuidado!' : undefined);
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
+test('el olor no atraviesa la pared ni el puente y provoca una reacción al compartir el andén', async () => {
+  for (const barrier of ['pared', 'puente']) {
+    const collisions = solids(barrier === 'pared' ? [box(19, 21, 23, 21.2)] : []);
+    const npc = await walker([20, 0, 20], plaza(), 'senora', { collisions });
+    const player = new THREE.Vector3(20, barrier === 'puente' ? 5 : 0, 21.5);
+    stand(npc);
+    npc._noseCooldown = 0;
+    npc._updateConduct(.1, { player, hygiene: 1 });
+    assert.ok(!(npc._noseTimer > 0) && !npc.fleeTimer, barrier);
+    collisions.boxes.length = 0; player.y = 0;
+    npc._updateConduct(.1, { player, hygiene: 1 });
+    assert.ok(npc._noseTimer > 0 && npc.fleeTimer > 0);
+    npc.dispose();
+  }
+});
+
+test('nadie saluda ni mira a través de una pared o del tablero del puente, al conductor o con la atención ocupada', async () => {
+  for (const reason of ['muro', 'puente', 'carro', 'telefono', 'dormido', 'susto']) {
+    const collisions = solids(reason === 'muro' ? [box(19, 21, 23, 21.2)] : []);
+    const npc = await walker([20, 0, 20], plaza(), 'senora', { collisions });
+    const player = new THREE.Vector3(21, reason === 'puente' ? 6 : 0, 22);
+    const { minds } = scene([npc]), dt = 1 / 30;
+    stand(npc);
+    if (reason === 'telefono' || reason === 'dormido') npc.stance = reason;
+    const driver = reason === 'carro' ? { car: { position: player }, speed: 0 } : null;
+    let said = 0;
+    npc.say = () => { said++; };
+    for (let frame = 0; frame < 75; frame++) {
+      minds.beginFrame(dt, player, [], driver);
+      if (reason === 'susto') npc.mind.aware.noticeFall(new THREE.Vector3(22, 0, 22), null, false, true);
+      if (frame === 20) window.dispatchEvent(new CustomEvent('beg-result', { detail: { success: true, money: 500 } }));
+      npc.update(dt, { player });
+      assert.equal(npc.mind.encounter.target(), null, reason);
+    }
+    assert.equal(said, 0, reason);
+    npc.dispose(); minds.dispose();
+  }
+});
+
+test('el modelo solo habla mientras tiene una frase pendiente, incluso si se corta a mitad', async () => {
+  const npc = await walker([20, 0, 20], plaza()), player = new THREE.Vector3(20, 0, 31);
+  const s = scene([npc]);
+  stand(npc);
+  let speaking;
+  npc.character.update = (_dt, pose) => { speaking = pose.speaking; };
+  run(s, .1, player);
+  assert.equal(speaking, false);
+  npc.say('Buenas.', 2);
+  run(s, .1, player);
+  assert.equal(speaking, true);
+  npc.callar('Buenas.');
+  run(s, .1, player);
+  assert.equal(speaking, false);
+  npc.say('Chao.', .15);
+  run(s, .3, player);
+  assert.equal(speaking, false);
+  npc.dispose(); s.minds.dispose();
+});
+
+test('dos caminantes se miran y asienten por turnos sin detenerse ni cambiar de ruta', async () => {
+  const nav = plaza(), a = await walker([16, 0, 20], nav), b = await walker([24, 0, 20], nav);
+  const player = new THREE.Vector3(20, 0, 31), s = scene([a, b]);
+  run(s, .1, player);
+  const routes = [], nods = [null, null], eyes = [0, 0];
+  for (const [index, npc] of [a, b].entries()) {
+    const sign = index ? -1 : 1;
+    npc.position.copy(npc.home);
+    stand(npc, sign * Math.PI / 2);
+    temper(npc, 'curioso');
+    npc.route = [new THREE.Vector3(20 + 9 * sign, 0, 20)];
+    npc.target = npc.route[0]; npc.routeIndex = 0; npc.wait = 0;
+    routes.push(npc.route);
+    npc.character.update = (_dt, pose) => {
+      if (pose.conversationEye) eyes[index]++;
+      if (pose.conversationNod > .1 && !nods[index]) nods[index] = s.minds.time;
+    };
+  }
+  run(s, 5, player, () => {
+    assert.ok(a.moving && b.moving);
+    assert.ok(a.route === routes[0] && b.route === routes[1]);
+    assert.ok(!a.talk && !b.talk);
+  });
+  assert.ok(eyes.every(n => n > 12));
+  assert.ok(nods.every(Boolean) && Math.abs(nods[0] - nods[1]) > .25, JSON.stringify(nods));
+  assert.ok(!a.mind.encounter.target() && !b.mind.encounter.target());
+  a.dispose(); b.dispose(); s.minds.dispose();
+});
+
+test('los vecinos interrumpen el gesto si dejan de verse al pasar un obstáculo', async t => {
+  const nav = plaza(), walls = solids([]), player = new THREE.Vector3(20, 0, 31);
+  const a = await walker([18.2, 0, 20], nav, 'senora', { collisions: walls });
+  const b = await walker([21.8, 0, 20], nav, 'oficinista', { collisions: walls });
+  const s = scene([a, b]);
+  t.after(() => { a.dispose(); b.dispose(); s.minds.dispose(); });
+  for (const n of [a, b]) {
+    const sign = n === a ? 1 : -1;
+    stand(n, sign * Math.PI / 2);
+    n.route = [new THREE.Vector3(20 + 9 * sign, 0, 20)];
+    n.target = n.route[0]; n.routeIndex = 0; n.wait = 0;
+  }
+  run(s, .22, player);
+  assert.ok(a.mind.encounter.target() === b);
+  assert.ok(b.mind.encounter.target() === a);
+  walls.boxes.push(box(19.8, 18, 20.2, 22));
+  run(s, .28, player);
+  assert.ok(!a.mind.encounter.target());
+  assert.ok(!b.mind.encounter.target());
+});
+
+test('al cruzarse andando con el jugador asiente de paso y si el jugador va corriendo solo lo mira', async () => {
+  for (const speed of [PLAYER_SPEED_WALK, PLAYER_SPEED_RUN]) {
+    const n = await walker([20, 0, 14], plaza()), s = scene([n]), player = new THREE.Vector3(21.1, 0, 24);
+    stand(n);
+    n.route = [new THREE.Vector3(20, 0, 34)];
+    n.target = n.route[0]; n.routeIndex = 0; n.wait = 0;
+    let nodded = false, glanced = false;
+    run(s, 13 / speed, player, () => {
+      const gesture = n.mind.encounter;
+      if (gesture.target()?.isPlayer) {
+        glanced = true;
+        if (gesture.nod(s.minds.time) > .1) nodded = true;
+      }
+      player.z -= speed / 30;
+    });
+    assert.ok(glanced);
+    assert.equal(nodded, speed === PLAYER_SPEED_WALK);
+    n.dispose(); s.minds.dispose();
+  }
+});
+
+test('un recuerdo no identifica al jugador a través de un muro ni desde otro piso', async () => {
+  for (const floor of [0, 6]) {
+    const walls = floor ? [] : [box(18, 21, 23, 21.3)];
+    const n = await walker([20, 0, 20], plaza(), 'senora', { collisions: solids(walls) });
+    const player = new THREE.Vector3(21, floor, 24), s = scene([n]);
+    stand(n);
+    run(s, .2, player);
+    temper(n, 'miedoso');
+    n.mind.aware.memory.remember('robo', 1, s.minds.time, { victim: true });
+    run(s, 2, player);
+    assert.equal(n.mind.aware.level, 0);
+    assert.equal(n.mind.aware.memory.recognizedAt, -Infinity);
+    walls.length = 0; player.y = 0;
+    run(s, 2, player);
+    assert.ok(n.fleeTimer > 0);
+    n.dispose(); s.minds.dispose();
+  }
+});
 
 test('el cono de visión: de frente hasta su alcance, de lado hasta 57°, de espaldas solo muy cerca; de noche y con lluvia ve menos', () => {
   const range = sightRange();
@@ -644,6 +907,111 @@ test('al huir arranca a correr en 0,3 a 0,5 s, no de golpe', async () => {
   assert.ok(first[1] < full * .6, `arrancó a ${first[1].toFixed(2)} m/s de ${full.toFixed(2)}`);
   const ramp = fast[0] - first[0];
   assert.ok(ramp >= .25 && ramp <= .55, `llegó a correr en ${ramp.toFixed(2)} s`);
+});
+
+test('al perder de vista a quien lo asustó no adivina sus movimientos detrás de la esquina', async () => {
+  const nav = plaza(), collisions = solids([]);
+  const npc = await walker([18, 0, 20], nav, 'obrero', { collisions });
+  const s = scene([npc]), player = new THREE.Vector3(18, 0, 23);
+  stand(npc); run(s, .2, player);
+  temper(npc, 'bravo');
+  const a = npc.mind.aware;
+  a.victim('robo', player.x, player.z);
+  run(s, .8, player);
+  assert.equal(a.reaction, 2);
+  const last = a.threatAt;
+  collisions.boxes.push(box(19, 18, 19.3, 24));
+  player.set(21, 0, 21);
+  run(s, .9, player);
+  assert.equal(a.threatAt, last);
+  assert.equal(a.threatX, 18);
+  assert.ok(Math.abs(npc.root.rotation.y) < .1, 'de frente al último lugar conocido');
+  collisions.boxes.length = 0;
+  player.set(20, 0, 23);
+  run(s, .65, player);
+  assert.ok(a.threatAt > last && a.threatX === player.x);
+  assert.ok(npc.root.rotation.y > .3, 'al volverlo a ver se gira hacia él');
+  npc.dispose(); s.minds.dispose();
+});
+
+test('tras ponerse a salvo toma aire, comprueba de dónde venía el peligro y vuelve a caminar', async () => {
+  for (const carry of [null, 'derecha']) {
+    const nav = plaza(48, 30), victim = await walker([20, 0, 20], nav);
+    const s = scene([victim]), player = new THREE.Vector3(19, 0, 20);
+    stand(victim);
+    victim.style = { carry };
+    run(s, .3, player);
+    victim._robadoTimer = 10;
+    victim.alarmedByTheft(player);
+    let start = null, stop = null, lookedBack = false, walking = false;
+    run(s, 24, player, t => {
+      const a = victim.mind.aware;
+      if (a.restUntil > s.minds.time) {
+        if (start === null) {
+          start = t; stop = victim.position.clone();
+          assert.ok(nav.isSidewalkAt(stop) && stop.distanceTo(player) >= REACT.safe - .2);
+        } else {
+          assert.ok(!victim.moving && victim.position.distanceTo(stop) < .01 && victim.mind.busy());
+          if (s.minds.time < a.checkAt) assert.equal(victim._stanceNow(), carry ? 'cambiar-peso' : 'sin-aire');
+          else {
+            const angle = Math.atan2(a.threatX - stop.x, a.threatZ - stop.z);
+            if (Math.cos(victim.root.rotation.y - angle) > .93) lookedBack = true;
+          }
+        }
+      } else if (start !== null && victim.moving) {
+        walking = victim.fleeTimer <= 0 && victim.target && t - start > 2 && t - start < 5;
+        return false;
+      }
+    });
+    assert.ok(start !== null && lookedBack && walking);
+    victim.dispose(); s.minds.dispose();
+  }
+});
+
+test('el descanso no retiene a nadie en la calzada ni cuando vuelve a aparecer un peligro', async () => {
+  const nav = navFrom(Array.from({ length: 15 }, (_, i) => (i === 5 ? 'r' : '.').repeat(30)));
+  const n = await walker([20, 0, 10], nav), player = new THREE.Vector3(45, 0, 10);
+  const s = scene([n]);
+  stand(n);
+  run(s, 5, player);
+  const a = n.mind.aware;
+  a.threatX = player.x; a.threatZ = player.z; a._startFlight(0);
+  a.finishFlight();
+  assert.ok(a.restUntil < s.minds.time, 'debe despejar el cruce');
+  run(s, 2, player, () => {
+    if (nav.isSidewalkAt(n.position)) return false;
+    assert.ok(n.moving && !n.mind.waiting, 'se dirige al andén aunque estuviera esperando antes del susto');
+  });
+  assert.ok(nav.isSidewalkAt(n.position), 'salió de la calzada antes de retomar el paseo');
+  stand(n);
+  a._startFlight(0); a.finishFlight();
+  assert.ok(a.restUntil > s.minds.time);
+  s.minds.emit('choque', 20, 17, 10, 1, null, 0);
+  run(s, .28, player);
+  assert.ok(a.restUntil < s.minds.time, 'el nuevo peligro cancela el descanso');
+  n.dispose(); s.minds.dispose();
+});
+
+test('al retroceder mueve los pies hacia atrás sin empujar al vecino ni cruzar por encima de él', async () => {
+  const nav = plaza(), n = await walker([20, 0, 20], nav), neighbor = await walker([20, 0, 19.3], nav);
+  const s = scene([n, neighbor]), player = new THREE.Vector3(20, 0, 25);
+  stand(n); stand(neighbor);
+  run(s, .2, player);
+  temper(n, 'miedoso'); temper(neighbor, 'indiferente');
+  n.style = {};
+  let step = 0, startled = false;
+  n.character.update = (_dt, pose) => {
+    if (pose.movement?.guardBacking && pose.speed > 0) step++;
+    if (pose.startle > 0) startled = true;
+  };
+  s.minds.emit('robo', 20, 25, 0, 1, s.minds._playerAgent);
+  run(s, 1.2, player, () => {
+    assert.ok(neighbor.position.distanceTo(n.position) >= 2 * AVOID.body);
+    return n.fleeTimer <= 0;
+  });
+  assert.ok(startled && step > 10, `sobresalto ${startled}, pasos ${step}`);
+  assert.ok(Math.abs(n.position.x - 20) > .2, 'encontró un lado libre');
+  n.dispose(); neighbor.dispose(); s.minds.dispose();
 });
 
 test('con recelo del jugador lo rodea a 3 m o más en vez de pasarle rozando', async () => {

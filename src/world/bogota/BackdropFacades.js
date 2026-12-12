@@ -3,6 +3,38 @@ const PLASTER = [[.72, .635, .48], [.59, .64, .53], [.52, .58, .59], [.65, .46, 
 const COLONIAL = [[.71, .57, .39], [.63, .64, .51], [.7, .65, .54], [.57, .45, .37], [.52, .595, .64]];
 const CLAY = [[.46, .205, .112], [.54, .254, .147], [.54, .278, .191]];
 const METAL = [[.305, .305, .286], [.39, .372, .334], [.29, .32, .315]];
+const HIGHRISE = [[.615, .318, .196], [.735, .712, .65], [.435, .218, .146], [.303, .393, .413]];
+
+/**
+ * Un lote alto tiene zócalo comercial ancho, una torre retirada y un remate escalonado.
+ * Se conserva la altura del conjunto, con pisos enteros y sin torres que se atraviesen.
+ * En los bloques altos el primer canal de fachada es negativo y el segundo cuenta pisos.
+ */
+export function skylineLot({ x, z, w, d, h, color }, hash) {
+  const pick = salt => hash(x, z, 120 + salt);
+  const type = 1 + Math.floor(pick(0) * HIGHRISE.length);
+  const finish = HIGHRISE[type - 1].map(c => c * (.9 + .2 * pick(1)));
+  const n = Math.max(7, Math.round(h / (type % 2 ? 2.84 : 3.3)));
+  const podium = 2 + Number(n >= 12 && pick(2) < .56);
+  const top = Math.min(n - podium - 2, 1 + Math.floor(pick(3) * (type === 1 ? 5 : 3)));
+  // Retiro hacia la calle y hacia una de las medianeras. El cuerpo superior se escalona
+  // de nuevo hacia uno de los lados, en ladrillo, o centrado en las torres de oficinas.
+  const west = x < 0;
+  const span = west ? d : w, deep = west ? w : d;
+  const across = span * (.68 + pick(4) * .28), depth = deep * (.58 + pick(5) * .25);
+  const offset = (span - across) * (pick(6) - .5);
+  const width = across * (.55 + pick(7) * .31), side = pick(8) < .5 ? -1 : 1;
+  const step = (across - width) * (type % 2 ? .44 * side : 0);
+  const section = (start, end, center, front, back, profile, tint) => ({
+    x: x + (west ? 0 : center), z: z + (west ? center : 0), w: west ? back : front, d: west ? front : back,
+    y: h * start / n - .05, h: h * (end - start) / n, color: tint, frontage: [-profile, end - start, start, pick(9)]
+  });
+  return [
+    section(0, podium, 0, span, deep, 1, color),
+    section(podium, n - top, offset, across, depth, type, finish),
+    section(n - top, n, offset + step, width, depth * .8, type, finish)
+  ];
+}
 
 export function frontageOf(entry, width, height) {
   if (entry.y !== undefined || entry.closedOnly) return 0;
@@ -112,6 +144,101 @@ export const BACKDROP_FRONTAGE_GLSL = /* glsl */`
     return smoothstep(lo - fringe, lo + fringe, x) * (1. - smoothstep(hi - fringe, hi + fringe, x));
   }
 
+  // Detrás del marco se ve cortina, cielo o interior a media luz. El parteluz y el dintel
+  // desaparecen antes que la abertura para que la fachada distante no parpadee.
+  vec3 windowGlass(vec2 f, vec2 d, float roll, float mullion, float lod, float office) {
+    float curtain = 1. - smoothstep(.18, .22 + d.x, abs(f.x - (.24 + .53 * roll)));
+    float shade = smoothstep(.71, .74 + d.y, f.y);
+    vec3 glass = mix(vec3(.086, .123, .148), vec3(.273, .365, .423), clamp(roll * .76 + .31 * f.y, 0., 1.));
+    vec3 linen = mix(vec3(.38, .309, .239), vec3(.51, .483, .417), roll);
+    glass = mix(glass, linen, .73 * curtain * step(.55, roll) * (1. - office) * (1. - lod));
+    glass *= 1. - .42 * shade * (1. - lod);
+    return mix(glass, vec3(.423, .41, .364), mullion * (1. - lod) * .8);
+  }
+
+  vec3 cityWallColor(vec3 wall, vec3 n, float night, out vec3 glow) {
+    glow = vec3(0.);
+    if (vBlockHeight < 3.5) return wall * (.65 + .26 * abs(n.z));
+    bool side = abs(n.x) > .5;
+    vec2 m = side ? vBlockMeters.zy : vBlockMeters.xy;
+    float width = side ? vBlockSize.y : vBlockSize.x;
+    float tower = step(.5, -vBlockFrontage.x);
+    float kind = mix(floor(vBlockSeed * 4.), -vBlockFrontage.x, tower);
+    float seed = mix(vBlockSeed, vBlockFrontage.w, tower);
+    float gallery = float(kind == 1.);
+    float fins = float(kind == 2.);
+    float office = float(kind == 4.);
+    float brick = step(wall.g + .119, wall.r);
+    float levels = mix(max(1., floor(vBlockHeight / 2.91 + .4)), vBlockFrontage.y, tower);
+    float bays = max(1., floor(width / (2.45 + .88 * seed - .53 * office) + .5));
+    vec2 cell = m * vec2(bays / width, levels / vBlockHeight);
+    vec2 f = fract(cell), id = floor(cell), d = max(vec2(.002), .56 * fwidth(cell));
+    float lod = smoothstep(.078, .51, max(d.x, d.y));
+    float near = 1. - lod;
+    float baseFloor = 1. - step(.5, id.y + vBlockFrontage.z);
+    float roll = blockHash(id + seed * 57.);
+    float bay = blockHash(vec2(id.x + 3., seed * 47.));
+    float floorTone = .931 + .09 * blockHash(vec2(id.y + seed * 23., 7.));
+    float stair = step(3., bays) * float(kind == 3.) * float(id.x == floor(.38 * bays));
+    float wide = .24 + .094 * gallery + .064 * fins + .205 * office + .043 * bay - .13 * stair;
+    wide = mix(wide, .41, baseFloor);
+    float sill = mix(.322 - .104 * gallery - .104 * fins - .247 * office, .045, baseFloor);
+    float header = mix(.799 + .082 * fins + .116 * office, .756, baseFloor);
+    float windowX = facadeBand(f.x, .5 - wide, .5 + wide, d.x);
+    float pane = windowX * facadeBand(f.y, sill, header, d.y);
+    float frame = facadeBand(f.x, .47 - wide, .53 + wide, d.x)
+      * facadeBand(f.y, sill - .042, header + .057, d.y);
+    float recess = facadeBand(f.y, header + .047, header + .127, d.y) * windowX;
+    float lintel = facadeBand(f.y, sill - .086, sill - .035, d.y) * windowX;
+    float pier = 1. - smoothstep(.059 - d.x, .059 + d.x, min(f.x, 1. - f.x));
+    float slab = facadeBand(f.y, .024, .096 + .037 * gallery, d.y);
+    vec3 concrete = mix(vec3(.567, .514, .438), vec3(.795, .768, .695), seed);
+    vec3 body = wall * (.88 + .2 * bay) * floorTone;
+    // La fábrica se resuelve a escala de ladrillo solo junto al límite urbano.
+    vec2 unit = m / vec2(.31, .132);
+    float footprint = max(fwidth(unit.x), fwidth(unit.y));
+    float weather = blockNoise(m / vec2(2.3, 6.6) + seed * 23.);
+    if (footprint < 1.1 && brick > .5) {
+      unit.x += mod(floor(unit.y), 2.) * .5;
+      float grout = smoothstep(.02, .144, min(fract(unit.x), fract(unit.y)));
+      body *= mix(mix(.76, .845 + .28 * blockHash(floor(unit)), grout), 1., smoothstep(.35, 1.1, footprint));
+    }
+    body *= .89 + .22 * weather;
+    body = mix(body, vec3(.181, .166, .147), stair * .64);
+    body *= 1. - (.33 * recess + .19 * (1. - pier) * fins + .15 * gallery) * near;
+    body = mix(body, concrete * .77, near * frame);
+    body = mix(body, concrete, near * max(lintel, max(fins * pier, gallery * slab)));
+    float mullion = (1. - smoothstep(.008, .025 + d.x, abs(f.x - .5)));
+    float transom = 1. - smoothstep(.008, .021 + d.y, abs(f.y - .659));
+    vec3 glass = windowGlass(f, d, roll, max(mullion, transom * (1. - office)), lod, office);
+    float lit = step(.761 + .09 * office, blockHash(id.yx + seed * 13.));
+    // Franjas de vitrinas, locales a media persiana y cenefas de color en planta baja.
+    if (baseFloor > .5) {
+      float grille = step(.62, bay);
+      float rib = .3 + .047 * cos(m.y * 57.) * (1. - smoothstep(.006, .026, d.y));
+      glass = mix(glass, vec3(rib, rib, rib * .94), grille);
+      lit = (1. - grille) * step(.39, roll);
+      vec3 strip = mix(vec3(.128, .26, .234), vec3(.55, .211, .091), seed);
+      body = mix(body * .81, strip, facadeBand(f.y, .791, .959, d.y) * near);
+    }
+    float fromTop = vBlockHeight - m.y, dy = max(.001, fwidth(m.y));
+    float coping = 1. - smoothstep(.154, .209 + dy, fromTop);
+    float cornice = facadeBand(fromTop, .207, .423, dy);
+    float cover = mix(pane, 2. * wide * (header - sill), lod);
+    vec3 col = mix(body, glass, cover);
+    // Balcones de ladrillo con frente de antepecho y pasamanos metálico.
+    float galleryRow = gallery * (1. - baseFloor) * near * step(.18, bay);
+    float guard = facadeBand(f.y, .227, .271, d.y);
+    col *= 1. - galleryRow * (.44 * guard + .39 * facadeBand(f.y, .821, .984, d.y));
+    col = mix(col, wall * 1.03, galleryRow * facadeBand(f.y, .06, .224, d.y));
+    col = mix(col, concrete, coping * near);
+    col *= 1. - .45 * cornice * near;
+    float level = mix(lit * (.69 + .31 * roll) * pane, .043, lod);
+    glow = mix(vec3(1., .679, .345), vec3(.703, .847, .959), step(.83 - .29 * office, roll)) * level * night * .92;
+    float contact = mix(.53, 1., smoothstep(0., 7., m.y + vBlockFrontage.z * 3.));
+    return col * contact * (side ? .95 : 1.);
+  }
+
   vec3 frontageColor(vec3 wall, vec3 n, float night, out vec3 glow) {
     float kind = vBlockFrontage.x;
     float colonial = step(2.5, kind) * (1. - step(3.5, kind));
@@ -182,8 +309,7 @@ export const BACKDROP_FRONTAGE_GLSL = /* glsl */`
     material = mix(material, material * .67, lintel * openings * (1. - lod));
     float mullion = 1. - smoothstep(.012, .02 + d.x, abs(f.x - mid));
     float crossbar = 1. - smoothstep(.007, .012 + d.y, abs(f.y - mix(.55, .62, colonial)));
-    vec3 glass = mix(vec3(.083, .113, .128), vec3(.19, .233, .236), blockHash(id + vBlockSeed * 19.));
-    glass = mix(glass, mix(vec3(.29, .24, .186), vec3(.2, .245, .228), tendency), max(mullion, crossbar) * (1. - lod));
+    vec3 glass = windowGlass(f, d, blockHash(id + vBlockSeed * 19.), max(mullion, crossbar), lod, 0.);
     glass = mix(glass, vec3(.198, .164, .126), foot * first * (1. - shop) * .73);
     float cover = mix(opening, .16 + .09 * shop, lod) * openings;
     float lightMask = step(.59 + .1 * shop, blockHash(id + vBlockSeed * 31.));

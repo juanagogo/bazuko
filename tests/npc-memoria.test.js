@@ -101,6 +101,55 @@ test('el chisme pasa al de al lado más flojo, se apaga a la tercera y no se rep
   assert.equal(a.tell(e, 12), false);
 });
 
+test('el chisme conserva la antigüedad del hecho aunque llegue tarde y pase por dos personas', () => {
+  const a = new Memory(), b = new Memory(), c = new Memory();
+  a.remember('robo', 1, 0);
+  assert.equal(a.tell(b, 40), true);
+  assert.equal(b.tell(c, 60), true);
+  assert.equal(a.tell(b, 80), false, 'repetirlo no refresca la noticia');
+  for (const t of [60, 120, 175, MEMORY.witness]) {
+    assert.ok(Math.abs(b.grudge(t) - a.grudge(t) * MEMORY.hearsay) < 1e-9);
+    assert.ok(Math.abs(c.grudge(t) - b.grudge(t) * MEMORY.hearsay) < 1e-9);
+  }
+});
+
+test('el aviso espera a que ambos estén disponibles en el andén, se miran y el otro asiente después', async () => {
+  const nav = plaza(), a = await walker([20, 0, 20], nav), b = await walker([22, 0, 20], nav);
+  const s = scene([a, b]), player = new THREE.Vector3(20, 0, 30);
+  stand(a); stand(b);
+  run(s, .3, player);
+  const sender = a.mind.aware.memory, listener = b.mind.aware.memory;
+  sender.remember('golpe', 1, s.minds.time);
+  const said = [];
+  a.say = text => said.push(text);
+  a.mind.random = () => 0;
+  for (const busy of ['dormido', 'telefono']) {
+    b.stance = busy;
+    run(s, 1.3, player);
+    assert.equal(listener.grudge(s.minds.time), 0, busy);
+  }
+  stand(b);
+  const sidewalk = nav.isSidewalkAt.bind(nav);
+  nav.isSidewalkAt = p => p.x < 21 && sidewalk(p);
+  run(s, 1.3, player);
+  assert.equal(listener.grudge(s.minds.time), 0, 'no se atraviesa el cruce para avisar');
+  nav.isSidewalkAt = sidewalk;
+  let started = 0, answered = 0, nodded = false;
+  run(s, 3, player, () => {
+    if (!started && a.mind.encounter.target() === b) started = s.minds.time;
+    if (!answered && b.mind.encounter.target() === a) answered = s.minds.time;
+    if (b.mind.encounter.nod(s.minds.time) > .1 && b.mind.encounter.target() === a) nodded = true;
+    assert.equal(a.position.distanceTo(a.home) + b.position.distanceTo(b.home), 0);
+  });
+  assert.ok(started && answered - started > .18 && nodded);
+  assert.ok(a.root.rotation.y > 1.2 && b.root.rotation.y < -1.2);
+  assert.ok(listener.strongest(s.minds.time).heard);
+  assert.equal(said.length, 1);
+  assert.doesNotMatch(said[0], /robando/, 'no inventa un robo al contar lo que vio');
+  assert.ok(!a.mind.encounter.target() && !b.mind.encounter.target());
+  a.dispose(); b.dispose(); s.minds.dispose();
+});
+
 test('pedir limosna: si toda la gente de alrededor se acuerda de algo, nadie da y se lo dicen; el perro no cuenta', () => {
   const said = [];
   const person = refuses => ({ person: {}, position: new THREE.Vector3(), mind: { refusesAlms: () => refuses, sayRefusal() { said.push(refuses); } } });
@@ -128,6 +177,52 @@ test('pedir limosna: si toda la gente de alrededor se acuerda de algo, nadie da 
   result = null;
   other._beg();
   assert.ok(result && result.reason !== 'memoria', JSON.stringify(result));
+});
+
+test('al pedir, responde una persona disponible que no tenga recelo y se mantiene la recompensa original', async () => {
+  for (const kind of ['monedas', 'billete', 'comida', 'ignorado']) {
+    const nav = plaza(), player = { position: new THREE.Vector3(20, 0, 22), playBeg() {} };
+    const wary = await walker([20, 0, 20.6], nav), near = await walker([21, 0, 20], nav), far = await walker([22, 0, 20], nav);
+    const people = [wary, near, far], s = scene(people);
+    for (const n of people) stand(n);
+    near.style = kind === 'comida' ? { carry: 'izquierda' } : {};
+    run(s, .65, player.position);
+    assert.ok(wary._bubbleEl, 'ya estaba saludando al jugador');
+    wary.mind.aware.memory.remember('robo', .65, s.minds.time);
+    const stats = new StatsSystem(), gifts = [];
+    stats.higiene = 100; stats.energia = 40; stats.dinero = 0;
+    const interaction = new InteractionSystem(player, { add: id => gifts.push(id) }, stats, { play() {} },
+      null, { getEffect: (_k, b) => b }, null);
+    interaction.setPedestrians(people);
+    let result;
+    window.addEventListener('beg-result', e => { result = e.detail; }, { once: true });
+    const draws = { monedas: [.5, .5, .5], billete: [.5, .5, 0], comida: [.5, 0], ignorado: [0] }[kind];
+    const rng = Math.random;
+    Math.random = () => draws.shift() ?? .5;
+    interaction._beg();
+    Math.random = rng;
+    let nodded = false;
+    run(s, 1.5, player.position, () => {
+      if (near.mind.encounter.target()?.isPlayer && near.mind.encounter.nod(s.minds.time) > .1) nodded = true;
+    });
+    assert.equal(stats.energia, 37);
+    assert.equal(stats.dinero, result.money ?? 0);
+    assert.equal(gifts.length, kind === 'comida' ? 1 : 0);
+    assert.ok(!wary._bubbleEl && !far._bubbleEl, 'nadie más respondió');
+    if (kind === 'ignorado') {
+      assert.equal(result.reason, 'ignored');
+      assert.ok(!nodded && !near._bubbleEl);
+    } else {
+      assert.ok(result.success && nodded);
+      assert.equal(near.mind.encounter.kind, 'ayuda');
+      assert.equal(near._stanceNow(), kind === 'comida' ? null : 'hablar');
+      assert.match(near._bubbleEl.textContent, {
+        comida: /sirve|aproveche/, monedas: /poquito|rinda/, billete: /Guárdelo|almuerzo/
+      }[kind]);
+    }
+    for (const n of people) n.dispose();
+    s.minds.dispose();
+  }
 });
 
 test('quien duerme o cayó inconsciente no contesta a la limosna ni hace gastar energía', async t => {

@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import * as THREE from 'three';
+import * as characters from '../src/character/RealisticCharacter.js';
 import * as textures from '../src/world/bogota/textures.js';
-import { INTERACT_RANGE, TILE_SIZE } from '../src/utils/constants.js';
+import { INTERACT_RANGE, PLAYER_RADIUS, TILE_SIZE } from '../src/utils/constants.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+import { InteractionSystem } from '../src/systems/InteractionSystem.js';
 import { pedestrianCrossings } from '../src/world/bogota/StreetCrossings.js';
 
 const textureSet = () => ({ map: new THREE.Texture(), bumpMap: new THREE.Texture(), roughnessMap: null, emissiveMap: new THREE.Texture() });
@@ -14,12 +16,14 @@ for (const name of ['radialSprite', 'lightbox', 'neon']) replacements[name] = ()
 mock.module('../src/world/bogota/textures.js', { namedExports: replacements });
 mock.module('../src/utils/signs.js', { namedExports: { signTexture: () => new THREE.Texture(), signMesh: () => new THREE.Group() } });
 mock.module('../src/character/RealisticCharacter.js', { namedExports: {
-  REALISTIC_SCALE: 1.08, createRealisticCharacter: async () => ({ group: new THREE.Group(), update() {} }),
+  ...characters, createRealisticCharacter: async () => ({ group: new THREE.Group(), update() {} }),
   loadCatalog: async () => ({}), normalizeReal: (_, look) => look, optionsFor: () => [{ id: 'test' }]
 } });
 const { Bogota } = await import('../src/world/districts/Bogota.js');
 const { streetLifePlaces, restorePilaWaypoint, isFreeSpot, TRANSIT_ANCHORS } = await import('../src/world/bogota/streetLifePlaces.js');
 const { PilaPublica, HogarDePaso, TransitStop } = await import('../src/entities/StreetLifeProps.js');
+const { Game } = await import('../src/core/game.js');
+const { MapView } = await import('../src/ui/MapView.js');
 
 const city = new Bogota(), scene = new THREE.Scene(), collisions = new CollisionSystem();
 city.build(scene, collisions);
@@ -116,6 +120,81 @@ test('las tres paradas del transporte existen, se llega a pie y no hay cajas enc
     assert.ok(isFreeSpot(city, collisions, s.x, s.z), s.id);
     assert.ok(gps.isRoutable(s.x, s.z), `${s.id} en ${s.x}, ${s.z} no se alcanza a pie`);
     assert.ok(Math.hypot(s.x - TRANSIT_ANCHORS.find((a) => a.id === s.id).x, s.z - TRANSIT_ANCHORS.find((a) => a.id === s.id).z) <= 10);
+  }
+});
+
+function gameWithStops(t) {
+  const player = { position: new THREE.Vector3() }, interaction = new InteractionSystem(player);
+  const stops = places.transit.map(stop => {
+    const reader = new TransitStop(scene, new THREE.Vector3(stop.x, city.getGroundHeight(stop.x, stop.z), stop.z), stop);
+    interaction.register(reader);
+    t.after(() => reader.dispose());
+    return reader;
+  });
+  return Object.assign(Object.create(Game.prototype), {
+    player, interaction, street: { stops }, world: { active: city }, gps: city.createGpsNavigation(),
+  });
+}
+
+test('el mapa y el radar marcan una sola vez cada estación y el recorrido desde el cambuche termina con E', t => {
+  const game = gameWithStops(t), { gps, interaction, player } = game;
+  const map = Object.assign(Object.create(MapView.prototype), { game, filter: 'todo', zoom: 1 });
+  const stations = game._getPOIs().filter(p => /Portal del Centro|Estación.*Calle (72|26)/.test(p.name));
+  assert.equal(stations.length, 3);
+  const input = { isDown: () => false, consumePress: () => false };
+  const { x: sx, z: sz } = city.reserved.spawn, delta = new THREE.Vector3(), next = delta.clone();
+  for (const reader of game.street.stops) {
+    const marker = stations.find(p => p.name === reader.title);
+    assert.ok(marker?.fijo && marker.hito && map._visiblePois().includes(marker));
+    const { name, icon, x, z } = marker;
+    assert.equal(icon, reader.stop.sistema === 'Metro' ? '🚇' : '🚏');
+    assert.deepEqual([x, z], [reader.position.x, reader.position.z]);
+    const pos = player.position.set(sx, city.getGroundHeight(sx, sz), sz);
+    assert.ok(game.setGpsWaypoint({ name, icon, x, z }, { silent: true }));
+    assert.deepEqual(gps.route.at(-1), { x, z });
+    assert.equal(gps.waypoint.arrivalDistance, INTERACT_RANGE);
+    walk: for (const point of gps.remainingRoute(pos).slice(1)) {
+      let distance = Math.hypot(point.x - pos.x, point.z - pos.z);
+      while (distance > .01) {
+        delta.set(point.x - pos.x, 0, point.z - pos.z).clampLength(0, .1);
+        collisions.resolveMove(pos, delta, PLAYER_RADIUS, next);
+        pos.copy(next);
+        pos.y = city.getMovementGroundHeight(pos.x, pos.z, pos.y);
+        const remaining = Math.hypot(point.x - pos.x, point.z - pos.z);
+        assert.ok(remaining < distance - .00001, `paso libre a ${name} en ${pos.toArray()}`);
+        distance = remaining;
+        interaction.update(0, input);
+        const canTravel = interaction.currentTarget === reader;
+        assert.equal(gps.update(pos), canTravel ? 'arrived' : null);
+        if (canTravel) break walk;
+      }
+    }
+    assert.equal(interaction.currentTargetType, 'transit');
+    assert.equal(gps.lastArrival.name, name);
+  }
+});
+
+test('las rutas guardadas al centro de la estación y al lector recuperan la llegada con E sin mover marcas manuales', t => {
+  const game = gameWithStops(t), { gps, interaction } = game;
+  const previous = {
+    portal: { name: 'Portal del Centro', icon: '🚏', x: 75, z: -30 },
+    metro72: { name: 'Metro de Bogotá · Estación Calle 72', icon: '🚇', x: 75, z: 115 },
+    metro26: { name: 'Metro de Bogotá · Estación Central (Calle 26)', icon: '🚇', x: 75, z: 193 },
+  };
+  const { x, z } = city.reserved.spawn;
+  for (const reader of game.street.stops) {
+    const saved = previous[reader.stop.id];
+    const manual = { ...saved, name: 'Punto marcado', icon: '📍' };
+    game.player.position.set(x, 0, z);
+    assert.ok(game.setGpsWaypoint(manual, { silent: true }));
+    assert.deepEqual(gps.serialize(), manual);
+    assert.ok(game.setGpsWaypoint(saved, { silent: true }));
+    assert.equal(gps.waypoint.name, reader.title);
+    assert.deepEqual(gps.route.at(-1), { x: reader.position.x, z: reader.position.z });
+    assert.ok(game.setGpsWaypoint(gps.serialize(), { silent: true }));
+    assert.equal(gps.update(reader.position), null, 'el lector aún no tiene el turno de E');
+    interaction.currentTarget = reader;
+    assert.equal(gps.update(reader.position), 'arrived');
   }
 });
 

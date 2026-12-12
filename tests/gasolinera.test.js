@@ -6,6 +6,7 @@ import { GAS_STATION, GAS_OBSTACLES, buildGasStation, underGasCanopy } from '../
 import { AVISO_DE_PRECIOS, LUMINARIAS, PRECIOS, PUERTA, piezasDeGasolinera, pintarTexturasDeGasolinera } from '../src/world/bogota/gasolineraPiezas.js';
 import { Bogota } from '../src/world/districts/Bogota.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+import { CameraRig } from '../src/core/Camera.js';
 
 const CHOQUES = [
   [154, 114, 13, 4, 3.4],
@@ -25,6 +26,35 @@ const AZAR_DE_LA_OBRA = 384, MALLAS_QUE_FUNDE_LA_CIUDAD = 39, LOTES_QUE_FUNDE_LA
 const redondo = n => Math.round(n * 1000) / 1000;
 const enElLote = (x, z) => x >= GAS_STATION.x0 && x <= GAS_STATION.x1 && z >= GAS_STATION.z0 && z <= GAS_STATION.z1;
 const orden = lista => lista.map(fila => fila.map(redondo).join(' ')).sort();
+
+test('la cámara del carro pasa bajo el techo de los surtidores y retoma la altura del jugador al salir', t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerWidth: 1440, innerHeight: 900, addEventListener() {} };
+  t.after(() => { globalThis.window = previousWindow; });
+  const { estacion } = levantar();
+  const ceiling = estacion.userData.cameraCeiling;
+  assert.deepEqual(ceiling.min.toArray(), [145.25, 0, 92.5]);
+  assert.deepEqual(ceiling.max.toArray().map(redondo), [162.75, 4.72, 107.5]);
+  const collisions = new CollisionSystem();
+  const release = collisions.addCameraCeiling(ceiling);
+  const rig = new CameraRig(new THREE.Scene(), { addEventListener() {} });
+  rig.distance = 8.5;
+  rig.pitch = .54;
+  rig.yaw = 0;
+  const car = new THREE.Vector3(154, .12, 100);
+  const follow = z => {
+    car.z = z;
+    rig.follow(car, 1 / 60, collisions);
+    return rig.camera.position.y;
+  };
+  assert.ok(follow(100) < ceiling.max.y - .1);
+  assert.ok(follow(89) < ceiling.max.y - .1, 'ya salió el carro y la cámara continúa bajo el alero');
+  for (let z = 88; z >= 68; z -= .1) follow(z);
+  assert.ok(rig.camera.position.y > ceiling.max.y + 1);
+  assert.equal(rig.pitch, .54);
+  release();
+  assert.equal(collisions.cameraCeilings.size, 0);
+});
 
 function levantar() {
   const pedidos = [], real = Math.random;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { azarPropio, sinGastarAzar } from './concretoViaducto.js';
 
 export const PEAK_ANGLE = -.205;
 export const FIGURE_ANGLE = Math.PI / 30;
@@ -6,12 +7,45 @@ export const FIGURE_ANGLE = Math.PI / 30;
 const TAU = Math.PI * 2;
 const SEGMENTS = 240;
 const RUN = 340;
-const FRONT_ROWS = [0, .08, .17, .26, .36, .46, .57, .68, .8, .9, 1, 1.22, 1.48, 1.7];
-const BACK_ROWS = [0, .45, .76, 1, 1.36];
+// Una sola contrapendiente basta donde no se camina. Reservamos los vértices para las crestas.
+const FRONT_ROWS = [0, .08, .17, .26, .36, .46, .57, .68, .8, .9, 1, 1.7];
+const BACK_ROWS = [0, .68, 1, 1.36];
 const smooth = (start, end, x) => THREE.MathUtils.smoothstep(x, start, end);
 const lerp = THREE.MathUtils.lerp;
 const bell = (angle, center, width) => Math.exp(-(((angle - center) / width) ** 2));
 const easternSlope = angle => smooth(.44, .87, Math.cos(angle));
+
+// Una muestra de bosque continuo. Radios, inclinación y altura varían incluso dentro
+// del mismo rodal. Los bordes envuelven y los mipmaps integran las copas subpíxel.
+export function backdropCanopy() {
+  const size = 256, pixels = new Uint8Array(size * size), rand = azarPropio(0x6852a);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = 55 + rand() * 38;
+  for (let i = 0; i < 1640; i++) {
+    const x = rand() * size, y = rand() * size;
+    const rx = 1.75 + rand() * 3.66, ry = rx * (.75 + rand() * .62);
+    const lean = (rand() - .5) * .53, tone = .56 + .51 * rand();
+    const range = Math.ceil(1.42 * Math.max(rx, ry));
+    for (let j = Math.floor(y) - range; j <= y + range; j++) {
+      const v = (j - y) / ry;
+      for (let k = Math.floor(x) - range; k <= x + range; k++) {
+        const u = (k - x) / rx + lean * v;
+        const r = u * u + v * v + .23 * (rand() - .5);
+        if (r >= 1) continue;
+        const leaf = (94 + 102 * Math.sqrt(1 - r) + 22 * u + 19 * v + rand() * 27) * tone;
+        const at = ((j + size) % size) * size + ((k + size) % size);
+        pixels[at] = Math.min(255, Math.max(pixels[at], leaf));
+      }
+    }
+  }
+  const texture = sinGastarAzar(0x6852b, () => new THREE.DataTexture(pixels, size, size, THREE.RedFormat));
+  texture.name = 'Copas distantes de los cerros';
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function ridgeHeight(angle) {
   const east = Math.max(0, Math.cos(angle)), south = Math.max(0, Math.sin(angle)),
@@ -21,7 +55,7 @@ function ridgeHeight(angle) {
   const seam = 1 - smooth(2.7, Math.PI, Math.abs(angle));
   const noise = seam * (Math.sin(angle * 7.3 + 1) * 8 + Math.sin(angle * 17.1 + 2.1) * 4.6
     + Math.sin(angle * 41.7) * 1.8 + Math.sin(angle * 3.1) * 7);
-  const peaks = 62 * bell(angle, PEAK_ANGLE, .082) + 56 * bell(angle, FIGURE_ANGLE, .092);
+  const peaks = 80 * bell(angle, PEAK_ANGLE, .082) + 72 * bell(angle, FIGURE_ANGLE, .092);
   // Lomos desiguales hacia Chapinero y San Cristóbal, y el boquerón del Vicachá entre los santuarios.
   const shoulders = 24 * bell(angle, -.69, .18) + 23 * bell(angle, -.34, .095)
     + 24 * bell(angle, .25, .15) + 28 * bell(angle, .55, .17);
@@ -49,7 +83,9 @@ function createSurface(ringAt) {
     const erosion = midSlope * water;
     const slope = ridgeHeight(angle) * lift + folds - 2;
     const cut = erosion * Math.min(36, Math.max(0, slope) * .64);
-    const y = slope + midSlope * spurs - cut;
+    const shoulder = smooth(.68, 1, t) * lift * (11 * bell(angle, 1.08, .091)
+      + 19 * bell(angle, 1.72, .21) - 15 * bell(angle, 1.38, .15) + 10 * bell(angle, 2.03, .092));
+    const y = slope + midSlope * spurs - cut + shoulder;
     return { radius, y: Math.max(.5, y), erosion };
   };
 }
@@ -63,7 +99,7 @@ function vegetation(angle, t, y, erosion) {
   const settlement = bell(angle, Math.PI / 2, .56) * (1 - smooth(.46, .77, t));
   const wet = erosion * .44;
   const canopy = (1 - .74 * scrub) * (1 - .84 * settlement);
-  const green = .206 + mosaic * .047;
+  const green = .235 + mosaic * .055;
   const r = lerp(lerp(lerp(.225, .15, thicket), .347, scrub), .39, settlement);
   const g = lerp(lerp(lerp(.269, green, thicket), .336, scrub), .294, settlement);
   const b = lerp(lerp(lerp(.194, .141, thicket), .221, scrub), .224, settlement);
@@ -146,10 +182,10 @@ function distantSurface(angle, t, ringAt) {
   const setback = Math.cos(angle * 3 + .5) * 67 + Math.sin(angle * 7) * 29;
   const radius = ringAt(angle) + 1050 + setback + (t - 1) * 370;
   const east = Math.max(0, Math.cos(angle)), south = Math.max(0, Math.sin(angle));
-  const ridge = 48 + 108 * east ** 1.3 + 115 * south ** 1.5
+  const ridge = 48 + 120 * east ** 1.3 + 128 * south ** 1.5
     + 36 * bell(angle, -.07, .21) + 31 * bell(angle, .56, .23)
     + 19 * bell(angle, -.137, .044) + 12 * bell(angle, .01, .047) - 9 * bell(angle, -.054, .03)
-    + Math.sin(angle * 9 + 2) * 14 + Math.sin(angle * 31) * 6;
+    + Math.sin(angle * 9 + 2) * 14 + Math.sin(angle * 31) * 6 + Math.sin(angle * 83) * 3;
   const lift = t <= 1 ? t ** 1.31 : 1 - (t - 1) * 1.3;
   return { radius, y: 1 + ridge * lift };
 }
@@ -207,7 +243,36 @@ export function buildBackdropTerrain({ width, height, corridors }) {
     const [r, g, b, canopy] = vegetation(angle, t, y, erosion);
     push(cx + dx * radius, y, cz + dz * radius, r, g, b, canopy);
   });
-  const farAngles = Array.from({ length: SEGMENTS / 2 }, (_, i) => -Math.PI + i * TAU / (SEGMENTS / 2));
+  // Borde del bosque detrás de la divisoria. Las copas se agrupan donde hay pinos y
+  // dejan despejadas las dos terrazas. El perfil comparte la pasada opaca del cerro.
+  const crest = frontStart + FRONT_ROWS.indexOf(1);
+  const canopyStart = position.length / 3;
+  for (let i = 0; i < angles.length; i++) {
+    const a = 3 * (crest + i * FRONT_ROWS.length);
+    const b = 3 * (crest + ((i + 1) % angles.length) * FRONT_ROWS.length);
+    const step = (angles[i + 1] ?? Math.PI) - angles[i];
+    const samples = angles[i] > -1.08 && angles[i] < 2.2 ? 4 : 1;
+    for (let j = 0; j < samples; j++) {
+      const u = j / samples, angle = angles[i] + u * step;
+      const clear = smooth(.031, .055, Math.min(Math.abs(angle - PEAK_ANGLE), Math.abs(angle - FIGURE_ANGLE)));
+      const wood = .5 + .28 * Math.sin(92 * angle) + .22 * Math.sin(28 * angle);
+      const crown = .7 + 1.9 * Math.sin(801 * angle) ** 2 + wood * (1.7 + 3.8 * Math.sin(397 * angle) ** 2);
+      const x = lerp(position[a], position[b], u) + 3 * Math.cos(angle);
+      const y = lerp(position[a + 1], position[b + 1], u);
+      const z = lerp(position[a + 2], position[b + 2], u) + 3 * Math.sin(angle);
+      push(x, y - 4, z, .134, .207, .139, 1);
+      push(x, y + lerp(-2, crown, clear), z, .176, .248 + .05 * wood, .147, 1);
+    }
+  }
+  for (let i = canopyStart; i < position.length / 3; i += 2) {
+    const j = i + 2 === position.length / 3 ? canopyStart : i + 2;
+    index.push(i, j, i + 1, j, j + 1, i + 1);
+  }
+  const farAngles = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const angle = -Math.PI + i * TAU / SEGMENTS;
+    if (i % 2 === 0 || (angle > -.7 && angle < 1.9)) farAngles.push(angle);
+  }
   ring(farAngles, BACK_ROWS, (angle, t, dx, dz) => {
     const { radius, y } = distantSurface(angle, t, ringAt);
     push(cx + dx * radius, y, cz + dz * radius, .27, .312, .318, 0, 1);

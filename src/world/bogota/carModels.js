@@ -11,6 +11,7 @@ import { OPTICS } from './carLamps.js';
 import { addSuvWindows } from './carSuvWindows.js';
 import { TECHO, TUBOS, TUBO_LARGO } from './pasajerosBuseta.js';
 import { addBusetaInterior } from './BusetaInterior.js';
+import { addCabin, cabinFirewall, cabinFloor, cabinRoof } from './cabinaCarro.js';
 import { TODOTERRENO_PATRULLA } from './carTodoterreno.js';
 import { pickupDetail, pickupParts } from './carPickup.js';
 import { ESMALTE_PATRULLA, VERDE_PATRULLA } from './pinturaPatrulla.js';
@@ -136,45 +137,24 @@ export function makeKit(body, b, spec, kind) {
         }, { color, out: [0, 0, 1], metal: PATCH_FLAG });
       }
     },
-    /** Interior sencillo: tablero, asientos y volante, visibles tras el vidrio ahumado. */
-    interior({ dash, seat, rear = null, floor = .42, belt, hw, height = .5, wheelZ = .37, tapiceria = null }) {
-      const dark = COLOR.dash;
-      const cloth = tapiceria ? { color: [1, 1, 1], uv: (u, v) => rectUv(tapiceria, u, 1 - v) } : { color: COLOR.seat };
-      box(b.trim, [.34, .14, hw * 1.86], [dash, belt - .06, 0], { color: dark });
-      box(b.trim, [.20, .24, hw * 1.7], [dash + .08, belt - .22, 0], { color: dark });
-      for (const z of [-wheelZ, wheelZ]) {
-        box(b.trim, [.46, .12, .46], [seat - .02, floor + .10, z], cloth);
-        bar(b.trim, [seat - .22, floor + .12, z], [seat - .31, floor + height + .10, z], .10, .44, cloth);
-        box(b.trim, [.09, .16, .24], [seat - .33, floor + height + .23, z], cloth);
-      }
-      if (rear !== null) {
-        box(b.trim, [.46, .12, hw * 1.6], [rear, floor + .08, 0], cloth);
-        bar(b.trim, [rear - .22, floor + .10, 0], [rear - .28, floor + height + .02, 0], .10, hw * 1.6, cloth);
-      }
-      // Volante: anillo inclinado hacia el conductor, al lado izquierdo (−Z).
-      const wheel = new THREE.TorusGeometry(.15, .016, 3, 9);
-      wheel.rotateY(Math.PI / 2); wheel.rotateZ(.42);
-      wheel.translate(dash - .24, belt - .02, -wheelZ);
-      addTorus(b.trim, wheel, COLOR.rubber);
-      box(b.trim, [.04, .04, .24], [dash - .24, belt - .02, -wheelZ], { color: COLOR.rubber });
-      bar(b.trim, [dash - .24, belt - .02, -wheelZ], [dash - .06, belt - .12, -wheelZ], .05, .05, { color: COLOR.rubber });
-    },
+    interior(params) { addCabin(b.trim, params, params.front ?? spec.windshield[1] - .03); },
     /** Forro del habitáculo: sin él, por el vidrio se vería el cielo a través de la chapa, que solo pinta su cara externa. */
     liner() {
       const it = spec.interior, x1 = it.front ?? spec.windshield[1] - .03, x0 = it.back ?? (spec.backlight ? spec.backlight[0] + .05 : spec.axleR);
       const floor = it.floor - .08;
-      addGrid(b.trim, 7, 1, (i, j) => {
-        const x = lerp(x0, x1, i / 7), y = j ? body.belt(x) - .01 : floor;
+      // La buseta ya trae su piso, tarimas y pasillo en BusetaInterior.
+      if (spec.id !== 'buseta') cabinFloor(b.trim, body, x0, x1, floor);
+      const spans = [x0, it.seat - .45, it.dash + .04, x1];
+      addGrid(b.trim, 3, 1, (i, j) => {
+        const x = spans[i], y = j ? body.belt(x) + .005 : floor;
         return [x, y, Math.max(.2, body.sideZ(x, y) - .03)];
-      }, { color: COLOR.dash, out: [0, 0, -1] });
-      addGrid(b.trim, 5, 3, (i, j) => {
-        const x = lerp(x0, x1, i / 5), z = lerp(-1, 1, j / 3) * body.edgeZ(x);
-        return [x, Math.max(body.topY(x, z) - .04, body.belt(x)), z];
-      }, { color: COLOR.headliner, mirror: false, out: [0, -1, 0] });
-      for (const [x, s] of [[x0, 1], [x1, -1]]) {
-        const yt = Math.max(body.topY(x, 0) - .03, body.belt(x));
-        addGrid(b.trim, 2, 1, (i, j) => [x, j ? yt : floor, lerp(-1, 1, i / 2) * body.hw(x) * .93], { color: COLOR.dash, mirror: false, out: [s, 0, 0] });
-      }
+      }, { color: [1, 1, 1], out: [0, 0, -1], uv: (u, v) => rectUv(RECT.doorCard, u > .5 ? 1 : 0, 1 - v) });
+      cabinRoof(b.trim, body, x0);
+      const rearTop = spec.backlight ? body.belt(x0) + .02 : body.topY(x0, 0) - .03;
+      const rearWidth = body.hw(x0) * .93;
+      addGrid(b.trim, 1, 1, (i, j) => [x0, j ? rearTop : floor, i ? rearWidth : -rearWidth],
+        { color: COLOR.dash, mirror: false, out: [1, 0, 0] });
+      cabinFirewall(b.trim, body, x1, floor);
     },
     spoiler(x0, x1, zHalf, y, drop = .05) {
       const first = b.paint.P.length;
@@ -193,9 +173,12 @@ export function makeKit(body, b, spec, kind) {
     floorPlate() {
       const y = spec.floorY ?? spec.bottomMid + .02;
       const front = spec.axleF - spec.archR - .02, back = spec.axleR + spec.archR + .02, hw = body.hw(0) * .93;
-      box(b.trim, [front - back, .02, hw * 2], [(front + back) / 2, y, 0], { color: COLOR.dark });
-      box(b.trim, [spec.archR * 2, .02, hw * .9], [spec.axleF, spec.archY + .1, 0], { color: COLOR.dark });
-      box(b.trim, [spec.archR * 2, .02, hw * .9], [spec.axleR, spec.archY + .1, 0], { color: COLOR.dark });
+      // Solo la cara inferior mira al exterior. Los triángulos de los cantos y tapas se usan en la cabina.
+      const undertray = (x, h, length, width) => addGeo(b.trim, new THREE.PlaneGeometry(length, width), {
+        rotation: [Math.PI / 2, 0, 0], position: [x, h - .01, 0], color: COLOR.dark,
+      });
+      undertray((front + back) / 2, y, front - back, hw * 2);
+      for (const axle of [spec.axleF, spec.axleR]) undertray(axle, spec.archY + .1, spec.archR * 2, hw * .9);
     },
     exhaust(x, y, z) {
       tube(b.trim, [x + .22, y, z], [x - .02, y, z], .028, 6, { color: COLOR.exhaust, metal: .6 });
@@ -231,13 +214,6 @@ function flatPlate(body, b, end, y, h, w, off) {
   quad(b.lamp, w / 2, y, y + h, .006, { color: [1, 1, 1], lamp: LAMP.PLATE, uv: (u, v) => rectUv(RECT.plate, nose ? 1 - u : u, 1 - v) });
 }
 
-function addTorus(batch, geometry, color) {
-  const p = geometry.attributes.position, n = geometry.attributes.normal, base = batch.count;
-  for (let i = 0; i < p.count; i++) batch.v(p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i), undefined, undefined, color[0], color[1], color[2], 0);
-  const idx = geometry.index;
-  for (let i = 0; i < idx.count; i += 3) batch.tri(base + idx.getX(i), base + idx.getX(i + 1), base + idx.getX(i + 2));
-  geometry.dispose();
-}
 
 /** Franja ajedrezada del taxi: 10 cm bajo las ventanas, de arco a arco; crece hacia abajo para no subirse a las manijas. */
 export function dameroDe(spec, body) {
@@ -509,7 +485,7 @@ export const CAR_MODELS = {
     crease: .007, wheel: { rim: 'rimTapa', width: .185, depth: .018, spokes: 7 },
     mirror: { x: .863, y: .996 }, wiper: 2,
     gaps: { doors: [[-.020, .995], [-1.24, -.020]], hood: 1.96, trunk: -1.50, fuel: [-1.62, .959] },
-    interior: { dash: .78, seat: .15, rear: -.75, floor: .36, belt: .97, hw: .77, height: .52, tapiceria: RECT.seat },
+    interior: { dash: .78, seat: .15, rear: -.75, floor: .36, belt: .97, hw: .77, height: .52, tapiceria: RECT.seat, gaugeLift: .051 },
     driver: { x: .17, z: -.38, h: 1.40 },
     parts(k) {
       k.optic('sedanPopularHead', { off: .018 }); k.optic('sedanPopularGrille', { off: .011 });
@@ -554,7 +530,7 @@ export const CAR_MODELS = {
     crease: .012, wheel: { rim: 'rimAcero', width: .156, depth: .025, spokes: 0, rimRatio: .593 },
     mirror: { x: .775, y: .945 }, wiper: 2,
     gaps: { doors: [[-.263, .913], [-1.49, -.263]], hood: 1.85, hatch: [-1.99, -1.46], fuel: [-1.67, .832] },
-    interior: { dash: .75, seat: .10, rear: -.76, floor: .36, belt: .917, hw: .74, height: .49, tapiceria: RECT.seatPopular },
+    interior: { dash: .75, seat: .10, rear: -.76, floor: .36, belt: .917, hw: .74, height: .49, tapiceria: RECT.seatPopular, gaugeLift: .045 },
     driver: { x: .12, z: -.38, h: 1.35 },
     parts(k) {
       k.optic('hatchPopularHead', { off: .016, bezel: .011 });
@@ -600,7 +576,7 @@ export const CAR_MODELS = {
     crease: .011, tuck: .96, wheel: { rim: 'rimRadios', width: .205, depth: .03, spokes: 7, rimRatio: .72 },
     mirror: { x: .92, y: .92 }, wiper: 2,
     gaps: { doors: [[-.09, 1.05], [-1.0, -.09]], hood: 2.02, trunk: -1.60, fuel: [-1.66, .94] },
-    interior: { dash: .86, seat: .14, rear: -.72, floor: .32, belt: .93, hw: .80, height: .5 },
+    interior: { dash: .86, seat: .14, rear: -.72, floor: .32, belt: .93, hw: .80, height: .5, gaugeLift: .068 },
     driver: { x: .16, z: -.38, h: 1.32 },
     parts(k) {
       k.optic('sedanDeportivoHead'); k.optic('sedanDeportivoGrille');
@@ -735,7 +711,7 @@ export const CAR_MODELS = {
     wheel: { rim: 'rimAleacion', width: .245, depth: .036, spokes: 6, rimRatio: .6 },
     mirror: { x: 1.044, y: 1.32 }, wiper: 2, taxiRoofX: 0,
     noBumperSeam: true, gaps: { doors: [[.148, 1.207], [-.722, .148]], hood: 2.51, fuel: [-1.097, 1.067] },
-    interior: { dash: 1.04, seat: .40, rear: -.32, back: -.819, floor: .58, belt: 1.25, hw: .82, height: .565 },
+    interior: { dash: 1.04, seat: .40, rear: -.32, back: -.819, floor: .58, belt: 1.25, hw: .82, height: .565, gaugeLift: .061 },
     driver: { x: .43, z: -.40, h: 1.70 },
     parts: pickupParts, detail: pickupDetail,
   }),
@@ -912,7 +888,7 @@ export const CAR_MODELS = {
       pintarPanelesBuseta(ctx, carta);
       pintarMugreBuseta(ctx, carta, this.windows.map(([x0]) => x0 - .03), -this.L / 2, 2.95, BUS_ESCAPE);
     },
-    interior: { dash: 3.34, seat: 2.72, rear: null, floor: .92, belt: 1.60, hw: 1.0, height: .65, wheelZ: .55, front: 3.58 },
+    interior: { dash: 3.34, seat: 2.72, rear: null, floor: .92, belt: 1.60, hw: 1.0, height: .65, wheelZ: .55, front: 3.58, gaugeLift: .071 },
     // Su única puerta va adelante, del lado de la acera (ver parts): por ahí se baja el conductor.
     driver: { x: 2.74, z: -.55, h: 2.15, door: { x: 3.34, side: 1 } },
     parts(k) {

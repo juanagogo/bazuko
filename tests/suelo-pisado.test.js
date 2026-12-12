@@ -65,9 +65,17 @@ test('el andén de cada barrio pinta lo de antes igual y gasta el mismo azar', (
   }
 });
 
+test('el asfalto reproduce sus tres mapas físicos con la semilla de la ciudad', () => {
+  const { maps, draws } = recorded(() => TX.asphalt(7));
+  assert.equal(draws, 24, 'tres identificadores de textura');
+  // Los tres mapas se calculan ahora por texel, sin órdenes de dibujo en un lienzo.
+  const digest = texture => createHash('sha256').update(texture.image.data).digest('hex').slice(0, 16);
+  assert.deepEqual([maps.map, maps.bumpMap, maps.roughnessMap].map(digest),
+    ['6f53ec7a528ac5e0', 'c250d1b67d8628d1', '64fe8d182181a63b']);
+});
+
 test('las demás texturas del suelo y de la ciudad no cambian', () => {
   const huellas = {
-    asphalt: [() => TX.asphalt(7), '09596ff50b9dc9b5'],
     concrete: [() => TX.concrete(41), '3f0e21991c1e919d'], brick: [() => TX.brick(3), '7c0b4ff5a4a10723'],
     slab: [() => TX.slab(13), '1b3e29c32043ba76'], cardboard: [() => TX.cardboard(21), '4491e78858d4a581'],
   };

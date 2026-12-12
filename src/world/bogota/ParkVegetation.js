@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { streetWetness } from '../../character/streetMaterials.js';
 import { LAKE_PARK, lakeRadius, lakeWaterInfo, onLakeBridge } from './LakePark.js';
 import { chainSunField } from './SunFieldShader.js';
 
@@ -158,9 +159,11 @@ const PALETTE = {
   grass: ['#607b45', '#7b8950', '#4b6941', '#8b8c56'],
   shrub: ['#496646', '#648056', '#77905c', '#526f53'],
   reeds: ['#7a8959', '#939362', '#627b50'],
-  flowers: ['#dbcdb0', '#bd9db3', '#d5bc86'],
+  flowers: ['#eadcc8', '#c190a6', '#e3b667'],
   seed: ['#77735a', '#96866b']
 };
+const colors = Object.fromEntries(Object.entries(PALETTE).map(([key, values]) => [key, values.map(value => new THREE.Color(value))]));
+const pollen = new THREE.Color('#c9872d');
 
 function createMaterial(windTime) {
   const material = new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true,
@@ -169,11 +172,18 @@ function createMaterial(windTime) {
   material.userData.windTime = windTime;
   material.onBeforeCompile = shader => {
     shader.uniforms.parkWindTime = windTime;
-    shader.vertexShader = `uniform float parkWindTime;\nattribute vec3 treeWind;\n${shader.vertexShader}`
+    shader.uniforms.parkWet = streetWetness;
+    shader.vertexShader = `uniform float parkWindTime;\nuniform float parkWet;\nattribute vec3 treeWind;\n${shader.vertexShader}`
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-        transformed.x += sin(parkWindTime * treeWind.y + treeWind.x) * treeWind.z;
-        transformed.z += cos(parkWindTime * treeWind.y * .73 + treeWind.x) * treeWind.z * .72;
+        float bend = treeWind.z * (.78 + .22 * parkWet);
+        transformed.x += sin(parkWindTime * treeWind.y + treeWind.x) * bend;
+        transformed.z += cos(parkWindTime * treeWind.y * .73 + treeWind.x) * bend * .72;
+        transformed.y -= treeWind.z * parkWet * .28;
       `);
+    shader.fragmentShader = 'uniform float parkWet;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor *= 1. - .24 * parkWet;
+        diffuseColor.rgb *= 1. - .19 * parkWet;`);
   };
   material.customProgramCacheKey = () => 'park-vegetation-v1';
   return chainSunField(material);
@@ -182,7 +192,6 @@ function createMaterial(windTime) {
 // Geometría directa por sector: no se crean cientos de Mesh ni texturas alpha.
 function addCluster(batch, plant) {
   const rng = random(plant.seed), phase = rng() * TAU, frequency = .7 + rng() * .45;
-  const colors = Object.fromEntries(Object.entries(PALETTE).map(([key, values]) => [key, values.map(value => new THREE.Color(value))]));
   const choose = kind => colors[kind][Math.floor(rng() * colors[kind].length)];
   const vertex = (x, y, z, color, shade = 1) => {
     const i = batch.positions.length / 3;
@@ -195,9 +204,20 @@ function addCluster(batch, plant) {
   };
   const blade = (x, z, y, length, width, yaw, lean, color) => {
     const dx = Math.cos(yaw), dz = Math.sin(yaw), sx = -dz * width / 2, sz = dx * width / 2;
-    const a = vertex(x - sx, y, z - sz, color, .68), b = vertex(x + sx, y, z + sz, color, .68);
-    const c = vertex(x + dx * lean * .35 - sx * .6, y + length * .55, z + dz * lean * .35 - sz * .6, color, .96);
-    const d = vertex(x + dx * lean * .35 + sx * .6, y + length * .55, z + dz * lean * .35 + sz * .6, color, 1);
+    if (plant.kind === 'shrub') {
+      // Hojas anchas y algo dobladas por el nervio central.
+      const mx = x + dx * lean * .44, mz = z + dz * lean * .44;
+      const base = vertex(x, y, z, color, .51);
+      const left = vertex(mx - sx, y + length * .69, mz - sz, color, .82);
+      const right = vertex(mx + sx, y + length * .72, mz + sz, color, .97);
+      const ridge = vertex(mx, y + length * .83, mz, color, 1.14);
+      const end = vertex(x + dx * lean, y + length * .89, z + dz * lean, color, 1.05);
+      batch.indices.push(base, right, ridge, ridge, right, end, ridge, end, left, ridge, left, base);
+      return;
+    }
+    const a = vertex(x - sx, y, z - sz, color, .48), b = vertex(x + sx, y, z + sz, color, .55);
+    const c = vertex(x + dx * lean * .25 - sx * .67, y + length * .62, z + dz * lean * .25 - sz * .67, color, .87);
+    const d = vertex(x + dx * lean * .25 + sx * .67, y + length * .62, z + dz * lean * .25 + sz * .67, color, 1);
     const tip = vertex(x + dx * lean, y + length, z + dz * lean, color, 1.08);
     batch.indices.push(a, b, c, b, d, c, c, d, tip);
   };
@@ -223,12 +243,14 @@ function addCluster(batch, plant) {
       const h = plant.height * (.7 + rng() * .3);
       stem(x, z, h, choose('grass'), .006);
       blade(x, z, h * .27, h * .35, .032, angle, .08, choose('grass'));
-      const color = choose('flowers'), center = vertex(x, h, z, color, .88);
+      const color = choose('flowers'), center = vertex(x, h + .005, z, pollen);
       for (let petal = 0; petal < 5; petal++) {
-        const yaw = petal / 5 * TAU;
-        const a = vertex(x + Math.cos(yaw - .4) * .044, h + .009, z + Math.sin(yaw - .4) * .044, color);
-        const b = vertex(x + Math.cos(yaw + .4) * .044, h + .009, z + Math.sin(yaw + .4) * .044, color);
-        batch.indices.push(center, a, b);
+        const yaw = angle + petal / 5 * TAU;
+        const at = (offset, radius, lift, shade) => vertex(x + Math.cos(yaw + offset) * radius,
+          h + lift, z + Math.sin(yaw + offset) * radius, color, shade);
+        const a = at(.52, .029, .011, .87), b = at(-.52, .029, .011, .92);
+        const c = at(.22, .046, .016, 1), d = at(-.22, .046, .016, 1.04);
+        batch.indices.push(center, a, b, a, c, d, a, d, b);
       }
     }
   } else {

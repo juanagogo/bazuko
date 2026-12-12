@@ -97,7 +97,7 @@ test('creador visual adaptable y accesible con movimiento reducido', async ({ pa
     await expect(page.locator('#creator-random')).toBeInViewport();
     const dimensions = await page.locator('#creator-modal').evaluate(root => ({ width: root.scrollWidth, viewport: innerWidth }));
     expect(dimensions.width).toBeLessThanOrEqual(dimensions.viewport);
-    for (const tabName of ['Estilo', 'Cuerpo', 'Pelo', 'Barba', 'Ropa', 'Nombre']) {
+    for (const tabName of ['Estilo', 'Cuerpo', 'Pelo', 'Cara', 'Ropa', 'Nombre']) {
       const tab = page.getByRole('tab', { name: tabName, exact: true });
       await tab.click();
       await expect(tab).toHaveAttribute('aria-selected', 'true');
@@ -353,10 +353,19 @@ test('radar y mapa señalan lo que necesitas: M + Enter traza la ruta a la fogat
 test('volumen por categoría en Ajustes y pisadas al caminar', async ({ page }) => {
   await startNewGame(page);
   await page.locator('#game-canvas').click();
+  // Consultar la reproducción real de una toma. El tipo de piso ya no
+  // elige una pista en AudioSystem, lo hace cada pie al apoyar.
+  await page.evaluate(() => {
+    const { audio, player } = window.__game;
+    const sitio = player.position.clone();
+    audio.sounds.steps.once('play', () => { window.__paso = sitio.distanceTo(player.position); });
+  });
   await page.keyboard.down('w');
-  // A pocos FPS en el navegador de pruebas, caminar unos metros produce las primeras pisadas.
-  await expect.poll(() => page.evaluate(() => window.__game.audio._lastStep), { timeout: 30_000 }).toBeGreaterThanOrEqual(0);
-  await page.keyboard.up('w');
+  try {
+    await expect.poll(() => page.evaluate(() => window.__paso ?? 0), { timeout: 30_000 }).toBeGreaterThan(.15);
+  } finally {
+    await page.keyboard.up('w');
+  }
 
   await page.keyboard.press('Escape');
   await expect(page.locator('#menu-title')).toHaveText('Un momentico');

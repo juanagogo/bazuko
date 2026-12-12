@@ -3,6 +3,9 @@ import { expect, test } from '@playwright/test';
 test('la sala muestra la patrulla, ambos lados del uniforme y la iluminación nocturna', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error' && /Shader Error|WebGLProgram/.test(message.text())) errors.push(message.text());
+  });
   await page.goto('/sala.html?prueba=patrulla');
   const cameraX = () => page.evaluate(() => window.__sala.cameraRig.camera.matrixWorld.elements[8]);
   const front = page.getByRole('button', { name: 'Uniforme de frente' });

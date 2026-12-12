@@ -68,15 +68,34 @@ export function streetLabels(tileSize = 2) {
   ];
 }
 
-/** Lugares fijos de la ciudad con sus coordenadas reales. */
-export function cityLandmarks(tileSize = 2) {
+// Antes, el mapa guardaba tanto el centro de la estación como el lector de pasajes.
+// Sin las entidades de la partida, el plano de la ciudad conserva sus hitos originales.
+const STATIONS = {
+  portal: { name: 'Portal del Centro', icon: '🚏', color: '#e45960', x: TERMINAL.x, z: TERMINAL.z },
+  metro72: { name: 'Metro de Bogotá · Estación Calle 72', icon: '🚇', color: '#2e7d32', x: 75, z: 115 },
+  metro26: { name: 'Metro de Bogotá · Estación Central (Calle 26)', icon: '🚇', color: '#2e7d32', x: 75, z: 193 },
+};
+
+function stationMarker(reader) {
+  return { ...STATIONS[reader.stop.id], name: reader.title, ...reader.gpsWaypoint, fijo: true };
+}
+
+/** Solo las marcas originales del plano se trasladan. Un punto elegido a mano se queda donde estaba. */
+export function restoreTransitWaypoint(waypoint, stops) {
+  const reader = stops?.find(({ stop }) => {
+    const old = STATIONS[stop.id];
+    return old && old.name === waypoint?.name && old.x === waypoint.x && old.z === waypoint.z;
+  });
+  return reader ? { ...waypoint, ...stationMarker(reader) } : waypoint;
+}
+
+/** Lugares fijos de la ciudad. En partida, un único hito por estación, en su acceso a pie. */
+export function cityLandmarks(tileSize = 2, stops = null) {
   const center = (o) => ({ x: (o.x0 + o.x1) / 2, z: (o.z0 + o.z1) / 2 });
   return [
     { name: 'Gasolinera', icon: '⛽', color: '#f25b5b', taller: true, x: GAS_STATION.x, z: GAS_STATION.z },
-    { name: 'Portal del Centro', icon: '🚏', color: '#e45960', x: TERMINAL.x, z: TERMINAL.z },
+    ...(stops ? stops.map(stationMarker) : Object.values(STATIONS)),
     { name: 'Torre Colpatria', icon: '🏙️', color: '#ffcb45', x: COLPATRIA.x, z: COLPATRIA.z },
-    { name: 'Metro de Bogotá · Estación Calle 72', icon: '🚇', color: '#2e7d32', x: 75, z: 115 },
-    { name: 'Metro de Bogotá · Estación Central (Calle 26)', icon: '🚇', color: '#2e7d32', x: 75, z: 193 },
     { name: 'Metro de Bogotá · Viaducto Caracas', icon: '🚇', color: '#2e7d32', x: 75, z: 155 },
     { name: 'Parque del Lago', icon: '🌊', color: '#5ed4dc', x: LAKE_PARK.lakeX, z: LAKE_PARK.z0 + 6 },
     { name: 'Mercado Doña Inés', icon: '🏬', color: '#3cc47c', decor: true, ...center(D69_STORE) },

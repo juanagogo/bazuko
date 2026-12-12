@@ -1,5 +1,6 @@
 import { hasClearCombatLine } from './CombatGeometry.js';
 import { apuntarPuno } from '../character/contactoPuno.js';
+import { enRecorrido, prepararPuno, resolverPuno } from './TrayectoriaPuno.js';
 import { WEAPONS, DEFAULT_WEAPON, COMBO_WINDOW, CHAIN_AT, comboStep } from '../data/weapons.js';
 
 export const MELEE_ATTACK = Object.freeze({
@@ -159,6 +160,7 @@ export class MeleeCombat {
       if (Math.abs(dx) > range || Math.abs(dz) > range) continue;
       const distance = Math.hypot(dx, dz);
       if (distance > range) continue;
+      if (attack.weapon === 'punos' && !enRecorrido(attack, dx, dz)) continue;
       const facing = distance > 1e-6 ? (dx * forwardX + dz * forwardZ) / distance : 1;
       if (facing < weapon.arc || !this._clearLine(attacker, npc)) continue;
       if (weapon.hitAll) targets.push(npc);
@@ -187,7 +189,11 @@ export class MeleeCombat {
       hits.push({ attacker, target, reward, previousHealth, health, wasAggressor, position, attackId: attack.id, weapon: attack.weapon,
         damage: previousHealth === null || health === null ? attack.timing.damage : previousHealth - health });
     }
-    if (attack.weapon === 'punos') apuntarPuno(attack, attacker.position, hits[0]?.target);
+    if (attack.weapon === 'punos') {
+      const target = hits[0]?.target;
+      if (target) apuntarPuno(attack, attacker.position, target);
+      resolverPuno(attack, attacker, target, target ? 'golpe' : 'fuera', attacker._lastCollisions);
+    }
     if (!hits.length) return null;
     attack.conecto = true;
     // El último cuadro detenido puede cubrir parte o toda la siguiente pausa del combo.
@@ -227,7 +233,8 @@ export class MeleeCombat {
           a.progress = a.t / timing.windup;
           if (a.weapon === 'punos' && a.progress >= .08) {
             const anticipacion = a.enlazado ? timing.windup - a.t : 0;
-            apuntarPuno(a, attacker.position, this._targets(attacker, npcs, a, anticipacion)[0]);
+            const target = this._targets(attacker, npcs, a, anticipacion)[0];
+            prepararPuno(a, attacker, target, attacker._lastCollisions);
           }
           break;
         }

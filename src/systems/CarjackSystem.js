@@ -10,9 +10,10 @@ import { LlantasEnCharcos } from './LlantasEnCharcos.js';
 import { OrientedBox, horizontalBoxDepth } from '../utils/OrientedBox.js';
 import { circleBoxContact } from './pedestrianContact.js';
 import { MandosCarro } from './MandosCarro.js';
+import { RodaduraCarro } from './RodaduraCarro.js';
 import { PasoPeatones } from './PasoPeatones.js';
 import { TraficoCercano } from './TraficoCercano.js';
-import { contactoCarro, MIN_ABOLLADURA, registrarImpacto } from './impactoCarro.js';
+import { contactoCarro, impulsoNormal, MIN_ABOLLADURA, registrarImpacto, UMBRAL_FRENADA } from './impactoCarro.js';
 import { TallerCarro } from './TallerCarro.js';
 import { crearTablero, actualizarTablero } from '../ui/TableroCarro.js';
 
@@ -238,6 +239,7 @@ export class CarjackSystem {
       tilt: body?.rotation.x ?? 0, lift: body?.position.y ?? 0, liftFlat: (body?.position.y ?? 0) - (body?.rotation.x ? CURB_HEIGHT / 2 : 0) };
     this._ruedasApoyo = huellaRuedas(car);
     this.mandos = new MandosCarro(this._ruedasApoyo[0].x - this._ruedasApoyo[2].x);
+    this.rodadura = new RodaduraCarro(CARJACK);
     if (game.player) {
       game.player.atWheel = true;
       game.player.stowBasket?.();
@@ -484,7 +486,7 @@ export class CarjackSystem {
       walk, speed: walk > 0 ? distance / walk : 0 };
   }
 
-  /** Se acomoda en el asiento: el cuerpo se oculta y el carro se hunde un poco en los muelles. */
+  /** La raíz a pie se oculta y el modelo visible pasa a la carrocería mientras ceden los muelles. */
   _finishBoarding() {
     const player = this.game.player;
     if (player?.root) {
@@ -496,6 +498,7 @@ export class CarjackSystem {
     this._apoyarModelo();
     this.transition = null;
     this._syncPlayer();
+    this.car?.updatePlayerDriver?.(player?.character, 0, this.speed, null);
     if (this._dom) {
       this._actualizarTablero();
       this._dom.hud.hidden = false;
@@ -626,16 +629,6 @@ export class CarjackSystem {
   _ground(x, z, y) {
     const district = this.game.world?.active;
     return district?.getMovementGroundHeight?.(x, z, y) ?? district?.getGroundHeight?.(x, z);
-  }
-
-  /** La cubierta protege la calzada de abajo. En el tablero y en el agua acumulada cuenta la humedad. */
-  _agarrePiso(x, y, z) {
-    const humedad = this.game.weather?.wetness ?? 0;
-    if (!(humedad > 0)) return 1;
-    const barrio = this.game.world?.active;
-    const techo = barrio?.rainCover?.heightAt(x, z) ?? -Infinity;
-    if (techo > y + .4 && !barrio.streetPuddles?.surfaceAt(x, y, z)) return 1;
-    return 1 - (1 - CARJACK.wetGrip) * Math.min(humedad, 1);
   }
 
   _actualizarLuces(carro) {
@@ -796,7 +789,10 @@ export class CarjackSystem {
         recorrido += this._pasoHabitual(PASO_HABITUAL, throttle, steer, handbrake);
       }
       const giro = this.mandos.giro;
-      car.animateDrive?.(recorrido, !!this.mandos.freno || handbrake || this.pasoPeatones.frenando > 0, { dt: transcurrido, speed: this.speed, steering: giro });
+      car.animateDrive?.(recorrido, !!this.mandos.freno || handbrake || this.pasoPeatones.frenando > 0, {
+        dt: transcurrido, speed: this.speed, steering: giro, cambioRumbo: car.group.rotation.y - rumbo,
+        bloqueoTrasero: this.rodadura.bloqueo
+      });
       const seMovio = x !== car.position.x || y !== car.position.y || z !== car.position.z;
       if (seMovio || rumbo !== car.group.rotation.y || giro !== giroAnterior) this._apoyarModelo();
       this._llantasEnCharcos.actualizar(recorrido);
@@ -818,25 +814,11 @@ export class CarjackSystem {
   _pasoHabitual(dt, throttle, steer, handbrake) {
     const car = this.car;
     const pendiente = this._golpePendiente;
-    const adherencia = this._agarrePiso(car.position.x, car.position.y, car.position.z);
     const giroAnterior = this.mandos.giro;
     handbrake ||= this.pasoPeatones.frenando > 0;
-    const { giro, motor, freno, batalla } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
-    this.speed += motor * (motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * dt;
-    const frenado = freno * CARJACK.braking * adherencia + (handbrake ? CARJACK.handbrake * adherencia : 0)
-      + (throttle ? 0 : CARJACK.drag);
-    this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), frenado * dt);
-    this.speed = THREE.MathUtils.clamp(this.speed, -CARJACK.reverseSpeed, CARJACK.maxSpeed);
-
-    // Modelo bicicleta: la distancia entre ejes y el ángulo de las ruedas determinan la curva.
+    const { giro } = this.mandos.actualizar(dt, this.speed, throttle, steer, handbrake);
+    const cambioRumbo = this.rodadura.avanzar(this, dt, (giroAnterior + giro) / 2, steer, handbrake);
     const step = this.speed * dt;
-    const agarreLateral = Math.exp(-5 * adherencia * dt);
-    const cambioRumbo = step * Math.tan((giroAnterior + giro) / 2) / batalla * adherencia
-      + this.giroChoque * (1 - agarreLateral) / (5 * adherencia);
-    this.giroChoque *= agarreLateral;
-    this.velocidadLateral *= agarreLateral;
-    if (Math.abs(this.giroChoque) < .0001) this.giroChoque = 0;
-    if (Math.abs(this.velocidadLateral) < .0001) this.velocidadLateral = 0;
     const h = car.group.rotation.y + cambioRumbo;
     const rumboMedio = car.group.rotation.y + cambioRumbo / 2;
     const lateral = this.velocidadLateral * dt;
@@ -912,17 +894,19 @@ export class CarjackSystem {
         // El gálibo bajo la losa lo alcanzan el techo y la antena, nunca el parachoques.
         if (entrada > golpe && entrada >= MIN_ABOLLADURA && this._obstaculo?.box) {
           punto = contactoCarro(car, this._obstaculo, x, y, z, rumbo, nx, nz);
-          // Un poste frente a un solo faro también hace girar el carro, aun llegando perpendicular.
+          // Un impacto perpendicular también tiene palanca al alcanzar un
+          // faro o un extremo del costado. El centro de la puerta no la tiene.
           const frontal = Math.max(0, 1 - Math.abs(punto.b) / .12);
-          this.giroChoque += frontal * punto.v * punto.a * entrada * .26 / this.mandos.batalla;
+          const lateral = Math.max(0, 1 - Math.abs(punto.a) / .12);
+          this.giroChoque += (frontal * punto.v * punto.a - lateral * punto.u * punto.b)
+            * entrada * .26 / this.mandos.batalla;
         }
         golpe = Math.max(golpe, entrada);
-        // Un toque lateral apenas rebota. El frente recupera un quinto de su velocidad normal.
+        // Una columna concentra la deformación en un punto y devuelve menos
+        // velocidad que una pared. En un roce casi toda la velocidad es tangente.
         const relativa = vecino ? Math.hypot(vx - vecino.x, vz - vecino.z) : rapidezInicial;
-        const rebote = .2 * entrada * entrada / relativa;
-        // En un choque de frente el vecino también se frena. No puede
-        // seguir empujando a la velocidad que llevaba antes de chocar.
-        const impulso = entrada + rebote - (entrada >= 4 ? Math.max(0, avance) : 0);
+        const restitucion = this._obstaculo?.contactRadius > 0 ? .12 : .2;
+        const impulso = impulsoNormal(entrada, relativa, avance, restitucion);
         vx += impulso * nx;
         vz += impulso * nz;
         const frente = c * nx - s * nz, costado = s * nx + c * nz;
@@ -958,7 +942,7 @@ export class CarjackSystem {
       this._cerrarGolpePendiente();
       this._golpePendiente = { nx: normalX, nz: normalZ, rapidez: rapidezInicial, golpe, punto, restante: DURACION_GOLPE };
       // El tráfico necesita conocer la detención antes de avanzar su ruta.
-      if (golpe >= 4 && punto?.otro && this.traficoCercano.porCarro.has(punto.otro)) this._cerrarGolpePendiente();
+      if (golpe >= UMBRAL_FRENADA && punto?.otro && this.traficoCercano.porCarro.has(punto.otro)) this._cerrarGolpePendiente();
     }
     this.speed = c * vx - s * vz;
     this.velocidadLateral = s * vx + c * vz;
@@ -972,6 +956,7 @@ export class CarjackSystem {
   }
 
   _manejarChasis(dt, acelerador, direccion, frenoMano) {
+    const rumbo = this.car.group.rotation.y;
     const { velocidad, lateral, distancia, giro, golpe, agua, contacto } = this.chasis.avanzar(dt, { acelerador, direccion, frenoMano });
     this.speed = velocidad;
     this.velocidadLateral = lateral;
@@ -982,12 +967,20 @@ export class CarjackSystem {
     }
     this._golpe(golpe, contacto);
     const frenando = frenoMano || this.mandos.freno > 0 || this.pasoPeatones.frenando > 0;
-    this.car.animateDrive?.(distancia, frenando, { dt, speed: velocidad, steering: giro });
+    // Rapier devuelve un rumbo entre −π y π. El salto de signo no es una vuelta de rueda.
+    const delta = this.car.group.rotation.y - rumbo;
+    this.car.animateDrive?.(distancia, frenando, {
+      dt, speed: velocidad, steering: giro, cambioRumbo: Math.atan2(Math.sin(delta), Math.cos(delta)),
+      bloqueoTrasero: this.chasis.ruedas[2].bloqueada ? 1 : 0
+    });
     this._llantasEnCharcos.actualizar(distancia);
   }
 
   _seguirCarro(dt, input) {
     const car = this.car;
+    // El cuerpo acusa la aceleración longitudinal. La aguja incluye el deslizamiento lateral, igual que el HUD.
+    const gaugeSpeed = this.game.cameraRig?.mode === 'driver' ? this._rapidez() : 0;
+    car.updatePlayerDriver?.(this.game.player?.character, dt, this.speed, this.impulsoVista, gaugeSpeed);
     const posicion = this.posicionVisual ?? car.position;
     proyectarHazJugador(car, this._sueloCarro, this.chasis?.nivel ?? posicion.y, posicion, this.rumboVisual ?? car.group.rotation.y);
     this._syncPlayer();

@@ -6,15 +6,21 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRealisticCharacter } from '../src/character/RealisticCharacter.js';
+import { blinkWeight, FacialMotion } from '../src/character/FacialMotion.js';
 import { createCharacter } from '../src/character/character.js';
 import { createSkinSupport } from '../src/character/mixamoGrounding.js';
 import { Npc } from '../src/entities/Npc.js';
 import { Player } from '../src/entities/Player.js';
 import { Bicycle } from '../src/entities/Bicycle.js';
+import { Car } from '../src/entities/Car.js';
+import { CarjackSystem } from '../src/systems/CarjackSystem.js';
+import { CAR_MODELS, CAR_MODEL_IDS } from '../src/world/bogota/carModels.js';
+import { CarBody } from '../src/world/bogota/carLoft.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { StatsSystem } from '../src/systems/StatsSystem.js';
 import { SangreGolpes } from '../src/systems/SangreGolpes.js';
 import { CHARACTER_SCALE } from '../src/utils/constants.js';
+import { CHURCH, CHURCH_STEPS, churchFootSupport, churchStepHeight } from '../src/world/bogota/EastZones.js';
 
 globalThis.ProgressEvent ??= class { constructor(type, values) { Object.assign(this, { type }, values); } };
 const models = fileURLToPath(new URL('../public/models/', import.meta.url));
@@ -49,6 +55,88 @@ test.before(() => {
   });
 });
 test.after(() => mock.restoreAll());
+
+test('los seis rostros cierran ambos párpados, vuelven a abrirlos y articulan la frase sin mover la nariz', async () => {
+  for (const sexo of ['hombre', 'mujer']) for (const edad of ['joven', 'adulto', 'mayor']) {
+    const persona = await createRealisticCharacter({ real: { sexo, edad } });
+    const body = persona.group.getObjectByProperty('isSkinnedMesh', true);
+    const { position, _vid } = body.geometry.attributes;
+    const y = id => position.getY(_vid.array.indexOf(id));
+    const apertura = () => [y(6785) - y(6828), y(1) - y(44)];
+    const boca = () => y(474) - y(493);
+    const labios = boca(), nariz = y(294);
+    const natural = apertura();
+    assert.ok(natural.every(d => d > .006 && d < .011));
+    for (let i = 0; i < 30; i++) persona.update(1 / 60, { stance: 'dormido', speaking: true });
+    assert.ok(apertura().every(d => d < .00025 && d > -.0012), sexo + ' ' + edad);
+    assert.equal(boca(), labios);
+    let pico = 0;
+    for (let i = 0; i < 36; i++) {
+      persona.update(1 / 60, { speaking: true });
+      pico = Math.max(pico, boca() - labios);
+    }
+    assert.deepEqual(apertura(), natural);
+    assert.ok(pico > .003 && pico < .008, 'movimiento de los labios en metros ' + pico);
+    for (let i = 0; i < 15; i++) persona.update(1 / 60);
+    assert.equal(boca(), labios);
+    assert.equal(y(294), nariz);
+    const comisura = y(7191), x = () => position.getX(_vid.array.indexOf(7191));
+    const ancho = x();
+    for (let i = 0; i < 24; i++) persona.update(1 / 60, { action: 'saludo', actionProgress: i / 48 });
+    assert.ok(y(7191) - comisura > .0025 && x() - ancho > .0016, 'sonrisa durante el saludo');
+    assert.equal(boca(), labios, 'una sonrisa sin frase no abre los labios');
+    assert.ok(position.updateRanges.length > 0 && position.updateRanges.length <= 8);
+    assert.ok(position.updateRanges.reduce((n, r) => n + r.count, 0) < position.array.length * .4,
+      'al cambiar la expresión se sube solo la región facial');
+    for (let i = 0; i < 12; i++) persona.update(1 / 60, { startle: .9, action: 'saludo' });
+    assert.equal(y(7191), comisura, 'el susto interrumpe el saludo');
+    assert.equal(x(), ancho);
+    persona.dispose();
+  }
+});
+
+test('los párpados y pestañas son de cada vecino y sus gestos no alteran el glTF compartido', async () => {
+  const a = await createRealisticCharacter(), b = await createRealisticCharacter();
+  const own = new Set();
+  a.group.traverse(mesh => {
+    if (mesh.isSkinnedMesh && /eyelash|eyebrow|body|scruffy_beard/i.test(mesh.name)) own.add(mesh.geometry);
+  });
+  assert.ok(own.size >= 3);
+  let freed = 0;
+  own.forEach(geometry => geometry.addEventListener('dispose', () => freed++));
+  const other = [];
+  b.group.traverse(mesh => {
+    if (!mesh.isSkinnedMesh) return;
+    assert.ok(!own.has(mesh.geometry));
+    other.push([mesh.geometry.attributes.position, mesh.geometry.attributes.position.version]);
+  });
+  a.update(.05, { startle: .9, speaking: true, stance: 'hablar' });
+  a.update(.08, { action: 'recibirGolpe', actionProgress: .1 });
+  assert.ok([...own].filter(shape => shape.attributes.position.version).length >= 3);
+  a.dispose();
+  assert.equal(freed, own.size);
+  for (const [attr, version] of other) assert.equal(attr.version, version);
+  b.dispose();
+});
+
+test('la fijación se anticipa al giro, el iris queda acotado y la duración del parpadeo no depende del refresco', () => {
+  for (const hz of [30, 60, 120, 144]) {
+    const iris = { value: new THREE.Vector2() };
+    const pose = new FacialMotion(0, iris);
+    let area = 0, max = 0;
+    for (let i = 0; i < 2 * hz; i++) {
+      pose.update(1 / hz, { active: true, eyeYaw: 1.6, eyePitch: -.42 });
+      area += pose.lids / hz;
+      max = Math.max(max, pose.lids);
+    }
+    assert.ok(iris.value.x < -.059 && iris.value.x >= -.061 && iris.value.y >= .035 && iris.value.y <= .036);
+    assert.ok(area > .101 && area < .109 && max > .96);
+    assert.equal(pose.lids, 0);
+  }
+  assert.equal(blinkWeight(-1), 0);
+  assert.equal(blinkWeight(.07), 1);
+  assert.equal(blinkWeight(.2), 0);
+});
 
 function bonePose(root) {
   const pose = {};
@@ -896,4 +984,266 @@ test('lejos lo transparente va en una pasada; de cerca barbas y cejas conservan 
   assert.ok(transparent(far).length > 0 && transparent(far).every(material => material.forceSinglePass));
   assert.ok(transparent(close).length > 0 && transparent(close).every(material => !material.forceSinglePass), 'no se contagia al modelo completo');
   far.dispose(); close.dispose();
+});
+
+test('al frenar contra una persiana quedan fuera hasta las puntas de los dedos del cuerpo realista', async () => {
+  const input = { axis: { x: 0, z: 1 }, isRunning: true };
+  const player = new Player(new THREE.Scene(), input);
+  await player.setModel('realista');
+  const hands = ['Left', 'Right'].flatMap(side => handSurfaces(player.character, side))
+    .map(({ mesh, triangles }) => ({ mesh, vertices: new Set(triangles.flat()) }));
+  const point = new THREE.Vector3(), collisions = new CollisionSystem();
+  const wall = 7;
+  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(-10, 0, wall), new THREE.Vector3(10, 4, wall + 1)) });
+  let closest = Infinity;
+  player.position.set(0, 0, 0);
+  for (let frame = 0; frame < 110; frame++) {
+    player.update(1 / 60, null, collisions, () => 0);
+    if (player.position.z < wall - 1) continue;
+    player.root.updateMatrixWorld(true);
+    for (const { mesh, vertices } of hands) {
+      mesh.skeleton.update();
+      for (const id of vertices) {
+        mesh.getVertexPosition(id, point).applyMatrix4(mesh.matrixWorld);
+        closest = Math.min(closest, wall - point.z);
+      }
+    }
+  }
+  // La chapa ondulada sobresale 58 mm de la caja del edificio.
+  assert.ok(closest > .058 && closest < .16, `dedos a ${closest} m de la caja`);
+  player.dispose();
+});
+
+test('los tenis franquean las dos gradas del atrio sin hundir la punta ni el talón', async () => {
+  const input = { axis: { x: 1, z: 0 }, isRunning: false };
+  const player = new Player(new THREE.Scene(), input);
+  await player.setLook({ v: 2, real: { sexo: 'hombre', edad: 'adulto', calzado: 'tenis-rotos' } });
+  await player.setModel('realista');
+  let shoes;
+  player.character.group.traverse(m => { if (m.isSkinnedMesh && m.material.userData.streetSurface === 'shoes') shoes = m; });
+  const vertices = new Set(shoes.geometry.index.array), point = new THREE.Vector3();
+  const height = (x, z) => churchStepHeight(x, z) ?? .12;
+  const floor = (x, z) => ({ height: height(x, z), layer: 'ground', footSupport: churchFootSupport(x, z) });
+  const gap = () => {
+    let lowest = Infinity;
+    player.root.updateMatrixWorld(true);
+    shoes.skeleton.update();
+    for (const id of vertices) {
+      shoes.getVertexPosition(id, point).applyMatrix4(shoes.matrixWorld);
+      lowest = Math.min(lowest, point.y - height(point.x, point.z));
+    }
+    return lowest;
+  };
+  const facade = CHURCH.x0 * 2 - 1, edge = facade - CHURCH_STEPS[0].depth;
+  player.position.set(edge - 1.3, .12, CHURCH.z0 + CHURCH.z1);
+  player.root.rotation.y = Math.PI / 2;
+  let lowest = Infinity;
+  for (let frame = 0; frame < 120 && player.position.x < facade - CHURCH_STEPS[1].depth + .6; frame++) {
+    player.update(1 / 60, null, null, floor);
+    if (player.movement.footSupport) lowest = Math.min(lowest, gap());
+  }
+  assert.equal(player.position.y, CHURCH_STEPS[1].top);
+  assert.ok(lowest > -.015 && lowest < .025, `la suela más baja queda a ${lowest} m`);
+  input.axis.x = 0;
+  for (const [yaw, distance] of [[Math.PI / 2, .25], [0, .15], [-Math.PI / 2, .05]]) {
+    player.resetGrounding();
+    player.velocity.set(0, 0, 0);
+    player.position.set(edge - distance, .12, CHURCH.z0 + CHURCH.z1);
+    player.root.rotation.set(0, yaw, 0);
+    for (let frame = 0; frame < 40; frame++) player.update(1 / 60, null, null, floor);
+    const d = gap();
+    assert.ok(d > -.015 && d < .025, `en reposo a ${distance} m del borde, suela a ${d} m`);
+  }
+  player.dispose();
+});
+
+test('el conductor real conserva la ropa, agarra el aro de cada cabina y recupera todos los huesos al bajar', async () => {
+  const scene = new THREE.Scene(), player = new Player(scene, { axis: { x: 0, z: 0 } });
+  player.setLook({ v: 2, real: { sexo: 'hombre', edad: 'joven', pelo: 'crespo', barba: 'descuidada', ropa: 'buzo' } });
+  await player.setModel('realista');
+  const avatar = player.character.group, modelRoot = avatar.children[0];
+  const initial = bonePose(modelRoot), world = player.position.clone();
+  const head = joint(modelRoot, 'Head');
+  const clothing = [], layers = new Map();
+  modelRoot.traverse(m => {
+    if (m.isMesh && m.material.transparent) layers.set(m, m.renderOrder);
+    if (m.isSkinnedMesh) clothing.push({ mesh: m, vertices: new Set(m.geometry.index.array) });
+  });
+  const hands = ['Left', 'Right'].map(name => ({ joint: joint(modelRoot, name + 'Hand'), sign: name === 'Left' ? 1 : -1,
+    patches: handSurfaces(player.character, name).map(({ mesh, triangles }) => ({ mesh, vertices: new Set(triangles.flat()) })) }));
+  const local = new THREE.Matrix4(), point = new THREE.Vector3();
+  for (const model of CAR_MODEL_IDS) {
+    const car = new Car(scene, new THREE.Vector3(12, .21, 5), 1.1, { kind: model === 'buseta' ? 'buseta' : 'carro', model, variant: 4 });
+    const cabin = car.vehicle.bodyVisual, spec = CAR_MODELS[model], shape = new CarBody(spec);
+    const { belt } = spec.interior, { wheel } = car.driverCabin;
+    cabin.rotation.x = .07;
+    car.setPlayerDriver(true);
+    car.updatePlayerDriver(player.character, 0, 0, null);
+    assert.equal(modelRoot.parent, car._playerDriver);
+    assert.equal(car._playerDriver.children[0].visible, false);
+    for (const mesh of layers.keys()) assert.ok(mesh.renderOrder < 0, 'el vidrio se compone después de la barba');
+    const evaluate = () => {
+      car.group.updateMatrixWorld(true);
+      local.copy(cabin.matrixWorld).invert();
+      let headroom = Infinity, side = Infinity, lowest = Infinity;
+      for (const { mesh, vertices } of clothing) {
+        mesh.skeleton.update();
+        for (const id of vertices) {
+          mesh.getVertexPosition(id, point).applyMatrix4(mesh.matrixWorld).applyMatrix4(local);
+          lowest = Math.min(lowest, point.y);
+          if (point.y < belt - .22) continue;
+          headroom = Math.min(headroom, shape.topY(point.x, point.z) - point.y);
+          side = Math.min(side, shape.sideZ(point.x, point.y) - Math.abs(point.z));
+        }
+      }
+      // Se reserva el espacio del forro del techo y de la puerta.
+      assert.ok(headroom > .04 && side > .03, `${model}, techo ${headroom} m, lado ${side} m`);
+      assert.ok(lowest >= spec.interior.floor - .08, `${model}, el calzado queda por encima del piso`);
+      for (const { patches, sign } of hands) {
+        const angle = sign * .28 - car.steeringWheelTurn, rise = sign * wheel.radius * Math.sin(angle);
+        const grip = new THREE.Vector3(wheel.x - rise * Math.sin(wheel.tilt), wheel.y + rise * Math.cos(wheel.tilt),
+          wheel.z - sign * wheel.radius * Math.cos(angle));
+        let gap = Infinity;
+        for (const { mesh, vertices } of patches) for (const id of vertices) {
+          mesh.getVertexPosition(id, point).applyMatrix4(mesh.matrixWorld).applyMatrix4(local);
+          gap = Math.min(gap, point.distanceTo(grip));
+        }
+        assert.ok(gap < .016, `${model}, distancia al agarre que gira con el aro ${gap} m`);
+      }
+      return hands[0].joint.getWorldPosition(point).applyMatrix4(local).y;
+    };
+    const neutral = evaluate();
+    const eyes = car.localDriverEyes(new THREE.Vector3());
+    assert.ok(eyes.distanceTo(player.character.eyePosition(point).applyMatrix4(local)) < .0001);
+    assert.ok(eyes.x < wheel.x - .2 && eyes.y > wheel.y + wheel.radius, `${model}, ojos detrás y por encima del volante`);
+    const lookingForward = head.quaternion.clone();
+    car._steering = .48;
+    for (let i = 0; i < 14; i++) car.updatePlayerDriver(player.character, 1 / 60, 8, null);
+    assert.ok(evaluate() < neutral - .045, `${model}, la izquierda baja al girar`);
+    assert.ok(head.quaternion.angleTo(lookingForward) > .14, `${model}, mira hacia la curva`);
+    const lean = head.getWorldPosition(point).applyMatrix4(local).x;
+    car.updatePlayerDriver(player.character, 1 / 60, 0, { nx: -Math.cos(1.1), nz: Math.sin(1.1), t: .055, fuerza: 1 });
+    evaluate();
+    assert.ok(head.getWorldPosition(point).applyMatrix4(local).x > lean + .05, `${model}, reacción al impacto frontal`);
+    assert.ok(world.equals(player.position) && world.equals(player.root.position));
+    car.setPlayerDriver(false);
+    assert.equal(modelRoot.parent, avatar);
+    assert.deepEqual(bonePose(modelRoot), initial);
+    for (const [mesh, order] of layers) assert.equal(mesh.renderOrder, order);
+    car.dispose();
+  }
+  player.dispose();
+});
+
+test('al volante, cambiar ropa o modelo, bajarse y reiniciar dejan un solo cuerpo activo', async () => {
+  const scene = new THREE.Scene(), input = { axis: { x: 0, z: 0 }, isDown: () => false, consumePress: () => false };
+  const player = new Player(scene, input);
+  const car = new Car(scene, new THREE.Vector3(7, 0, 2), .5, { kind: 'carro', model: 'sedanDeportivo', variant: 3 });
+  const system = new CarjackSystem({ player, cars: [car], world: { active: { getMovementGroundHeight: () => 0 } } });
+  const settle = () => { for (let i = 0; i < 150 && system.transition; i++) system.update(1 / 60, input); };
+  await player.setModel('realista');
+  const avatar = player.character.group, before = avatar.children[0];
+  player.position.copy(car.driverDoor());
+  player.root.position.copy(player.position);
+  system.enter({ car });
+  settle();
+  const seat = car._playerDriver;
+  assert.equal(before.parent, seat);
+  assert.equal(player.root.visible, false);
+  // Sigue un vértice de la parte alta del volante real, también cuando las abolladuras
+  // y la reparación sustituyen la geometría de las molduras.
+  const { x, y, z, tilt, radius } = car.driverCabin.wheel;
+  const center = new THREE.Vector3(x, y, z), axis = new THREE.Vector3(Math.cos(tilt), Math.sin(tilt), 0);
+  const top = center.clone().addScaledVector(new THREE.Vector3(-axis.y, axis.x, 0), radius);
+  const vertices = () => car.vehicle.trimMesh.geometry.attributes.position;
+  const point = new THREE.Vector3();
+  let nearest = Infinity, id;
+  for (let i = 0; i < vertices().count; i++) {
+    const d = point.fromBufferAttribute(vertices(), i).distanceTo(top);
+    if (d < nearest) { id = i; nearest = d; }
+  }
+  assert.ok(nearest < .02);
+  const rest = point.fromBufferAttribute(vertices(), id).clone();
+  const checkWheel = () => {
+    const expected = rest.clone().sub(center).applyAxisAngle(axis, -car.steeringWheelTurn).add(center);
+    assert.ok(expected.distanceTo(point.fromBufferAttribute(vertices(), id)) < .0001, 'el aro gira con las manos');
+  };
+  await player.setLook({ v: 2, real: { sexo: 'mujer', edad: 'joven', pelo: 'cola', ropa: 'blusa' } });
+  system.update(1 / 60, input);
+  assert.equal(before.parent, null);
+  assert.deepEqual(seat.children.map(item => item.visible), [false, true]);
+  const after = seat.children[1];
+  await player.setModel('procedural');
+  assert.equal(after.parent, avatar);
+  assert.deepEqual(seat.children.map(item => item.visible), [true]);
+  car._steering = .4;
+  car.updatePlayerDriver(player.character, 1 / 30, 8, null);
+  const turning = car.steeringWheelTurn;
+  assert.ok(turning > 0 && turning < .4);
+  assert.equal(car.localDriverEyes(point), null, 'en modo ligero no toma los ojos del cuerpo a pie');
+  checkWheel();
+  await player.setModel('realista');
+  car.updatePlayerDriver(player.character, 0, 8, null);
+  assert.equal(car.steeringWheelTurn, turning, 'cambiar de modelo conserva el giro');
+  car.recibirChoque({ u: car.length / 2, v: 0, a: -1, b: 0, ancho: car.width }, .65);
+  checkWheel();
+  system.update(1 / 60, input);
+  checkWheel();
+  assert.equal(car.reparar(), true);
+  checkWheel();
+  assert.equal(after.parent, seat);
+  assert.equal(system.exit(), true);
+  assert.equal(car.steeringWheelTurn, 0);
+  checkWheel();
+  assert.equal(after.parent, avatar);
+  assert.equal(player.root.visible, true);
+  settle();
+  system.enter({ car });
+  settle();
+  assert.equal(after.parent, seat);
+  system.reset();
+  assert.equal(seat.visible, false);
+  assert.equal(after.parent, avatar);
+  assert.equal(player.root.visible, true);
+  system.dispose();
+  // Al descargar una zona se puede eliminar el carro sin pasar por la animación de bajarse.
+  car.setPlayerDriver(true);
+  car.updatePlayerDriver(player.character, 1 / 60, 0, null);
+  assert.equal(after.parent, seat);
+  car.dispose();
+  assert.equal(after.parent, avatar);
+  player.dispose();
+});
+
+test('la postura, las muñecas y la frenada responden igual a 30, 60 y 120 Hz', async () => {
+  const scene = new THREE.Scene(), player = new Player(scene, { axis: { x: 0, z: 0 } });
+  player.setLook({ v: 2, real: { sexo: 'mujer', edad: 'joven', pelo: 'cola' } });
+  await player.setModel('realista');
+  const root = player.character.group.children[0];
+  const car = new Car(scene, new THREE.Vector3(), 0, { kind: 'carro', model: 'hatchPopular', variant: 4 });
+  const at = name => joint(root, name).getWorldPosition(new THREE.Vector3());
+  for (const turn of [-.54, .54]) {
+    let reference;
+    for (const hz of [30, 60, 120]) {
+      car.setPlayerDriver(true);
+      car._steering = turn;
+      car.updatePlayerDriver(player.character, 0, 8, null);
+      for (let i = 0; i < hz / 2; i++) car.updatePlayerDriver(player.character, 1 / hz, 8, null);
+      const before = at('Head'), pose = [before, at('LeftHand'), at('RightHand')];
+      for (const name of ['Left', 'Right']) {
+        const wrist = at(name + 'Hand');
+        const angle = wrist.clone().sub(at(name + 'ForeArm')).angleTo(at(name + 'HandMiddle1').sub(wrist));
+        assert.ok(angle < .82, `muñeca ${name}, ángulo ${angle} rad`);
+      }
+      for (let i = 1; i <= hz / 2; i++) car.updatePlayerDriver(player.character, 1 / hz, 8 - 10 * i / hz, null);
+      const stop = at('Head');
+      pose.push(stop);
+      assert.ok(stop.x > before.x + .025, `frenada a ${hz} Hz`);
+      if (reference) pose.forEach((point, i) => assert.ok(point.distanceTo(reference[i]) < .003, `${hz} Hz, articulación ${i}`));
+      reference = pose;
+      car.setPlayerDriver(false);
+    }
+  }
+  car.dispose();
+  player.dispose();
 });

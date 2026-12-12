@@ -321,7 +321,11 @@ test('robo cerca de la patrulla: se acerca, frena del todo, se baja el agente, l
   expect(shots, 'fotos de la bajada').toBeGreaterThan(2);
   await expect.poll(() => page.evaluate(() => window.__policia.arrests.length), { timeout: 60_000 }).toBeGreaterThan(0);
   await expect(page.locator('#menu-title')).toHaveText('Te atrapó la Policía');
-  const log = await page.evaluate(() => ({ ...window.__policia, unit: null, patrol: null }));
+  const log = await page.evaluate(() => {
+    // El registro también guarda referencias a personajes y a su escena 3D.
+    const { states, exitSpeeds, arrests } = window.__policia;
+    return { states, exitSpeeds, arrests };
+  });
   const keys = log.states.map(state => state.key);
   expect(keys.some(key => key.includes('/frenando/')), keys.join(' > ')).toBe(true);
   expect(log.exitSpeeds.length).toBeGreaterThan(0);

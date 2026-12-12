@@ -1,4 +1,5 @@
 import { setPan, voicePan } from './voiceVariety.js';
+import { PassingTraffic } from './PassingTraffic.js';
 
 const MAX_NEARBY_VEHICLES = 6;
 // Atenuación por volumen, sin panners: pleno hasta NEAR y silencio en FAR.
@@ -17,10 +18,39 @@ export function distanceGain(distance, near, far) {
   return t * t;
 }
 
+// La variación de la distancia ya incluye el desplazamiento del jugador. Un
+// relevo del bus, una recuperación o un salto del reloj no son velocidad radial.
+function approach(state, distance, dt, smooth) {
+  const radial = (distance - state.lastDistance) / dt;
+  state.lastDistance = distance;
+  if (!(dt > 0 && dt <= .25 && Math.abs(radial) < 42)) {
+    state.doppler = 1;
+    state.airReady = false;
+    return;
+  }
+  state.doppler += (343 / (343 + radial) - state.doppler) * smooth;
+}
+
+// Howler reconstruye el temporizador del bucle al escribir la velocidad,
+// aun si no cambió. En una cola estable no hace falta reescribir nada.
+function mixEngine(voice, volume, rate) {
+  if (!voice) return;
+  if (volume < .0005) volume = 0;
+  if (Math.abs(volume - voice.volume) >= .0005 || (!volume && voice.volume)) {
+    voice.sound.volume(volume, voice.id);
+    voice.volume = volume;
+  }
+  if (!voice.rate || Math.abs(rate - voice.rate) >= .0015) {
+    voice.sound.rate(rate, voice.id);
+    voice.rate = rate;
+  }
+}
+
 /** Buffers compartidos; identificadores, mezcla y claxon independientes por vehículo. */
 export class VehicleAudio {
-  constructor(sounds, random = Math.random, driverSounds = []) {
+  constructor(sounds, random = Math.random, driverSounds = [], trafficFx = null) {
     this.sounds = sounds;
+    this.road = trafficFx ? new PassingTraffic(trafficFx) : null;
     this.random = random;
     this.driverSounds = driverSounds;
     this.instances = new Map();
@@ -40,7 +70,7 @@ export class VehicleAudio {
     this._seen = new Set();
     this._nearby = new Set();
     this._order = [];
-    this._byDistance = (a, b) => this._pool[a].distance - this._pool[b].distance;
+    this._byDistance = (a, b) => this._pool[a].voiceDistance - this._pool[b].voiceDistance;
     this._audible = 0;
   }
 
@@ -62,10 +92,11 @@ export class VehicleAudio {
     if (!sound || sound.state() !== 'loaded') return null;
     const id = sound.play('honk');
     // Cada pito que ya suena baja el suyo: el total no crece con la flota.
-    sound.volume(volume / Math.sqrt(1 + this._activeHorns()), id);
+    const trim = 1 / Math.sqrt(1 + this._activeHorns());
+    sound.volume(volume * trim, id);
     sound.rate(rate, id);
     this._lastHornAt = this._hornClock;
-    return { sound, id };
+    return { sound, id, rate, volume: volume * trim, trim };
   }
 
   /** Hay una frase de conductor sonando; con except se ignora la del propio carro. */
@@ -123,19 +154,33 @@ export class VehicleAudio {
       state[key] = null;
     }
     state.idleVolume = state.driveVolume = 0;
+    state.lastDistance = undefined;
+    state.airReady = false;
   }
 
   clear() {
+    this.road?.stop();
+    if (this.road) this.road.buffer = null;
     for (const state of this.instances.values()) this._stop(state);
     this.instances.clear();
     for (const voice of this._ambientHorns) voice.sound.stop(voice.id);
     this._ambientHorns = [];
   }
 
+  setRoadEnabled(enabled) {
+    if (!this.road || this.road.enabled === enabled) return;
+    this.road.enabled = enabled;
+    if (!enabled) {
+      this.road.stop();
+      for (const state of this.instances.values()) state.airReady = false;
+    }
+  }
+
   setPaused(paused) {
     if (this.paused === paused) return;
     this.paused = paused;
     for (const state of this.instances.values()) {
+      state.lastDistance = undefined;
       for (const key of ['idle', 'drive']) {
         const voice = state[key];
         if (voice) paused ? voice.sound.pause(voice.id) : voice.sound.play(voice.id);
@@ -145,6 +190,7 @@ export class VehicleAudio {
       if (paused) this._stopRemark(state);
     }
     if (paused) {
+      this.road?.stop();
       for (const voice of this._ambientHorns) voice.sound.stop(voice.id);
       this._ambientHorns = [];
     }
@@ -153,7 +199,7 @@ export class VehicleAudio {
   _loop(state, key, sound) {
     if (!state[key] && sound.state() === 'loaded') {
       const id = sound.play();
-      state[key] = { sound, id };
+      state[key] = { sound, id, volume: 0 };
       sound.volume(0, id);
       // Howler puede marcar HTML5 como listo antes de conocer su duración.
       const duration = sound.duration();
@@ -166,11 +212,10 @@ export class VehicleAudio {
   /** Mete un vehículo en las voces del cuadro si se alcanza a oír. Devuelve el nuevo tope de la lista. */
   _offer(count, source, car, position, isBus) {
     const dx = car.position.x - position.x, dz = car.position.z - position.z;
-    const voiceDistance = Math.hypot(dx, car.position.y - position.y, dz);
+    const voiceDistance = Math.hypot(dx, (car.position.y ?? 0) - (position.y ?? 0), dz);
     if (voiceDistance > (isBus ? BUS_ENGINE_FAR : CAR_ENGINE_FAR)) return count;
-    const entry = this._pool[count] ??= { source: null, car: null, bus: false, distance: 0, voiceDistance: 0, gain: 0 };
+    const entry = this._pool[count] ??= { source: null, car: null, bus: false, voiceDistance: 0, gain: 0 };
     entry.source = source; entry.car = car; entry.bus = isBus;
-    entry.distance = Math.hypot(dx, dz);
     entry.voiceDistance = voiceDistance;
     this._seen.add(car);
     return count + 1;
@@ -207,6 +252,10 @@ export class VehicleAudio {
       if (nearby.has(entry.car)) crowd += entry.gain;
     }
     const crowdScale = crowd > ENGINE_CROWD ? Math.sqrt(ENGINE_CROWD / crowd) : 1;
+    const smoothing = 1 - Math.exp(-dt * 7);
+    const pitchSmoothing = 1 - Math.exp(-dt * 16);
+    const road = this.road?.enabled && !this.road.unavailable ? this.road : null;
+    road?.begin();
     for (let index = 0; index < count; index++) {
       const entry = pool[index];
       let state = this.instances.get(entry.car);
@@ -219,23 +268,26 @@ export class VehicleAudio {
       state.cooldown = Math.max(0, state.cooldown - dt);
       state.blockedFor = entry.source.personBlocked ? state.blockedFor + dt : 0;
       if (!nearby.has(entry.car)) { this._stop(state); continue; }
+      const passing = !entry.source.police && !entry.car.driven;
+      if (passing) {
+        approach(state, entry.voiceDistance, dt, pitchSmoothing);
+        road?.offer(entry, state, position);
+      } else state.lastDistance = undefined;
       const idle = this._loop(state, 'idle', this.sounds[entry.bus ? 'busIdle' : 'carIdle']);
       const drive = this._loop(state, 'drive', this.sounds[entry.bus ? 'busDrive' : 'carDrive']);
-      const mix = Math.min(1, Math.max(0, entry.source.speed) / 2.5);
-      const smoothing = 1 - Math.exp(-dt * 7);
+      const speed = Math.max(0, entry.source.speed);
+      const mix = Math.min(1, speed / 2.5);
       const level = entry.gain * crowdScale * this.levels.traffic;
       state.idleVolume += ((1 - mix) * (entry.bus ? .38 : .34) * level - state.idleVolume) * smoothing;
       state.driveVolume += (mix * (entry.bus ? .42 : .40) * level - state.driveVolume) * smoothing;
-      for (const [voice, volume, rate] of [[idle, state.idleVolume, state.pitch],
-        [drive, state.driveVolume, state.pitch * (.85 + Math.min(entry.source.speed, 5) * .065)]]) {
-        if (!voice) continue;
-        voice.sound.volume(volume, voice.id);
-        voice.sound.rate(rate, voice.id);
-      }
+      const pitch = passing ? state.pitch * state.doppler : state.pitch;
+      const revs = .85 + .065 * Math.min(speed, 5) + (passing ? .012 * Math.min(9, Math.max(0, speed - 5)) : 0);
+      mixEngine(idle, state.idleVolume, pitch);
+      mixEngine(drive, state.driveVolume, pitch * revs);
       // Fuera del alcance del claxon el conductor espera sin pitar; sigue pudiendo hacerlo al acercarse.
       if (state.blockedFor >= state.patience && state.cooldown === 0 && entry.voiceDistance < HORN_FAR && this._hornAllowed()) {
         if (state.horn) state.horn.sound.stop(state.horn.id);
-        const horn = this._startHorn(state.hornIndex, HORN_VOLUME * this.levels.traffic * distanceGain(entry.voiceDistance, HORN_NEAR, HORN_FAR), state.pitch);
+        const horn = this._startHorn(state.hornIndex, HORN_VOLUME * this.levels.traffic * distanceGain(entry.voiceDistance, HORN_NEAR, HORN_FAR), pitch);
         if (horn) {
           state.horn = horn;
           // Una sola voz a la vez: si otro conductor o el reclamo por robo ya hablan, solo pita.
@@ -256,6 +308,11 @@ export class VehicleAudio {
           state.cooldown = 6 + this.random() * 5;
         }
       }
+      // Al apartarse del paso, el pito en curso se aleja con el carro.
+      if (state.horn?.sound.playing(state.horn.id)) {
+        const level = HORN_VOLUME * this.levels.traffic * distanceGain(entry.voiceDistance, HORN_NEAR, HORN_FAR);
+        mixEngine(state.horn, level * state.horn.trim, pitch);
+      }
       if (state.remark) {
         const { sound, id } = state.remark;
         if (entry.car.driverDead || entry.car.driverInside === false || !sound.playing(id)) this._stopRemark(state);
@@ -265,5 +322,6 @@ export class VehicleAudio {
         }
       }
     }
+    road?.mix(this.camera, crowdScale);
   }
 }

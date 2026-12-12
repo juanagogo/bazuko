@@ -602,7 +602,7 @@ function addLampGlow(glow, district) {
   }
 }
 
-const TUFT_TONES = [tint('#465a30'), tint('#5a6d38'), tint('#6d7a42'), tint('#85814f')];
+const TUFT_TONES = [tint('#415936'), tint('#516c3e'), tint('#627944'), tint('#827b4d')];
 
 /**
  * Matas bajas contra el borde del pasto, donde no llega la guadaña: hojas en lote por sector, sin
@@ -622,13 +622,13 @@ function addEdgeTufts(street, map, UV) {
         const cx = W(tx) + dx * (T / 2 - inset) + dz * along, cz = W(tz) + dz * (T / 2 - inset) + dx * along;
         // Las losetas de las bancas y el andén del Metro cubren el césped anterior.
         if (onTeusaquilloApron(cx, cz, .21) || onCalle72Landing(cx, cz)) continue;
-        const height = .13 + unit(tx, tz, salt + 4) * .17, blades = 4 + Math.floor(unit(tx, tz, salt + 5) * 3);
+        const height = .1 + unit(tx, tz, salt + 4) * .14, blades = 4 + Math.floor(unit(tx, tz, salt + 5) * 3);
         for (let b = 0; b < blades; b++) {
           const turn = unit(tx, tz, salt + 6 + b) * Math.PI * 2, c = Math.cos(turn), s = Math.sin(turn);
-          const lean = .03 + unit(tz, tx, salt + b) * .1, reach = unit(tz, tx, salt + 7 + b) * .07, wide = .014 + reach * .12;
+          const lean = .03 + unit(tz, tx, salt + b) * .1, reach = unit(tz, tx, salt + 7 + b) * .07, wide = .008 + reach * .09;
           const px = cx + c * reach, pz = cz + s * reach, top = height * (.65 + unit(tz, tx, salt + 15 + b) * .35);
           const tone = Math.min(3, Math.floor(unit(tx, tz, salt + 16 + b) * 3.35));
-          const tip = TUFT_TONES[tone], root = scale(tip, .55);
+          const tip = TUFT_TONES[tone], root = scale(tip, .4);
           const left = [px - s * wide, y, pz + c * wide], right = [px + s * wide, y, pz - c * wide];
           const end = [px + c * lean, y + top, pz + s * lean];
           const colors = [root, root, tip];

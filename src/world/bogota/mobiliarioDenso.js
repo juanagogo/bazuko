@@ -160,6 +160,7 @@ function matera(street, UV, x, y, z, a, seed) {
     const r = .11 + unit(seed, i, SAL + 42) * .05, h = .22 + unit(seed, i, SAL + 43) * .3;
     arbusto(street, UV, px, y + alto, pz, c, s, r, h, elige(HOJAS, unit(seed, i, SAL + 44)), unit(seed, i, SAL + 42) * 6.283);
   }
+  return { x, y: y + alto + .005, z, largo, c, s, seed };
 }
 
 const RAMA_SECA = tint('#6b5a45');
@@ -316,7 +317,7 @@ export function addMobiliarioDenso(street, district, UV, obstacles) {
     }
     return true;
   };
-  const cuenta = { bolardo: 0 }, piezas = [];
+  const cuenta = { bolardo: 0 }, piezas = [], jardineras = [];
   for (const clase of CLASES) cuenta[clase] = 0;
   for (let tz = 0; tz < rows; tz++) for (let tx = 0; tx < cols; tx++) {
     if (map[tz][tx] !== 'sidewalk') continue;
@@ -346,11 +347,15 @@ export function addMobiliarioDenso(street, district, UV, obstacles) {
     const clase = claseDe(mezcla, unit(tx, tz, SAL + 6)), huella = HUELLA[clase];
     const [px, pz] = sitio((unit(tx, tz, SAL + 7) - .5) * .5, huella.borde);
     if (!cabe(px, pz, c, s, huella) || !obstacles.free(px, pz, Math.max(.45, huella.medio))) continue;
-    PIEZAS[clase](street, UV, px, y, pz, a, (tx * 311 + tz * 733) >>> 0, barrio === 'cambuche');
+    const pieza = PIEZAS[clase](street, UV, px, y, pz, a, (tx * 311 + tz * 733) >>> 0, barrio === 'cambuche');
+    // En el tramo de casas de La Candelaria se cuidan más las flores.
+    if (clase === 'matera' && (barrio === 'candelaria' ||
+      unit(tx, tz, SAL + 98) < (barrio === 'chapinero' ? .62 : .22))) jardineras.push(pieza);
     // Entre dos piezas queda por lo menos metro y medio de sardinel limpio.
     obstacles.add(px, pz, 1.1);
     cuenta[clase]++;
     piezas.push({ clase, barrio, x: px, z: pz, tx, tz, dx, dz });
   }
+  district.nearGrass?.userData.setPlanters(jardineras);
   return { cuenta, piezas };
 }

@@ -2,14 +2,26 @@
 export const daylightCloudShader = /* glsl */ `
   const float cloudHorizon = 0.065;
   const float cloudBaseHeight = 550.0;
-  const float cloudMidHeight = 668.0;
-  const float cloudTopHeight = 818.0;
+  const float cloudTopHeight = 684.0;
   const float highCloudHeight = 1610.0;
   const float lowCloudScale = 1.0 / 3450.0;
 
   float cloudBody(vec2 uv) {
     vec2 field = texture2D(cloudNoise, uv).rg;
     return mix(field.r, field.g, 0.28);
+  }
+
+  // Erosión en el borde de cada cúmulo. Las dos rotaciones usan coeficientes enteros
+  // para que al envolver el reloj de viento no se desplace ningún pliegue.
+  float cloudEdge(vec2 uv, float body, float height) {
+    if (octaves < 2.5) return body;
+    vec2 curls = texture2D(cloudNoise, mat2(3., 4., -4., 3.) * uv + body * .04 + vec2(.043, -.22) * height).rg - .5;
+    float edge = dot(curls, vec2(.187, .115));
+    if (octaves > 3.5) {
+      vec2 fine = texture2D(cloudNoise, mat2(13., -8., 8., 13.) * uv + curls * .05 + height * .42).rg - .5;
+      edge += dot(fine, vec2(.099, .057));
+    }
+    return body + edge;
   }
 
   vec3 daylightClouds(vec3 sky, vec3 ray, float sunDot) {
@@ -19,7 +31,7 @@ export const daylightCloudShader = /* glsl */ `
     vec2 slope = ray.xz / ray.y;
     vec2 ground = cameraPosition.xz - cameraPosition.y * slope;
     float closed = smoothstep(0.68, 0.98, cloudCover);
-    float lowVisibility = smoothstep(0.08, 0.27, ray.y);
+    float lowVisibility = smoothstep(0.08, 0.29, ray.y);
     float highVisibility = smoothstep(0.12, 0.36, ray.y);
 
     // El velo alto es más delgado, tiene otra orientación y deriva a un ritmo propio.
@@ -37,36 +49,52 @@ export const daylightCloudShader = /* glsl */ `
     sky = mix(sky, overcast, closed * 0.89 * smoothstep(cloudHorizon, 0.17, ray.y));
     sky = mix(sky, highColor, veil * highVisibility * mix(0.25, 0.60, cloudCover));
 
-    // Tres cortes siguen el rayo dentro del banco bajo. El perfil se afina hacia la cima.
+    // Integrar el banco de abajo hacia arriba. La luz pierde fuerza al atravesar la
+    // base y en las caras opuestas al sol. El borde del lomo todavía ve cielo abierto.
     vec2 drift = vec2(0.32, 0.69) + cloudOffset * 0.0625;
     vec2 startUV = ground * lowCloudScale + drift;
     vec2 slopeUV = slope * lowCloudScale;
+    // Un mismo perfil a todas las alturas duplicaba el borde, sobre todo en los rayos rasantes.
+    // El espesor y la dirección cambian lentamente dentro de cada banco.
     vec2 baseUV = startUV + cloudBaseHeight * slopeUV;
-    float base = cloudBody(baseUV);
-    float middle = cloudBody(startUV + cloudMidHeight * slopeUV);
-    float crown = cloudBody(startUV + cloudTopHeight * slopeUV);
-    float threshold = mix(0.796, 0.35, cloudCover);
-    float baseDensity = 0.88 * smoothstep(threshold - 0.023, threshold + 0.072, base);
-    float middleDensity = 0.88 * smoothstep(threshold - 0.018, threshold + 0.073, middle);
-    float topDensity = 0.75 * smoothstep(threshold + 0.022, threshold + 0.113, crown);
-    vec3 layers = vec3(baseDensity, (1.0 - baseDensity) * middleDensity,
-      (1.0 - baseDensity) * (1.0 - middleDensity) * topDensity);
-    float density = layers.x + layers.y + layers.z;
-
-    // La base en sombra se dibuja delante del lomo. La muestra solar estima dónde la luz se dispersa de lado.
-    float edgeLight = clamp((middle - base) * 1.9, -0.18, 0.20);
-    if (octaves > 2.5) {
-      vec2 lightStep = sunDirection.xz * mix(0.041, 0.022, max(sunDirection.y, 0.0));
-      edgeLight += clamp((base - cloudBody(baseUV + lightStep)) * 2.2, -0.27, 0.27);
+    float bend = texture2D(cloudNoise, baseUV + .31).r - .5;
+    vec2 rise = slopeUV * (cloudTopHeight - cloudBaseHeight) * (1. + .24 * bend);
+    rise += vec2(.008, -.016);
+    // Junto al horizonte un solo paso abarcaba hasta una cuadra de nube. Integrar la
+    // huella más ancha en el mipmap mantiene unido el borde sin aumentar el muestreo.
+    float footprint = length(rise) * 256.0;
+    vec2 lightStep = sunDirection.xz * mix(.032, .016, max(sunDirection.y, 0.0));
+    float threshold = mix(.785, .34, cloudCover);
+    float density = 0., brightness = 0., rim = 0.;
+    int samples = octaves > 3.5 ? 6 : (octaves > 2.5 ? 4 : 3);
+    float interval = 1. / float(samples - 1);
+    float mip = log2(max(1., footprint * interval * .82));
+    for (int i = 0; i < 6; ++i) {
+      if (i >= samples) break;
+      float t = float(i) * interval;
+      vec2 uv = baseUV + rise * t;
+      vec2 body = textureLod(cloudNoise, uv, mip).rg;
+      float bulk = mix(body.r, body.g, .28);
+      float shape = cloudEdge(uv, bulk, t);
+      float profile = shape - threshold - .13 * t * t + .023 * sin(4. * t);
+      float mist = smoothstep(-.09, .15, profile);
+      float alpha = (1. - density) * mist * min(.97, 4.65 / float(samples));
+      float light = .51;
+      if (octaves > 2.5) {
+        float behind = cloudBody(uv + lightStep * (1. - t * .75));
+        light = smoothstep(-.13, .16, bulk - behind + .72 * (shape - bulk));
+      }
+      float side = 1. - smoothstep(.012, .17, profile);
+      brightness += alpha * (.39 * t + .51 * light + .33 * side);
+      rim += alpha * light * side;
+      density += alpha;
     }
-    vec3 scattering = vec3(0.70 - baseDensity * 0.43 + edgeLight,
-      0.84 - middleDensity * 0.30 + (crown - middle) * 0.58, 0.97 - topDensity * 0.15);
-    float openLight = dot(layers, scattering) / max(density, 0.001);
-    float transmission = mix(openLight, 0.08 + (1.0 - base) * 0.15 + edgeLight * 0.23, closed);
-    vec3 lowerColor = mix(cloudShadow, cloudLight, clamp(transmission, 0.03, 0.95));
-    lowerColor += sunGlowColor * pow(sunDot, 9.0) * sunGlowIntensity
-      * (0.51 - baseDensity * 0.27) * (1.0 - closed * 0.82);
-    lowerColor += vec3(0.75, 0.80, 0.95) * flash * (0.32 + baseDensity * 0.7);
+    float transmission = brightness / max(.001, density);
+    transmission *= 1. - .81 * closed;
+    vec3 lowerColor = mix(cloudShadow * mix(.69, .91, closed), cloudLight * 1.31, clamp(transmission, .02, 1.));
+    float forwardLight = pow(sunDot, 14.) * (.26 + 1.1 * rim) + .24 * rim;
+    lowerColor += sunGlowColor * forwardLight * sunGlowIntensity * (1. - closed);
+    lowerColor += vec3(.75, .80, .95) * flash * (.32 + density * .7);
 
     // Los cuerpos lejanos pierden contraste antes de llegar al perfil de los cerros.
     lowerColor = mix(bottomColor, lowerColor, lowVisibility);

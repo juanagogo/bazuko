@@ -98,6 +98,7 @@ export function evitarCarro(mind, dt) {
   mind.escapeHx = v.hx; mind.escapeHz = v.hz;
   mind.blockedFor = 0;
   if (!active) {
+    mind.aware.restUntil = -Infinity;
     mind.asideLeft = 0;
     mind.leaveTalk();
     mind.startledUntil = system.time + .52;

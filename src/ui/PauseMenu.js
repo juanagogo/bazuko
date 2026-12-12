@@ -31,6 +31,7 @@ export const CONTROL_GROUPS = [
   ['Movimiento', [
     ['WASD', 'Caminar'], ['Shift', 'Correr'], ['Espacio', 'Brincar'],
     ['Mouse', 'Clic fija la cámara, la rueda acerca'], ['V', 'Vista tercera persona / isométrica'],
+    ['V', 'Al volante, cambiar entre carro, cabina y vista isométrica'], ['Shift', 'En cabina, mantener para mirar atrás'],
     ['W / S', 'Al volante, acelerar o dar reversa'], ['A / D', 'Girar el carro'],
     ['Espacio', 'Freno de mano'], ['G', 'Pitar para avisar a los peatones'],
     ['E / Q', 'Frene bajo el techo de la gasolinera. Mantenga E para reparar con una chatarra o Q para pagar.']

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MeshKit, rgb, shade, canvasTexture, drawLedText } from './MeshKit.js';
 import { BUS_DOOR_Z, BUS_DOOR_WIDTH, LED_ROUTES, busWipers } from './BusBody.js';
+import { prepararRelevos } from './RelevoB12.js';
+import { construirCochera } from './CocheraB12.js';
 import { bridgeCenter, COLPATRIA } from './Colpatria.js';
 import { LAKE_PARK } from './LakePark.js';
 import { CALLES } from './StreetLayout.js';
@@ -8,10 +10,13 @@ import { TILE_SIZE } from '../../utils/constants.js';
 import { createUrbanTree } from './UrbanTrees.js';
 import { chainSunField, fadeGlowInFog } from './SunFieldShader.js';
 import { sinGastarAzar } from './concretoViaducto.js';
+import { finishRoadPaint } from './RoadPaintFinish.js';
 
 export const TERMINAL = Object.freeze({ x: 75, z: -30, width: 4, length: 40,
   x0: 54, x1: 96, z0: -74, z1: 0, platformY: .92, northLane: 78.5, southLane: 71.5 });
 export const inTerminal = (x, z) => x >= 54 && x <= 96 && z >= -74 && z <= 0;
+// Límites de la pintura de pare. Las rodadas de la calzada se centran en sus cuatro carriles.
+export const PORTAL_LANES = [[60, 68.8], [81.2, 90]];
 
 // Separadores que apartan los carriles exclusivos de la calzada: se abren en los dos pasos peatonales.
 const SEPARATORS = [[68.95, 69.8], [80.2, 81.05]];
@@ -429,6 +434,7 @@ function roofNormalMap() {
 }
 
 const SIGN = {
+  salida: [516, 786, 248, 61], entrada: [770, 786, 248, 61],
   portal: [0, 0, 1024, 200], rail: [0, 200, 1024, 110], map: [0, 310, 420, 420],
   boardFromSouth: [430, 310, 594, 94], boardFromNorth: [430, 406, 594, 94],
   wagon1: [430, 510, 290, 92], wagon2: [730, 510, 290, 92], wagon3: [430, 610, 290, 92], wagon4: [730, 610, 290, 92],
@@ -455,6 +461,8 @@ function drawSigns(ctx) {
   };
   ctx.fillStyle = '#17181a'; ctx.fillRect(0, 0, 1024, 1024);
   redBox(SIGN.portal, 'PORTAL DEL CENTRO', 'TRANSMILENIO · ACCESO PEATONAL');
+  redBox(SIGN.salida, 'PATIO · SALIDA', 'B12 · SOLO BUSES');
+  redBox(SIGN.entrada, 'PATIO · ENTRADA', 'B12 · SOLO BUSES');
   redBox(SIGN.rail, 'B12 · TRONCAL CARACAS', 'COSTADO ORIENTAL: NORTE   /   OCCIDENTAL: SUR');
 
   // Plano del corredor, con el norte arriba y los hitos a la altura que tienen en la ciudad.
@@ -737,7 +745,8 @@ function buildStreet(kits, colliders) {
   }
   line(77.2, 79.94, -56.2, -55.75); line(70.06, 72.8, -4.3, -3.85);
   // Calzada mixta de dos carriles por lado: al occidente baja hacia Z mayor, al oriente sube, como la troncal.
-  for (const x of [64.4, 85.6]) for (const [a, b] of [[-3.6, -56], [-60, -73]]) {
+  for (const [left, right] of PORTAL_LANES) for (const [a, b] of [[-3.6, -56], [-60, -73]]) {
+    const x = (left + right) / 2;
     for (let z = a; z - 2.6 > b; z -= 5) line(x - .06, x + .06, z, z - 2.6);
   }
   const approach = (x0, x1, stopZ, flow) => {
@@ -746,7 +755,7 @@ function buildStreet(kits, colliders) {
     legend(cx, stopZ - flow * 2.2, 1.1, .5, LEGEND.stop, turned);
     for (const lane of [cx - (x1 - x0) / 4, cx + (x1 - x0) / 4]) legend(lane, stopZ - flow * 6, .5, 1.5, LEGEND.arrow, turned);
   };
-  approach(60, 68.8, -4.1, 1); approach(60, 68.8, -60.2, 1); approach(81.2, 90, -56, -1);
+  approach(...PORTAL_LANES[0], -4.1, 1); approach(...PORTAL_LANES[0], -60.2, 1); approach(...PORTAL_LANES[1], -56, -1);
   // Pasos peatonales de orilla a orilla: la cebra es lo primero que se reconoce desde lejos.
   for (const [z, zIsland] of [[-58, -59.15], [-2, -.85]]) for (let x = 59.6; x < 90.8; x += .95) {
     // Sobre la rampa no hay cebra: solo el pedazo de calle que queda delante de su arranque.
@@ -775,8 +784,9 @@ function buildStreet(kits, colliders) {
     pools.quad([cx - r, .04, z + r], [cx + r, .04, z + r], [cx + r, .04, z - r], [cx - r, .04, z - r], rgb('#ffdca8', .34), { facing: UP, uv: [[0, 0], [1, 0], [1, 1], [0, 1]] });
   }
 
-  // Fin de vía: barrera roja y blanca; el bus se desvanece antes de llegar a ella.
+  // El cierre continúa a los lados de la cochera. El límite físico no se interrumpe.
   for (let x = 54.4; x < 95.6; x += 2.2) {
+    if (x + 2.05 > TERMINAL.southLane - 3.2 && x - .05 < TERMINAL.northLane + 3.2) continue;
     const white = Math.round((x - 54.4) / 2.2) % 2 === 0;
     concrete.frustum(x + 1, -73.6, .02, .86, 2.1, .56, 2.1, .2, white ? C.white : C.red, { bottom: .62 });
     steel.box(x + 1, .96, -73.6, 1.9, .05, .05, shade(C.steelLight, 1.1));
@@ -1180,7 +1190,7 @@ function buildAccess({ steel, signs, glass, lamps }, colliders) {
 }
 
 /** Mobiliario del andén, entre las puertas y sin tocar el pasillo central ni la baldosa táctil. */
-function buildFurniture({ steel, signs, board }, colliders) {
+function buildFurniture({ steel, signs, board }, colliders, signCeilings) {
   const bench = (x, z, facing) => {
     const length = 2.1, seat = shade(C.steelLight, 1.15), y = FLOOR;
     steel.box(x, y + .46, z, .42, .05, length, seat, { bottom: .55 });
@@ -1225,6 +1235,9 @@ function buildFurniture({ steel, signs, board }, colliders) {
   for (const z of [-40, -30.4, -21]) {
     const w = 1.05, y0 = 2.78, y1 = 3.28, cx = TERMINAL.x;
     steel.box(cx, (y0 + y1) / 2, z, w * 2 + .12, y1 - y0 + .1, .1, C.black);
+    // La cámara pasa por debajo del marco. El tablero no corta el paso de la gente.
+    signCeilings.push(new THREE.Box3(new THREE.Vector3(cx - w - .06, FLOOR, z - .056),
+      new THREE.Vector3(cx + w + .06, y0 - .05, z + .056)));
     board.quad([cx - w, y0, z + .056], [cx + w, y0, z + .056], [cx + w, y1, z + .056], [cx - w, y1, z + .056], [1, 1, 1], { normal: [0, 0, 1], facing: [0, 0, 1], uv: signUv(SIGN.boardFromSouth) });
     board.quad([cx + w, y0, z - .056], [cx - w, y0, z - .056], [cx - w, y1, z - .056], [cx + w, y1, z - .056], [1, 1, 1], { normal: [0, 0, -1], facing: [0, 0, -1], uv: signUv(SIGN.boardFromNorth) });
     for (const dx of [-.8, .8]) steel.tube([[cx + dx, y1, z], [cx + dx, CEILING, z]], .012, 4, C.steelDark, { flat: true, caps: false });
@@ -1254,15 +1267,19 @@ export function buildTransitTerminal({ asphalt }) {
   const colliders = [];
   const lampTone = { value: 0 };
   const materials = createMaterials(lampTone);
+  finishRoadPaint(materials.paint, asphalt);
   const kits = createKits();
   buildStreet(kits, colliders);
+  group.cochera = construirCochera(kits, TERMINAL, C, [signUv(SIGN.salida), signUv(SIGN.entrada)]);
   const rampKit = buildIsland(kits);
   buildStructure(kits);
   buildWalls(kits);
   const underRoof = { ...kits, steel: kits.inside };
   buildAccess(underRoof, colliders);
-  buildFurniture(underRoof, colliders);
+  group.userData.signCeilings = [];
+  buildFurniture(underRoof, colliders, group.userData.signCeilings);
   buildTrees(group, colliders);
+  group.relevos = prepararRelevos(TERMINAL, BUS_DOOR_Z[0], kits.lamps);
 
   // De noche la luz de las luminarias cae por tramos sobre el andén y se escapa por el vidrio hasta el carril.
   // Se suma a la baldosa y al cielo raso, que ya brillan algo: más fuerte, el centro de cada charco se quema.
@@ -1322,6 +1339,8 @@ export function buildTransitTerminal({ asphalt }) {
     if (name === 'road') continue;
     const mesh = addMesh(kit.geometry(), materials[name], `Estación: ${name}`, cast.has(name), receive.has(name));
     if (name === 'roof') mesh.userData.rainCover = true;
+    if (name === 'doorFrame') group.cochera.posicion = mesh.geometry.attributes.position;
+    if (name === 'lamps') group.relevos.norte.anden = group.relevos.sur.anden = mesh.geometry.attributes;
     // Como la luz de los faroles: bajo las sombras de contacto, que van con orden 1, y apagada por su material,
     // porque la ciudad quita de la estación las mallas ocultas (los límites que son solo choque).
     if (name === 'pools') { pools = mesh; mesh.material.visible = false; mesh.renderOrder = -1; }
