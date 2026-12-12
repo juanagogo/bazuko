@@ -41,7 +41,7 @@ export function fitBoarding(rig, tr, progress, inst) {
   if (amount <= 0) return;
   const outside = tr.pieExterior ??= new Vector3();
   body.worldToLocal(outside.copy(tr.retiro ?? tr.to));
-  const seat = tr.silla ??= seatPosition(model, new Vector3());
+  const seat = tr.silla ??= seatPosition(model, new Vector3(), rig.short);
   const across = tr.cruce ?? 1;
   const seatZ = lerp(seat.z, lado * Math.abs(seat.z), across);
   const stretch = Math.sin(across * Math.PI);

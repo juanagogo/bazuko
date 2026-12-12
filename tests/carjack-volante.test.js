@@ -382,8 +382,8 @@ test('al volante no quedan avisos de a pie, X no lanza popó y el HUD pinta el a
   const source = readFileSync(new URL('../src/core/game.js', import.meta.url), 'utf8');
   const loop = source.slice(source.indexOf('_loop = (stamp) =>'));
   assert.match(loop, /if \(driving\) this\.interaction\.currentTarget = this\.interaction\.currentTargetType = this\.interaction\.stealPrompt = null;/);
-  assert.match(loop, /if \(!this\.player\.isStunned && !this\.player\.isSwimming && !driving && this\.input\.consumePress\('KeyX'\)\)/);
-  assert.match(loop, /this\.interaction\.carjackPrompt = driving \? null : this\.carjack\?\.prompt \?\? null;/);
+  assert.match(loop, /if \(!this\.player\.isStunned && !this\.player\.isSwimming && !driving && !inSeat && this\.input\.consumePress\('KeyX'\)\)/);
+  assert.match(loop, /this\.interaction\.carjackPrompt = driving \|\| inSeat \? null : this\.carjack\?\.prompt \?\? null;/);
   const hud = readFileSync(new URL('../src/ui/HUD.js', import.meta.url), 'utf8');
   assert.match(hud, /const texto = \[textoDelPrompt\(interaction, inventory\), interaction\?\.carjackPrompt\]\.filter\(Boolean\)\.join\(' · '\);\s*this\._pintarPrompt\(texto, interaction, interaction\?\.rebusquePrompt \?\? ''\);/);
 });

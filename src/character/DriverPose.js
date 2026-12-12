@@ -5,22 +5,33 @@ import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
 const limit = (x, k = 1) => Math.max(-k, Math.min(k, x));
 const { smoothstep } = MathUtils;
 const up = new Vector3(0, 1, 0), side = new Vector3(1, 0, 0), front = new Vector3(0, 0, 1);
+const seatHeight = model => model.interior.floor + (model.id === 'suv' ? .225 : .25);
+
+// La cabeza grande del modelo ligero necesita sitio para la visera y el pelo.
+// En la SUV el techo baja sobre los costados justo encima de la silla.
+export const lightScale = model => (model.driver.h - seatHeight(model) - (model.id === 'suv' ? .226 : .115)) / 1.1;
 
 /** Centro de la pelvis en la carrocería. El mismo punto guía el paso desde la calle y al volante. */
-export function seatPosition(model, target) {
-  const { floor, seat, dash } = model.interior;
+export function seatPosition(model, target, short = false) {
+  const { seat, dash } = model.interior;
   const sloped = model.id === 'suv';
+  const y = seatHeight(model);
+  let lift = 0;
+  if (short) {
+    // En el cuerpo ligero los ojos están a .72 del apoyo. Regular el asiento
+    // para ver por encima del aro, reservando espacio para el ala del sombrero.
+    const { wheel } = model;
+    const rim = wheel.y + wheel.radius * Math.cos(wheel.tilt);
+    lift = Math.max(0, Math.min(sloped ? .154 : .135, rim + .065 - y - .72 * lightScale(model)));
+  }
   return target.set(Math.max(seat - .055, dash - (sloped ? .708 : .65)),
-    floor + (sloped ? .225 : .25), Math.max(model.driver.z, model.wheel.z));
+    y + lift, Math.max(model.driver.z, model.wheel.z));
 }
 
 // Soltar el tirador mientras se cierra la puerta deja tiempo para girar la muñeca.
 export function handleWeight(door) {
   return door ? Math.min(1, Math.abs(door.pivote.rotation.y) / Math.min(.94, door.giro)) : 0;
 }
-
-// La cabeza del modelo estilizado necesita sitio para la visera y el pelo.
-export const lightScale = (model, seatY) => (model.driver.h - seatY - .115) / 1.1;
 
 /** Medidas locales del pasajero y de los agarres. Se preparan al comenzar cada
  * transición para compartir el ajuste exacto con el conductor ya sentado. */
@@ -37,11 +48,11 @@ export class CabinFit {
     this.axis = new Quaternion();
     this.rim = new Quaternion();
     this.layers = [];
-    const seat = seatPosition(model, new Vector3());
     if (!inst) {
-      this.height = Math.min(scale.y, lightScale(model, seat.y));
+      this.height = Math.min(scale.y, lightScale(model));
       return;
     }
+    const seat = seatPosition(model, new Vector3());
     const { root } = inst;
     // En el modelo importado el pelo y la cabeza se expresan en los ejes del cuerpo en reposo.
     // Se miden una sola vez para sentarlo bajo el forro del techo, también en el sedán bajo.
@@ -113,6 +124,7 @@ export class CabinFit {
 export class DriverGaze {
   constructor() {
     this.head = spring();
+    this.lift = spring();
     this.heading = null;
     this.rate = this.mirror = this.checkTime = 0;
     this.hitTime = Infinity;
@@ -139,8 +151,8 @@ export class DriverGaze {
       const side = Math.abs(bend) > .105 ? Math.sign(bend) : this.mirror || -1;
       if (side !== this.mirror) this.checkTime = 0;
       this.mirror = side;
-      this.checkTime += h;
     } else if (speed > -.025) this.mirror = 0;
+    if (this.mirror) this.checkTime += h;
     const check = this.mirror ? 1 - smoothstep(this.checkTime, .58, 1.28) : 0;
     const target = this.motion * limit(bend * moving * (1 - .55 * check) + .36 * this.mirror * check, .48);
     this.yaw = criticalSpring(this.head, target, 17, h);
@@ -153,14 +165,15 @@ export class DriverGaze {
     if (impact && impact !== this.impact) {
       this.strength = smoothstep(Math.sqrt(impact.fuerza), .28, .86);
       this.hitTime = impact.t;
-    } else this.hitTime += h;
+    } else this.hitTime = Math.max(this.hitTime + h, impact?.t ?? 0);
     this.impact = impact;
     const t = this.hitTime;
     const reflex = this.strength * smoothstep(t, 0, .05);
     this.blink = reflex * (1 - smoothstep(t, .115, .27)) * (calm ? .6 : 1);
     this.brow = this.motion * reflex * (-.88 * (1 - smoothstep(t, .105, .19))
       + .66 * smoothstep(t, .13, .26) * (1 - smoothstep(t, .26, .54)));
-    this.pitch = this.motion * (.13 * reflex * (1 - smoothstep(t, .075, .24)) - .032 * check);
+    this.pitch = criticalSpring(this.lift, -.032 * check * this.motion, 16, h)
+      + this.motion * .13 * reflex * (1 - smoothstep(t, .075, .24));
   }
 }
 

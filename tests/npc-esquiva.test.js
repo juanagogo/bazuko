@@ -78,6 +78,27 @@ function run({ district, minds }, seconds, player, onFrame = () => {}, dt = 1 / 
   }
 }
 
+test('al pasar junto al asiento deja libres los pies del jugador sin confundir su posición para el saludo', async () => {
+  for (const hz of [20, 60, 144]) {
+    const feet = new THREE.Vector3(15, 0, 2.9);
+    const player = feet.clone();
+    player.z -= .64;
+    const banco = new THREE.Box3(new THREE.Vector3(14, 0, 1.85), new THREE.Vector3(15.66, .9, 2.45));
+    const walkerOnPath = await walker([9, 0, 3], sidewalk(), { collisions: solids([banco]) });
+    straight(walkerOnPath, 9, 25, 3);
+    const ctx = street([walkerOnPath]);
+    ctx.district.playerFeet = feet;
+    run(ctx, 8, player, () => {
+      assert.equal(ctx.minds.player, player);
+      assert.ok(walkerOnPath.position.distanceTo(feet) >= .67 - 1e-6);
+    }, 1 / hz);
+    assert.ok(walkerOnPath.position.x > 16, 'termina de rodear las piernas');
+    ctx.district.playerFeet = null;
+    ctx.minds.beginFrame(1 / hz, player);
+    assert.equal(ctx.minds._playerAgent.position, player);
+  }
+});
+
 test('máximo acercamiento: de frente se encuentran a la suma de las velocidades; al alejarse, ahora', () => {
   const out = {};
   closestApproach(0, 4, 0, -2.4, 5, out);
@@ -1242,6 +1263,31 @@ test('cuando el jugador lo arrima a un puesto el peatón recupera espacio y camb
   assert.ok(between >= AVOID.enough && toStill >= PLAYER_RADIUS + AVOID.body - 1e-7);
   assert.ok(a.longestStop < 1 && b.longestStop < 1);
   assert.ok(a.npc.position.x > 22 && b.npc.position.x < 17);
+});
+
+test('ambos dejan atrás al jugador y el puesto de la salida antes de volver al centro del andén', async () => {
+  // Rebasar al otro peatón no basta. Al volver a su línea uno podía quedarse
+  // entre el jugador y el puesto a 45 cm de la esquina, con espacio para salir.
+  for (const [hz, z, start, speed, x, side, width, first, second] of [
+    [20, 2.24, 8.77, -2.16, 18.77, .48, .67, 1.19, 1.50],
+    [30, 1.78, 9.27, 1.92, 21.67, 3.37, 1.45, 1.52, 1.43]
+  ]) {
+    const dt = 1 / hz, collisions = new CollisionSystem();
+    collisions.add({ position: new THREE.Vector3(x, 0, side) }, new THREE.Vector3(width, 2, .9));
+    const playerStep = stepTowardWalker(collisions, dt, start, speed);
+    const { walkers: [a, b], between, toStill } = await crowd({
+      dt, seconds: 18, collisions, movers: [{ from: 6, to: 36, speed: first }, { from: 34, to: 4, speed: second }],
+      stills: [{ kind: 'jugador', x: 20, z }], playerStep,
+      onFrame(walkers) {
+        for (const { npc: { position: p } } of walkers) assert.ok(!solidAt(collisions, p.x, p.y, p.z));
+      }
+    });
+    assert.ok(!a.turned && !b.turned && a.npc.position.x > 23 && b.npc.position.x < 14);
+    assert.ok(between >= AVOID.squeeze && toStill >= PLAYER_RADIUS + AVOID.body - 1e-7);
+    for (const w of [a, b]) {
+      assert.ok(Math.abs(w.npc.position.z - 2) < .02 && w.longestStop < 1.3);
+    }
+  }
 });
 
 test('si el contacto recorta el último paso conserva el destino hasta llegar', async () => {

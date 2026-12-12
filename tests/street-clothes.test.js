@@ -748,13 +748,13 @@ test('el gorro, las cejas, la trama y los zapatos del vecino conservan el tinte 
 
 // Medir también sobre las aristas que cruzan el canto delantero. Un triángulo
 // largo del pantalón puede atravesar el asiento aunque no lo haga un vértice.
-function seatedContact(model, portal) {
-  const point = new THREE.Vector3(), depth = portal ? .21 : .24;
+function seatedContact(model, portal, player = false) {
+  const point = new THREE.Vector3(), depth = portal ? .21 : player ? .244 : .24;
   let cloth = Infinity, edge = Infinity;
   const soles = [Infinity, Infinity];
   const gap = ({ x, y, z }) => {
     if (Math.abs(x) > .22 || y < .33 || Math.abs(z) > depth) return Infinity;
-    if (!portal) return y - .469;
+    if (!portal) return y - (player && z > .131 ? .463 : .469);
     const offset = x - .36;
     const rib = Math.abs(offset - Math.round(offset / .125) * .125) <= .025 && Math.abs(z) <= .2;
     return y - (rib ? .493 : .485);
@@ -812,6 +812,8 @@ test('la prenda y ambas suelas de cada vecino de banca apoyan sin saltos al camb
           const { cloth, edge, soles } = seatedContact(model, portal);
           assert.ok(Math.abs(cloth) < .008 && edge > -.008, key + ' sobre la banca ' + [cloth, edge]);
           assert.ok(soles.every(y => Math.abs(y) < .002), key + ' suelas ' + soles);
+          const palms = seatedPalms(model, 6);
+          assert.ok(palms.every(y => y > -.005 && y < .03), key + ' manos de quien espera en banca ' + palms);
         }
         assert.ok(hips[0].position.distanceTo(hips[1].position) < .001, key + ' salto de cadera al cambiar de detalle');
         for (let i = 0; i < Math.round(RISE_TIME / dt); i++) {
@@ -872,6 +874,20 @@ function trouserSurface(model) {
   const ray = new THREE.Ray(), hit = new THREE.Vector3();
   return {
     hem,
+    lapGap(point) {
+      ray.origin.copy(point);
+      ray.origin.y += .05;
+      ray.direction.set(0, -1, 0);
+      let gap = Infinity;
+      for (let row = bin(point.y - .05); row <= bin(ray.origin.y); row++) {
+        for (const { a, b, c } of rows.get(row) ?? []) {
+          if (point.x < Math.min(a.x, b.x, c.x) || point.x > Math.max(a.x, b.x, c.x)
+            || point.z < Math.min(a.z, b.z, c.z) || point.z > Math.max(a.z, b.z, c.z)) continue;
+          if (ray.intersectTriangle(a, b, c, false, hit)) gap = Math.min(gap, point.y - hit.y);
+        }
+      }
+      return gap;
+    },
     // Desde la piel, mirar hacia fuera. Una cara del jean por delante
     // de la mano revela un cruce aunque el hueso de la muñeca esté libre.
     covered(point, x, z) {
@@ -894,6 +910,81 @@ function handVertices(skin, side = '') {
   assert.ok(ids.length > (side ? 100 : 250));
   return ids;
 }
+
+function seatedPalms(model, stride = 1) {
+  const trousers = trouserSurface(model), palms = [Infinity, Infinity];
+  const skin = meshesOf(model, 'skin')[0], fingers = handVertices(skin);
+  const point = new THREE.Vector3();
+  for (let i = 0; i < fingers.length; i += stride) {
+    skin.getVertexPosition(fingers[i], point).applyMatrix4(skin.matrixWorld);
+    const j = point.x < 0 ? 0 : 1;
+    palms[j] = Math.min(palms[j], trousers.lapGap(point));
+  }
+  return palms;
+}
+
+test('el jugador se sienta y sale de la banca sobre sus dos pies, sin saltar al reposo', async () => {
+  const steps = 24;
+  for (const [sexo, edad, ropa, calzado, alto, ancho] of [
+    ['hombre', 'adulto', 'chaqueta', 'tenis-rotos', 1, 1],
+    ['hombre', 'joven', 'overol', 'zapatos', .94, 1.1],
+    ['hombre', 'mayor', 'camisa', 'botas', 1.06, .94],
+    ['mujer', 'joven', 'saco', 'zapatos', .94, .94],
+    ['mujer', 'adulto', 'blusa', 'descalzo', .94, 1.1],
+    ['mujer', 'mayor', 'sudadera', 'tenis', 1.06, 1.1]
+  ]) {
+    const real = { ...SIMPLE, sexo, edad, ropa, calzado, talla: { alto, ancho } };
+    const model = await createRealisticCharacter({ real }, { andar: 'trote', acabadoCivil: true, costalJugador: true, poseBicicleta: true });
+    try {
+      const skin = meshesOf(model, 'skin')[0];
+      const where = name => skin.skeleton.bones.find(b => b.name.endsWith(name)).getWorldPosition(new THREE.Vector3());
+      const feet = ['Left', 'Right'].map(side => createSkinSupport(model.group, { bones: new RegExp(side + '(?:Foot|ToeBase)$') }));
+      const bench = { player: true, advance: 0, yaw: 0, portal: false, rise: 1 };
+      // Lluvia, hambre, el costal lleno y la energía agotada llevan la
+      // inclinación de pie al máximo. Sentado siguen apoyando ambas manos.
+      const rest = edad === 'adulto' ? { speed: 0, load: 1, style: { stoop: 1.12, headDown: .6, swing: .6 } } : { speed: 0 };
+      const pose = () => ['Hips', 'LeftFoot', 'RightFoot', 'LeftHand', 'RightHand'].map(where);
+      const down = [];
+      model.group.position.z = BENCH_EXIT;
+      for (let i = 0; i < 30; i++) model.update(1 / 30, rest);
+      let previous = pose();
+      for (const direction of [-1, 1]) for (let frame = 0; frame <= steps; frame++) {
+        const i = direction < 0 ? steps - frame : frame;
+        bench.rise = i / steps;
+        const label = [sexo, edad, ropa, calzado, direction, bench.rise].join('/');
+        // Player adelanta la raíz. El modelo no debe volver a adelantarla.
+        model.group.position.z = BENCH_EXIT * benchPush(bench.rise);
+        model.update((direction < 0 ? .86 : .72) / steps, { ...rest, stance: 'banca', bench });
+        const current = pose(), [hip, left, right] = current;
+        assert.ok(current.every((point, j) => point.distanceTo(previous[j]) < .075), label + ' salto entre poses');
+        if (direction < 0) down[i] = current;
+        else if (bench.rise < .9) assert.ok(hip.distanceTo(down[i][0]) < .0001, label + ' la cadera debe volver por el mismo camino');
+        for (const [j, foot] of [left, right].entries()) {
+          const y = feet[j].minimumY() * model.group.scale.y;
+          assert.ok(y > -.003 && y < (bench.rise < .85 ? .009 : .021), label + ' apoyo del pie ' + y);
+          assert.ok(Math.abs(foot.z - down[steps][j + 1].z) < .009, label + ' desliza el pie');
+        }
+        if (i <= 4) {
+          const { cloth, edge } = seatedContact(model, false, true);
+          const gap = Math.min(cloth, edge);
+          assert.ok(gap > -.005 && (i > 0 || gap < .006), label + ' asiento ' + gap);
+        }
+        if (!i) {
+          assert.ok(hip.y < .69 && hip.y > .56, label + ' altura sentado');
+          const palms = seatedPalms(model);
+          assert.ok(palms.every(y => y > -.004 && y < .021), label + ' manos sobre los muslos ' + palms);
+          for (const side of ['Left', 'Right']) {
+            const wrist = where(side + 'Hand'), fingertip = where(side + 'HandMiddle3'), knee = where(side + 'Leg');
+            assert.ok(wrist.y > knee.y && fingertip.z > wrist.z + .09 && Math.abs(fingertip.x - knee.x) < .07, label + ' palma fuera del regazo');
+          }
+        }
+        previous = current;
+      }
+      model.update(0, rest);
+      assert.ok(previous[0].y > .84 && pose().every((p, j) => p.distanceTo(previous[j]) < .0001), ropa + ' no enlaza con el reposo');
+    } finally { model.dispose(); }
+  }
+});
 
 test('las manos libres quedan fuera del pantalón al descansar, mirar y cargar el peso en una pierna', async () => {
   const point = new THREE.Vector3();

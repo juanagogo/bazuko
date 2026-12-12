@@ -133,7 +133,7 @@ export class BicyclePose {
     const arm = this.legs[right ? 1 : 0];
     // El personaje ligero tiene una cabeza ancha. Adelanta la cadera para
     // conservar el alcance de la mano sin acercar tanto la frente al vidrio.
-    const pitch = this.short && !basket ? Math.min(this.wideBrim ? -.25 : .04, lean) : lean;
+    const pitch = this.short && !basket ? Math.min(this.wideBrim ? -.32 : -.17, lean) : lean;
     if (!basket && grip && arm.shoulder) {
       // Ante una puerta baja el adulto flexiona las piernas conservando el apoyo de ambos zapatos.
       const height = arm.shoulder.getWorldPosition(this.shoulder).y - grip.y;

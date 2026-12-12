@@ -53,7 +53,7 @@ function roof(parts, body, tx, tz, rise, color, clay) {
 
 // El borde se conserva primero, después la prolongación de calles y al final la retícula. Al coincidir
 // dos orígenes, se aprovecha la parte sobrante para que no se dibujen dos fachadas en el mismo plano.
-function reserveLot(block, occupied) {
+export function reserveLot(block, occupied) {
   let rect = { x0: block.x - block.w / 2, x1: block.x + block.w / 2, z0: block.z - block.d / 2, z1: block.z + block.d / 2 };
   for (const prior of occupied) {
     if (rect.x1 <= prior.x0 || rect.x0 >= prior.x1 || rect.z1 <= prior.z0 || rect.z0 >= prior.z1) continue;

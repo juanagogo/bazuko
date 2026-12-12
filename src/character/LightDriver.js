@@ -94,8 +94,8 @@ function hand(batch, skin, side) {
 export class LightDriver {
   constructor(mesh, model) {
     const { wheel, driver } = model;
-    this.seat = seatPosition(model, new Vector3());
-    this.scale = lightScale(model, this.seat.y);
+    this.seat = seatPosition(model, new Vector3(), true);
+    this.scale = lightScale(model);
     this.seat.sub(new Vector3(driver.x, driver.h, driver.z));
     this.mesh = mesh;
     this.original = mesh.geometry;
@@ -139,7 +139,7 @@ export class LightDriver {
     // La cabeza y los hombros siguen a la misma pelvis que al subirse. El
     // cuerpo estándar del tráfico tiene el hombro a (-.05, -.5, ±.19).
     const { seat, scale } = this;
-    const shoulderX = seat.x - .016 * scale, shoulderY = seat.y + .36 * scale;
+    const shoulderX = seat.x - .032 * scale - .027, shoulderY = seat.y + .36 * scale + .022;
     for (let i = 0; i < batch.P.length; i += 3) {
       batch.P[i] += shoulderX + .05;
       batch.P[i + 1] += shoulderY + .5;
@@ -250,8 +250,13 @@ export class LightDriver {
           if (i >= eye.iris) {
             z -= .052 * scale * gaze.eyeYaw;
             y -= .052 * scale * gaze.eyePitch;
+          } else {
+            // La esclerótica se recoge dentro de la cara y queda una línea
+            // oscura al cerrarse el ojo, incluso al verlo de perfil.
+            x -= .078 * scale * gaze.blink;
+            z *= 1 - .15 * gaze.blink;
           }
-          y *= 1 - .95 * gaze.blink;
+          y *= 1 - .92 * gaze.blink;
         }
       }
       // En la cabina el frente es +X. Girar sobre el centro del cráneo

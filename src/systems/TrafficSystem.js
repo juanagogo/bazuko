@@ -24,6 +24,7 @@ const VERTICAL_MARGIN = .2; // tolerancia de la suspensión y del sardinel
 const VEHICLE_LEVEL_GAP = 3; // gálibo conservador que ya usa el tráfico entre carros y buses
 const ACCELERATION = 1.8;
 const BRAKING = 2;
+const FRENO_ALCANCE = 5; // m/s². El impulso máximo de 3 m/s se agota en 90 cm.
 const MAX_JERK = 3; // m/s³: variación máxima de la aceleración del conductor
 const CHASE_ACCELERATION = 3.2;
 const PROBE_STEP = 0.5;
@@ -91,6 +92,25 @@ function brakingMargin(vehicle) {
 // Los stops acompañan la desaceleración real o la espera; acelerar despacio no es frenar.
 function brakeEngaged(before, after, dt) {
   return after < before - .08 * dt || (after <= .05 && after <= before + 1e-8);
+}
+
+// Solo después de comprobar la ruta. Un hueco que se cierra extingue el
+// impulso, sin guardarlo para el próximo verde ni mover el carro de costado.
+function avanceAlcance(vehiculo, dt, marcha, limite, espacio, margen) {
+  const empuje = vehiculo.empujeAlcance;
+  const v = Math.min(empuje.velocidad, limite - marcha);
+  const reserva = Math.max(margen, marcha + v) + marcha ** 2 / (2 * (vehiculo.braking ?? BRAKING)) + 1;
+  if (!(v > 0) || vehiculo.hold || vehiculo.semaforo || vehiculo.personBlocked || vehiculo.frenazo ||
+      Math.min(espacio, vehiculo.crucePrevisto) <= reserva + v ** 2 / (2 * FRENO_ALCANCE)) {
+    vehiculo.empujeAlcance = null;
+    return 0;
+  }
+  // Integrar hasta detenerse, también si eso ocurre a mitad del subpaso.
+  const tiempo = Math.min(dt, v / FRENO_ALCANCE);
+  empuje.velocidad = Math.max(0, v - FRENO_ALCANCE * dt);
+  const recorrido = tiempo * (v + empuje.velocidad) / 2;
+  empuje.aplicada = recorrido / dt;
+  return recorrido;
 }
 
 // Una patrulla sin conductor permanece en su posición real, que puede estar fuera del carril.
@@ -1391,16 +1411,17 @@ export class TrafficSystem {
           // Conductor fuera del carro: frena con su aceleración normal y espera.
           if (vehicle.hold) desiredSpeed = 0;
           // Anticipa las curvas y reduce la velocidad antes de girar.
-          let start = 0;
+          let start = 0, limiteRuta = vehicle.cruiseSpeed;
           for (const segment of vehicle.route.segments) {
             if (segment.radius) {
               const ahead = ((start - vehicle.distance) % vehicle.route.length + vehicle.route.length) % vehicle.route.length;
               const inCurve = vehicle.distance >= start && vehicle.distance < start + segment.length;
               const turnSpeed = Math.sqrt(segment.radius * 1.8);
-              desiredSpeed = Math.min(desiredSpeed, Math.sqrt(turnSpeed ** 2 + 2 * braking * (inCurve ? 0 : ahead)));
+              limiteRuta = Math.min(limiteRuta, Math.sqrt(turnSpeed ** 2 + 2 * braking * (inCurve ? 0 : ahead)));
             }
             start += segment.length;
           }
+          desiredSpeed = Math.min(desiredSpeed, limiteRuta);
           // Esperar a que se abra un espacio útil evita arranques de pocos
           // centímetros entre las dos últimas muestras de una misma fila.
           const espera = !parada && clearance <= 1;
@@ -1410,15 +1431,19 @@ export class TrafficSystem {
             else { vehicle.resumeDelay = vehicle.reactionTime; vehicle.stopped = false; }
           }
           if (vehicle.resumeDelay > 0) { vehicle.resumeDelay -= stepTime; desiredSpeed = 0; }
-          const respuesta = desiredSpeed < vehicle.speed && vehicle.hardClearance < 6 ?
-            THREE.MathUtils.clamp(vehicle.speed / 6, .17, .65) : .65;
+          // El tráfico y los demás carros ven la velocidad total. Al aplicar
+          // el motor se descuenta el impulso del paso anterior para no sumarlo dos veces.
+          const marcha = vehicle.empujeAlcance ? Math.max(0, vehicle.speed - vehicle.empujeAlcance.aplicada) : vehicle.speed;
+          const respuesta = desiredSpeed < marcha && vehicle.hardClearance < 6 ?
+            THREE.MathUtils.clamp(marcha / 6, .17, .65) : .65;
           const targetAcceleration = vehicle.frenazo ? -vehicle.frenazo :
-            THREE.MathUtils.clamp((desiredSpeed - vehicle.speed) / respuesta, -braking, vehicle.accelerationLimit ?? ACCELERATION);
+            THREE.MathUtils.clamp((desiredSpeed - marcha) / respuesta, -braking, vehicle.accelerationLimit ?? ACCELERATION);
           const cambio = (vehicle.frenazo || vehicle.acceleration < -braking ? 15 : MAX_JERK) * stepTime;
           vehicle.acceleration = THREE.MathUtils.clamp(targetAcceleration, vehicle.acceleration - cambio, vehicle.acceleration + cambio);
-          const candidateSpeed = THREE.MathUtils.clamp(vehicle.speed + vehicle.acceleration * stepTime, 0, vehicle.cruiseSpeed);
+          const candidateSpeed = THREE.MathUtils.clamp(marcha + vehicle.acceleration * stepTime, 0, vehicle.cruiseSpeed);
           const speed = desiredSpeed === 0 && candidateSpeed < .01 ? 0 : candidateSpeed;
-          const travel = Math.min(Math.max(0, speed * stepTime), vehicle.hardClearance);
+          const extra = vehicle.empujeAlcance ? avanceAlcance(vehicle, stepTime, speed, limiteRuta, clearance, margin) : 0;
+          const travel = Math.min(Math.max(0, speed * stepTime + extra), vehicle.hardClearance);
           vehicle.nextDistance = (vehicle.distance + travel) % vehicle.route.length;
           vehicle.nextSpeed = travel / stepTime;
           vehicle.nextTravel = travel;

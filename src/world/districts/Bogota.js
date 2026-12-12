@@ -1527,7 +1527,7 @@ export class Bogota {
     };
     for (const spot of this.benchSpots) {
       const { minX, minZ, maxX, maxZ } = benchFootprint(spot);
-      collisions.addFallObstacle(minX, minZ, maxX, maxZ, spot.y, spot.y + .9);
+      collisions.addFallObstacle(minX, minZ, maxX, maxZ, spot.y, spot.y + .9, 0, spot);
     }
     for (const { min, max } of this._roomBoxes) collisions.addFallObstacle(min.x, min.z, max.x, max.z, min.y, max.y);
     this._roomBoxes = [];
@@ -1630,6 +1630,14 @@ export class Bogota {
     trees.forEach(([x, z], i) => {
       const seed = (Math.imul(Math.round(x * 10) + 7, 73856093) ^ Math.imul(Math.round(z * 10) + 3, 19349663)) >>> 0;
       const inPark = tile(Math.round(x), Math.round(z)) === 'grass';
+      // Las filas de árboles y los listones van de norte a sur. Un tile entre
+      // centros deja libres los 83 cm de media banca y el pie del eucalipto.
+      // Se ajusta después de sembrar para conservar copa, raíces y orientación.
+      const bench = inPark && this.benchSpots.find(p => Math.hypot(W(x) - p.x, W(z) - p.z) < T);
+      if (bench) {
+        z = bench.z / T + (W(z) < bench.z ? -1 : 1);
+        trees[i][1] = z;
+      }
       const scale = inPark ? 1.5 + (seed % 6) * .08 : 1.25 + (seed % 5) * .09;
       const species = ['urapan', 'eucalipto', 'urapan'][i % 3], rotation = (seed % 628) / 100;
       const object = P.tree(scale, { seed, species });

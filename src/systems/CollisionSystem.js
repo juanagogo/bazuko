@@ -56,11 +56,19 @@ export class CollisionSystem {
     return () => this.cameraOccluders.delete(cover);
   }
 
-  /** Volumen de caída del mobiliario. Un radio positivo identifica su cilindro de contacto. */
-  addFallObstacle(minX, minZ, maxX, maxZ, minY, maxY, contactRadius = 0) {
+  /** Mobiliario. Los postes son cilindros, las bancas siguen su giro, incluso en la orilla del lago. */
+  addFallObstacle(minX, minZ, maxX, maxZ, minY, maxY, contactRadius = 0, bench = null) {
     const box = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
-    // Bancas y toldos también reservan espacio de caída, con huecos que dejan pasar la mano.
-    this._fallGrid.insert(contactRadius > 0 ? { box, contactRadius } : { box }, minX, minZ, maxX, maxZ);
+    const entry = contactRadius > 0 ? { box, contactRadius } : { box };
+    if (bench) {
+      entry.bench = bench;
+      entry.layered = true;
+      entry.obb = new OrientedBox();
+      box.getCenter(entry.obb.center);
+      entry.obb.halfSize.set(.83, (maxY - minY) / 2, .3);
+      entry.obb.setYaw(bench.rot);
+    }
+    this._fallGrid.insert(entry, minX, minZ, maxX, maxZ);
   }
 
   queryFallObstacles(minX, minZ, maxX, maxZ, result = []) { return this._fallGrid.query(minX, minZ, maxX, maxZ, result); }
@@ -71,7 +79,7 @@ export class CollisionSystem {
       Math.max(ax, bx) + r, Math.max(az, bz) + r, this._postCandidates);
     const start = this._gpsStart.set(ax, groundY, az);
     for (const entry of nearby) {
-      if (entry.contactRadius && pedestrianContact(start, bx - ax, bz - az, r, entry, this._footContact)) return true;
+      if ((entry.contactRadius || entry.bench) && pedestrianContact(start, bx - ax, bz - az, r, entry, this._footContact)) return true;
     }
     return false;
   }
@@ -181,7 +189,7 @@ export class CollisionSystem {
       }
       for (const entry of nearby) this._contactBefore(first, pos, dx, dz, entry.layered ? clearance : radius, entry);
       for (const entry of this.queryFallObstacles(minX, minZ, maxX, maxZ, this._postCandidates)) {
-        if (entry.contactRadius > 0) this._contactBefore(first, pos, dx, dz, radius, entry);
+        if (entry.contactRadius > 0 || entry.bench) this._contactBefore(first, pos, dx, dz, radius, entry);
       }
       for (const entry of this.dynamicColliders) {
         if (entry !== ignore) this._contactBefore(first, pos, dx, dz, radius, entry);

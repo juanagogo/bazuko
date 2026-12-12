@@ -87,6 +87,11 @@ export class InteractionSystem {
 
   update(dt, input, clock) {
     this.stealPrompt = null;
+    if (this.bench?.active) {
+      this.currentTarget = this.bench;
+      this.currentTargetType = 'bench';
+      return;
+    }
     // Encontrar target más cercano
     let nearest = null;
     let nearestType = null;
@@ -126,6 +131,10 @@ export class InteractionSystem {
         else if (typeof t.sellSubstances === 'function') nearestType = 'dealer';
         else if (t instanceof Object && typeof t.sell === 'function') nearestType = 'sell';
       }
+    }
+    if (this.bench && this.bench.distance(this.player.position) < nearestDist) {
+      nearest = this.bench;
+      nearestType = 'bench';
     }
     // Con una persona más cerca que el carro, el aviso y la E son del cosquilleo. Basura, tiendas y demás conservan su turno.
     if ((nearestType === 'car' || nearestType === 'dog') && this.personCloserThan?.(nearestDist)) nearest = nearestType = null;
@@ -206,6 +215,9 @@ export class InteractionSystem {
         case 'dog':
           this._interactDog(nearest);
           break;
+        case 'bench':
+          nearest.sit();
+          return;
         case 'cart':
           nearest.toggleGrab(this.player, this.inventory);
           break;

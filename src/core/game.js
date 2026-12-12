@@ -74,6 +74,7 @@ import { PoopSystem } from '../systems/PoopSystem.js';
 import { PsychosisSystem } from '../systems/PsychosisSystem.js';
 import { RoadRageSystem } from '../systems/RoadRageSystem.js';
 import { CarjackSystem } from '../systems/CarjackSystem.js';
+import { BenchRest } from '../systems/BenchRest.js';
 import { LimpiezaSocialSystem } from '../systems/LimpiezaSocialSystem.js';
 import { PoliceFootSystem } from '../systems/PoliceFootSystem.js';
 import { SubstanceEffects } from '../systems/SubstanceEffects.js';
@@ -221,6 +222,8 @@ export class Game {
     );
     this.interaction.getTraffic = () => this.traffic;
     this.interaction.isOwnCar = car => this.carjack._isOwn(car);
+    this.bench = new BenchRest(this);
+    this.interaction.bench = this.bench;
     this.interaction.jornada = this.jornada;
     this.plazaFavor = new PlazaFavor(this);
     this.interaction.plazaFavor = this.plazaFavor;
@@ -548,6 +551,7 @@ export class Game {
     if (!this.isComedorAvailable()) return false;
     this.lastComedorHour = this.totalGameHours;
     this.lastComedorTimestamp = Date.now();
+    this._poiCache = null;
     if (this.stats) {
       this.stats.hambre = Math.min(100, (this.stats.hambre || 0) + 80);
       this.stats.sed = Math.min(100, (this.stats.sed || 0) + 60);
@@ -1024,6 +1028,7 @@ export class Game {
     this.sangre?.limpiar();
     this.witnesses?.reset(); // quien llamaba o grababa se queda atrás
     const mover = () => {
+      this.bench?.reset();
       // Un viaje interrumpido al subir o bajar no debe arrastrar al jugador ni a El Chato de vuelta al carro.
       if (this.carjack?.car || this.carjack?.transition) this.carjack.reset();
       const y = district?.getMovementGroundHeight?.(to.x, to.z, 0) ?? district?.getGroundHeight?.(to.x, to.z) ?? 0;
@@ -1396,6 +1401,7 @@ export class Game {
     if (this._deathPending || this._arrestPending) return true;
     this._marcarMuerte();
     if (this.stats.salud > 0) return false;
+    this.bench?.reset();
     this.player.melee?.cancel();
     if (this.carjack?.fisica && this.carjack.driving) this.carjack.reset();
     if (this.player.isRagdollActive) return false;
@@ -1457,6 +1463,7 @@ export class Game {
     this._releaseGrab();
     if (this._arrestPending || this._deathPending || this.stats.salud <= 0) return;
     this._arrestPending = true;
+    this.bench?.reset();
     this.player?.melee?.cancel();
     this.rebusque?.cancelar();
     this.carjack?.reset({ perdido: true });
@@ -1516,6 +1523,7 @@ export class Game {
 
   /** Muerte y arresto comparten la limpieza de acciones, agua y persecuciones. */
   _resetAfterRelocation() {
+    this.bench?.reset();
     if (this.hud?._dealerOpen) this.hud.toggleDealerPanel();
     this.player.stopSmoking?.();
     this.player.stopBasuco?.();
@@ -1782,7 +1790,8 @@ export class Game {
     this._syncVehicleColliders?.();
     // Robo de carros: mientras maneja, el carro reemplaza el movimiento a pie.
     const driving = this._updateCarjack(dt);
-    if (!driving) this._updatePlayerMovement(dt);
+    const seating = !driving && this.bench?.update(dt);
+    if (!driving && !seating) this._updatePlayerMovement(dt);
     else if (this.player.melee?.active) this.player.melee.cancel();
     this.waterEffects?.update(dt, this.player, driving ? null : this.player.waterFrame);
     this._swimSoundTimer = Math.max(0, (this._swimSoundTimer ?? 0) - dt);
@@ -1827,17 +1836,18 @@ export class Game {
     this.witnesses?.update(dt);
     this.rebusque?.update(dt);
     // Al volante no sale el aviso del rebusque, como ningún otro aviso de a pie.
-    this.interaction.rebusquePrompt = driving ? null : this.rebusque?.prompt ?? null;
+    const inSeat = seating || this.bench?.active;
+    this.interaction.rebusquePrompt = driving || inSeat ? null : this.rebusque?.prompt ?? null;
     this.rebusqueVisual?.update();
     if (!this.player.isSwimming && !driving) this.steal?.update(dt);
     else if (this.steal?.minigameActive) this.steal._endMinigame(false, 'cancel');
-    this.interaction.carjackPrompt = driving ? null : this.carjack?.prompt ?? null;
+    this.interaction.carjackPrompt = driving || inSeat ? null : this.carjack?.prompt ?? null;
     // Al volante no queda ningún aviso de a pie (el retrovisor, el bolsillo) colgando de antes de subirse.
     if (driving) this.interaction.currentTarget = this.interaction.currentTargetType = this.interaction.stealPrompt = null;
     if (this._handleDeath()) return;
 
     // 7b. Mecánica de popó y lanzamiento a peatones
-    if (!this.player.isStunned && !this.player.isSwimming && !driving && this.input.consumePress('KeyX')) {
+    if (!this.player.isStunned && !this.player.isSwimming && !driving && !inSeat && this.input.consumePress('KeyX')) {
       const hasPoop = this.inventory.count('popo') > 0;
       if (hasPoop) {
         this.poopSystem.throwPoop(this.player, this.cameraRig);
@@ -1845,7 +1855,7 @@ export class Game {
         this.poopSystem.poop(this.player);
       }
     }
-    if (!this.player.isStunned && !this.player.isSwimming && !driving && this.input.consumePress('KeyZ')) {
+    if (!this.player.isStunned && !this.player.isSwimming && !driving && !inSeat && this.input.consumePress('KeyZ')) {
       this.poopSystem.poop(this.player);
     }
     this.poopSystem.update(dt);
@@ -1860,7 +1870,13 @@ export class Game {
     this.substanceEffects?.update(dt);
     this.profiler?.mark('sistemas');
     // Los peatones se tapan la nariz si el jugador huele mal.
-    if (this.world.active) this.world.active.playerHygiene = this.stats.higiene;
+    if (this.world.active) {
+      const district = this.world.active;
+      district.playerHygiene = this.stats.higiene;
+      district.playerFeet = this.bench?.feet ?? null;
+      district.playerBench = this.bench?.seat ??
+        (this.interaction?.currentTargetType === 'bench' ? this.bench?.offered : null);
+    }
     this.world.update(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? [], this.carjack);
     actualizarFrases(this.cameraRig.camera, this.player.position, now);
     this.profiler?.mark('mundoNPC');
@@ -1899,12 +1915,14 @@ export class Game {
     this.dealer?.update(dt);
     if (this.dog) this.dog.cambucheCerca = !!this.built.base && this._nearCambuche(DOG_GUARD_RANGE);
     this.dog?.update(dt, this.player.position, this.pickups, this.world.active?.npcs ?? [],
-      { patrols: this.traffic?.vehicles ?? [], wanted: this.steal?.buscado ?? 0, carjack: this.carjack });
+      { patrols: this.traffic?.vehicles ?? [], wanted: this.steal?.buscado ?? 0, carjack: this.carjack,
+        bench: this.bench?.resting ? this.bench.seat : null });
     this.cart?.update(dt, this.player, this.audio);
     this.player.updateCartPose(this.cart);
 
     // 10. Audio
-    const moving = !this.player.isStunned && !driving && (this.input.axis.x !== 0 || this.input.axis.z !== 0 || Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ) > .001);
+    const moving = !this.player.isStunned && !driving && (inSeat ? this.player.speed > .25 :
+      this.input.axis.x !== 0 || this.input.axis.z !== 0 || Math.hypot(this.player.position.x - previousX, this.player.position.z - previousZ) > .001);
     const isRaining = !!this.weather?.isRaining;
     // El carro robado suena como uno más del tráfico mientras se maneja.
     let audibles = this.traffic?.vehicles ?? [];

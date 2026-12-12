@@ -9,6 +9,7 @@ import { DOG_LEGS, dogGround, DogStride } from './dogStride.js';
 import { DogTrail } from './dogTrail.js';
 import { DogPet } from './dogPet.js';
 import { DogAlarm } from './dogAlarm.js';
+import { DogBench } from './dogBench.js';
 import { DogRide, DOG_CATCH_UP } from './dogRide.js';
 import { finishDogMesh } from './dogCoat.js';
 
@@ -89,6 +90,7 @@ export class Dog {
     this._petCooldown = 0;
     this._pet = null;
     this._alarm = null;
+    this._bench = null;
     this._happy = 0;
     this._hop = 0;
     this._greeting = 0;
@@ -198,6 +200,7 @@ export class Dog {
 
   pet(player = null) {
     if (this._petCooldown > 0) return false;
+    this._leaveBench();
     this._alarm = null;
     this._pet = DogPet.start(this, player);
     this._petCooldown = PET_COOLDOWN;
@@ -220,6 +223,7 @@ export class Dog {
    */
   guard(position = this.home) {
     if (!this.isFriend || !position || this.riding) return false;
+    this._leaveBench();
     this._alarm = null;
     if (this._pet) this._pet = this._pet.release();
     const nearest = this.navigation?.nearest?.(position) ?? -1;
@@ -237,6 +241,13 @@ export class Dog {
 
   watchCrash(impact) { DogAlarm.crash(this, impact); }
 
+  _leaveBench() {
+    if (!this._bench) return;
+    this._bench = null;
+    this._still = 0;
+    this._trail.reset();
+  }
+
   bark(reason = '¡Guau!') {
     if (this.time - this._lastBarkTime < BARK_COOLDOWN) return false;
     this._lastBarkTime = this.time;
@@ -248,7 +259,7 @@ export class Dog {
     return true;
   }
 
-  update(dt, playerPosition, pickups = [], npcs = [], { patrols = [], wanted = 0, carjack = null } = {}) {
+  update(dt, playerPosition, pickups = [], npcs = [], { patrols = [], wanted = 0, carjack = null, bench = null } = {}) {
     this.time += dt;
     this._petCooldown = Math.max(0, this._petCooldown - dt);
     this._happy = Math.max(0, this._happy - dt * .25);
@@ -262,6 +273,10 @@ export class Dog {
 
     if (this._alarm) this._alarm = this._alarm.tick(this, dt, carjack);
     if (this._pet) this._pet = this._pet.approach(this, dt, playerPosition, carjack);
+    const seated = bench?.spot && playerPosition && this.isFriend && !this.sleeping && !this.guarding &&
+      !this._alarm && !this._pet && !carjack?.car && !this._ride.car &&
+      Math.hypot(playerPosition.x - bench.x, playerPosition.z - bench.z) < .4;
+    if (this._bench && (!seated || !this._bench.matches(bench, this.look.tamano))) this._leaveBench();
     if (this.sleeping) {
       this.state = 'sleep';
     } else if (this.isFriend && this.guarding) {
@@ -286,7 +301,7 @@ export class Dog {
       }
       const dist = Math.hypot(playerPosition.x - this.position.x, playerPosition.z - this.position.z);
       // Si quedó muy atrás (bus, viaducto, ruta imposible), aparece cerca del jugador.
-      if (dist > DOG_CATCH_UP) {
+      if (dist > DOG_CATCH_UP && !bench) {
         this.resetNear(this._delta.copy(this.position).sub(playerPosition).setY(0).setLength(STOP_DIST + .3).add(playerPosition));
         return this._animate(dt);
       }
@@ -299,7 +314,12 @@ export class Dog {
         this._happy = Math.max(.65, this._happy);
         this._greeting = 1.05;
       }
-      if (dist > STOP_DIST + .001) {
+      if (seated) {
+        this._bench ??= new DogBench(this, bench);
+        goal = this._bench.step(this, dt, playerPosition, npcs);
+        if (goal) desiredSpeed = Math.min(3.05, .63 + 1.52 * this.position.distanceTo(goal));
+        this.state = goal ? 'follow' : 'idle';
+      } else if (dist > STOP_DIST + .001) {
         goal = playerPosition;
         gap = dist - STOP_DIST;
         desiredSpeed = this._trail.followSpeed(this.position, dist, gap);
@@ -343,10 +363,11 @@ export class Dog {
     else this.speed = this._trail.advance(this, dt, goal, desiredSpeed, gap, patrols);
     if (this._trail.waitFor && !this._lookAt) this._lookAt = this._trail.waitFor;
     if (this._sniffLeft > 0 && !this._pet) {
-      if (this._lookAt && this._lookAt !== playerPosition) this._sniffLeft = 0;
+      if (this._lookAt && this._lookAt !== playerPosition && this._lookAt !== this._bench?.park) this._sniffLeft = 0;
       else this._lookAt = this._scent;
     }
-    this._still = !goal && !this._pet && !this._alarm && this.speed < .2 && this._hop <= 0 ? this._still + dt : 0;
+    this._still = !goal && !this._pet && !this._alarm && (!this._bench || this._bench.settled) &&
+      this.speed < .2 && this._hop <= 0 ? this._still + dt : 0;
     this._groundAndPlace();
     this._animate(dt);
     this._pet?.pose(this);
@@ -393,7 +414,9 @@ export class Dog {
       if (found && this.bark('¡Olfatea algo valioso en la basura cercana!')) {
         this._scent = found.position;
         this._sniffLeft = 1.6;
-        this._still = 0;
+        // Puede avisar de una bolsa desde el suelo. Solo las amenazas lo
+        // obligan a levantarse si ya se acomodó al lado de la banca.
+        if (!this._bench?.settled) this._still = 0;
       }
     }
     for (const npc of npcs) {
@@ -442,8 +465,9 @@ export class Dog {
     const p = this._posture;
     const watch = this._alarm?.watch ?? 0, flinch = this._alarm?.flinch ?? 0;
     const backstep = this._alarm?.moving ?? false;
-    const resting = !this.riding && (this.sleeping || this._still > 14);
-    const sitting = !resting && (this.riding || this._still > 2.5);
+    const beside = this._bench?.settled;
+    const resting = !this.riding && (this.sleeping || (beside ? this._still % 22 > 9 : this._still > 14));
+    const sitting = !resting && (this.riding || this._still > (beside ? 1.15 : 2.5));
     p.lie = smooth(p.lie, resting ? 1 : 0, 3, dt);
     p.sit = smooth(p.sit, sitting ? 1 : 0, 4, dt);
     const scent = (this._sniffLeft > 0 && !this._pet) || (this.state === 'wander' && Math.sin(this.time * .7) > .6);
@@ -456,6 +480,8 @@ export class Dog {
     // Si mira hacia otro lado, gira el cuerpo quieto en el sitio.
     if (this._pet && this.state === 'idle' && p.lie < .5) {
       this._pet.turn(this, dt);
+    } else if (beside && (this._lookAt === this._bench.park || this._lookAt === this._bench.player || sniff)) {
+      this._bench.face(this, dt);
     } else if (this._lookAt && this.state === 'idle' && p.lie < .5) {
       const heading = Math.atan2(this._lookAt.x - this.position.x, this._lookAt.z - this.position.z);
       const diff = wrapAngle(heading - this.group.rotation.y);
@@ -583,6 +609,7 @@ export class Dog {
   }
 
   destroy() {
+    this._leaveBench();
     this._alarm = null;
     if (this._pet) this._pet = this._pet.release();
     this._destroyed = true;
@@ -600,6 +627,7 @@ export class Dog {
   }
 
   resetNear(position) {
+    this._leaveBench();
     this._alarm = null;
     if (this._pet) this._pet = this._pet.release();
     const wasTraveling = !!this._ride.car;

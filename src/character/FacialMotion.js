@@ -184,6 +184,9 @@ export class FacialMotion {
     this.time += dt;
     const t = this.time;
     if (t > this.nextBlink + .19) this.nextBlink += 2.1 + 2.7 * (.5 + .5 * Math.sin(13 * this.nextBlink + this.phase));
+    // El cierre reflejo ya humedeció los ojos. Espaciar el próximo parpadeo
+    // espontáneo si se iba a superponer con la recuperación de la mirada.
+    if (gaze?.blink > .3 && this.nextBlink < t + .9) this.nextBlink = t + 2.1 + this.phase % 1;
     const following = gaze?.active;
     // La vista toma la delantera al giro de cabeza, se estabiliza y, en reposo,
     // alterna fijaciones pequeñas. Los dos ojos usan el mismo desplazamiento.

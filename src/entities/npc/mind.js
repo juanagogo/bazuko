@@ -15,7 +15,7 @@ import { rollTemperament } from './temperament.js';
 import { StimulusBus } from './stimuli.js';
 import { sightRange } from './perception.js';
 import { Awareness, plannerFor } from './awareness.js';
-import { Encounter, answerRequest } from './encounter.js';
+import { Encounter, answerRequest, isBenchNeighbor } from './encounter.js';
 import { refusalFor } from './memory.js';
 import { pathClear, reactionClear, sightClear, solidAt } from './room.js';
 import { LOW_STANCES } from '../../character/archetypes.js';
@@ -90,6 +90,7 @@ export class NpcMind {
     this.pace = 1;
     this.wantPace = 1;
     this.blockedFor = 0;
+    this.slideBlockedFrame = -1;
     this.stuckX = 0; this.stuckZ = 0; // dónde se trabó (steering.stuckClock)
     this.freeFor = 0; this.freeFrame = -1; // cuánto lleva libre el otro lado, y el último cuadro en que lo vio así
     this.playerRoom = 0;      // m que le deja al jugador (crece con el recelo)
@@ -206,7 +207,8 @@ export class NpcMind {
     this.encounter.reset();
     this.leaveTalk();
     this.side = 0; this.wantSide = 0; this.sideHold = 0; this.sideLock = 0; this.sideLockAgent = null; this.sideVel = 0; this.headOnWith = null;
-    this.pace = 1; this.wantPace = 1; this.blockedFor = 0; this.reroute = false; this._rerouteFrom = null; this._rerouteGroup = false;
+    this.pace = 1; this.wantPace = 1; this.blockedFor = 0; this.slideBlockedFrame = -1;
+    this.reroute = false; this._rerouteFrom = null; this._rerouteGroup = false;
     this._rerouteStuck = false;
     this.dodging = false; this.yielding = false; this.passing = false; this.backOff = false; this.cramped = false;
     this.rounding = false; this.brisk = false; this.roundSign = 0; this.hardStop = false; this.stepping = false; this.backed = 0;
@@ -351,11 +353,21 @@ export class NpcMind {
     // la dirección en que va, es un poste, se para mientras termina de correrse en vez de meterse en él.
     if (blocked) {
       const dx = aim.x - npc.position.x, dz = aim.z - npc.position.z, len = hypot(dx, dz);
-      if (len > 1e-3 && !pathClear(npc, npc.position.x, npc.position.z, dx / len * TOUCH, dz / len * TOUCH)) {
-        this.pace = approach(this.pace, 0, AVOID.stopBrake, sys.dt);
+      // Con el jugador todavía a la espalda puede necesitar unos centímetros
+      // más para poder volver a su línea. Comprueba el paso corto entero.
+      const pastPlayer = npc._playerDist < MIND.push + AVOID.touchRoom && sys.player &&
+        (sys.player.x - npc.position.x) * this._segX + (sys.player.z - npc.position.z) * this._segZ < 0;
+      const clearance = pastPlayer ? Math.max(.04, npc.walkSpeed * sys.dt) : TOUCH;
+      if (len > 1e-3 && !pathClear(npc, npc.position.x, npc.position.z, dx / len * clearance, dz / len * clearance)) {
+        this.pace = pastPlayer ? 0 : approach(this.pace, 0, AVOID.stopBrake, sys.dt);
       }
     }
     return aim;
+  }
+
+  /** Al tocar al jugador, el pie puede terminar a un lado del paso previsto. */
+  correctSide(dx, dz) {
+    this.side += this._segX * dz - this._segZ * dx;
   }
 
   /** ¿Le toca pensar en este cuadro? Unas 4,5 veces por segundo de cerca y una de lejos, cada uno en su turno. */
@@ -439,7 +451,7 @@ export class NpcMind {
     if (moved && npc.target && npc.target === this._legTarget) {
       // Ya se salió de su línea. Al reanudar, medir la esquiva desde el
       // nuevo apoyo en vez de cruzar otra vez el hombro del jugador.
-      this.side += this._segX * (npc.position.z - z) - this._segZ * (npc.position.x - x);
+      this.correctSide(npc.position.x - x, npc.position.z - z);
     }
     if (moved) this.stepping = this._pushedStep = true;
     return moved;
@@ -777,6 +789,7 @@ export class StreetMinds {
     this.reportAt = -Infinity;
     this.greetAfter = 0;
     this.addressingPlayer = null;
+    this.benchNeighbor = null;
     this._sirenAt = -Infinity;
     this._plannerCache = { nav: null, planner: null };
     this._listeners = [];
@@ -873,12 +886,17 @@ export class StreetMinds {
     this.buses = this.district.busServices ?? null;
     this.signals = this.district.signals ?? null;
     const npcs = this.district.npcs, frame = this.frame;
+    const seat = this.district.playerBench;
+    this.benchNeighbor = null;
     const grid = this.grid;
     grid.clear();
     this.player = playerPos ?? null;
     if (playerPos) {
-      this._playerAgent.position = playerPos;
-      grid.pinned = grid.add(this._playerAgent, playerPos, dt); // en un gentío, la consulta llena no lo deja por fuera
+      // Al sentarse los zapatos se quedan en el sendero. La mirada y el
+      // saludo siguen apuntando a la persona que se recuesta en la banca.
+      const feet = this.district.playerFeet ?? playerPos;
+      this._playerAgent.position = feet;
+      grid.pinned = grid.add(this._playerAgent, feet, dt); // en un gentío, la consulta llena no lo deja por fuera
     }
     // La gente de la calle es la de `district.npcs`: quien no está ahí (escondido para reciclarlo) ni piensa ni se
     // esquiva. De `trafficPedestrians` entran además los agentes que nunca fueron peatones del distrito (el perro, un
@@ -888,6 +906,7 @@ export class StreetMinds {
       if (npc.isDead || npc._disposed) continue;
       if (npc.mind === undefined) this._attach(npc);
       if (npc.mind) npc.mind.seenFrame = frame;
+      if (seat && isBenchNeighbor(npc, seat) && npc.mind && !npc.mind.encounter.greeted) this.benchNeighbor = npc;
       if (npc.position) grid.add(npc, npc.position, dt);
     }
     const extra = this.district.trafficPedestrians;

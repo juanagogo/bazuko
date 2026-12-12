@@ -219,7 +219,7 @@ export class CarjackSystem {
     }
     // En pantalla táctil no hay botón para bajarse, así que tampoco se ofrece subirse; con la barra del cosquilleo
     // abierta la Y no le quita el turno.
-    const blocked = this.cooldown > 0 || modoEntrada() === 'tactil' || this.game.steal?.minigameActive;
+    const blocked = this.cooldown > 0 || modoEntrada() === 'tactil' || this.game.steal?.minigameActive || this.game.bench?.active;
     this.target = blocked ? null : this._findTarget();
     if (!this.target) { this._access = null; return false; }
     const { car } = this.target;

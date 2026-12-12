@@ -1392,3 +1392,40 @@ test('cruce de cabina en ambos sentidos bajo techo y tras el vidrio, incluso con
     for (const [mesh, order] of layers) assert.equal(mesh.renderOrder, order);
   }
 });
+
+test('la mirada del conductor real no arrastra manos ni cadera y al bajar recupera cara y huesos', async t => {
+  const scene = new THREE.Scene(), player = new Player(scene, { axis: { x: 0, z: 0 } });
+  const car = new Car(scene, new THREE.Vector3(), 0, { kind: 'carro', model: 'sedanDeportivo', variant: 3 });
+  t.after(() => { car.dispose(); player.dispose(); });
+  await player.setModel('realista');
+  for (const sexo of ['hombre', 'mujer']) {
+    await player.setLook({ v: 2, real: { sexo, edad: 'adulto', pelo: 'crespo' } });
+    const root = player.character.group.children[0], initial = bonePose(root);
+    const { position, _vid } = root.getObjectByProperty('isSkinnedMesh', true).geometry.attributes;
+    const upper = _vid.array.indexOf(6785), lower = _vid.array.indexOf(6828);
+    const opening = () => position.getY(upper) - position.getY(lower);
+    const neutral = opening();
+    const head = joint(root, 'Head'), joints = ['Hips', 'LeftHand', 'RightHand'].map(name => joint(root, name));
+    const local = bone => car.vehicle.bodyVisual.worldToLocal(bone.getWorldPosition(new THREE.Vector3()));
+    const step = hit => car.updatePlayerDriver(player.character, 1 / 60, 6, hit);
+    car.setPlayerDriver(true);
+    step();
+    const rest = joints.map(local), front = head.quaternion.clone();
+    for (let i = 0; i < 32; i++) {
+      car.group.rotation.y += .012;
+      step();
+    }
+    assert.ok(head.quaternion.angleTo(front) > .07);
+    joints.forEach((bone, i) => assert.ok(local(bone).distanceTo(rest[i]) < .001, sexo + ' ' + bone.name));
+    const hit = { t: .07, fuerza: 1, nx: -1, nz: 0 };
+    step(hit);
+    assert.ok(opening() < .05 * neutral, sexo + ' cierra ambos párpados');
+    for (let i = 0; i < 20; i++) { hit.t += 1 / 60; step(hit); }
+    assert.equal(opening(), neutral);
+    step({ ...hit, t: .07 });
+    assert.ok(opening() < .05 * neutral);
+    car.setPlayerDriver(false);
+    assert.equal(opening(), neutral, sexo + ' sale del carro sin retener la expresión de choque');
+    assert.deepEqual(bonePose(root), initial);
+  }
+});

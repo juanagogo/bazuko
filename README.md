@@ -10,6 +10,9 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 ## Características
 
+- Entra al carro con `Y` y cambia a la cabina con `V`. Las gotas y las plumillas siguen la lluvia. Mira el cruce en los espejos o mantén `Shift` para ver la calle detrás de ti. El [GPS](docs/gps-en-carro.md) te da una ruta para conducir y otra para llegar a pie desde donde te bajas.
+- Los vecinos comparten las bancas del parque. Si El Chato te acompaña, busca un sitio a tu lado y se echa mientras recuperas fuerzas. [Descanso en el parque](docs/choques-peleas-peatones.md#descansar-en-el-parque).
+
 - Los choques abollan la zona golpeada, pueden cuartear el vidrio y dejar un faro apagado. La gasolinera tiene taller. Al cruzar, los peatones miran por dónde viene tu carro. A pie puedes cubrirte y avanzar entre puños. [Guía de controles y comparaciones en la ciudad](docs/choques-peleas-peatones.md).
 
 - En el puesto de verduras de la plaza de Chapinero, pulsa `E` para recoger la canasta del comedor. En `J` puedes marcar el destino. Entrégala en la repisa frontal entre las 06:00 y las 18:00 del juego y vuelve al puesto al día siguiente para recoger tu porción de papa criolla. La vendedora la guarda si el costal está lleno. El encargo se conserva entre partidas.
@@ -53,6 +56,8 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 ## Capturas
 
 ### Bogotá en PC, calidad Alta
+
+![Un vecino conversa con el jugador en el parque mientras El Chato se acerca a la banca](docs/images/reacciones/banca.webp)
 
 Desde la orilla sur del Parque del Lago se reconocen los pilares del puente y las fachadas en el reflejo. Al caminar por Comercio de noche, la luz de las vitrinas alcanza la ropa y el andén mojado. Estas dos capturas se tomaron jugando en Chromium a 1920 × 1080 el 18 de noviembre de 2026.
 
@@ -128,7 +133,7 @@ La [guía con imágenes](docs/choques-peleas-peatones.md) explica cada prueba. L
 | `W`, `A`, `S`, `D` | Moverse. En tercera persona, el movimiento sigue el rumbo de la cámara. |
 | `Shift` | Correr; nadar más rápido si queda energía. |
 | `Espacio` | Saltar: sostenido sube más que un toque, sale aunque se pulse un instante antes de tocar el suelo o recién salido de un borde, y en el aire queda poco control. También permite lanzarse al lago desde tierra. |
-| `V` o botón de cámara | Alternar entre tercera persona e isométrica. |
+| `V` o botón de cámara | A pie alterna la tercera persona y la vista isométrica. Al volante añade la cabina. Allí puedes mantener `Shift` para mirar atrás. |
 | Clic izquierdo en la calle | Fijar el ratón para girar la cámara en tercera persona. |
 | Arrastrar con botón izquierdo/derecho o flechas | Girar la cámara sin fijar el ratón. |
 | Rueda del ratón | Ajustar la distancia de la cámara en tercera persona. |
@@ -137,6 +142,7 @@ La [guía con imágenes](docs/choques-peleas-peatones.md) explica cada prueba. L
 | `1`–`5` | Asignar el objeto seleccionado a acceso rápido mientras el costal está abierto; usarlo cuando está cerrado. |
 | `Enter`, `X`, `R` en el costal | Usar, tirar una unidad (Mayús: todo), ordenar. Las flechas o WASD mueven la selección. |
 | `E` | Interactuar con el objetivo cercano. |
+| `E` frente a una banca | Sentarte en el espacio libre. Pulsa de nuevo `E` o camina para levantarte. |
 | `E` junto a una persona | Cosquilleo: sale una barra que se detiene con `Espacio` y se cancela con `Esc` (en el mando, `LT` y `B`). Si aciertas, robas poco sin que se den cuenta; si fallas, pueden pillarte, y una patrulla que lo vea te persigue. Robar te deja fichado: ver «Fichado y patrullas». |
 | `Q` junto a una persona | Robo directo: paga más, siempre se nota, la persona puede defenderse si está de pie y una patrulla que lo vea te persigue. Robar te deja fichado: ver «Fichado y patrullas». |
 | Mantener y soltar `Q` junto a basura | Seleccionar materiales y recogerlos al soltar. |

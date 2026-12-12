@@ -71,7 +71,7 @@ function partida({ malabares = true, carjack = null } = {}) {
   Object.assign(game, {
     // Ya cargó, sin menús abiertos (Game.paused): la simulación corre.
     _running: true, _loading: false, menu: { isOpen: false }, creator: { isOpen: false }, inventoryUI: null, photoMode: null,
-    isSleeping: false, steal: null, cars: [], transitRide: { active: false },
+    isSleeping: false, steal: null, cars: [], transitRide: { active: false }, bench: { active: false, update: () => false },
     player, stats, inventory,
     traffic: Object.assign(Object.create(TrafficSystem.prototype), { signals, vehicles, update() {} }),
     // Como Input: una tecla oprimida vale solo en su cuadro.

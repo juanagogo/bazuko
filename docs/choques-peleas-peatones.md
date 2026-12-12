@@ -37,6 +37,22 @@ Si golpeas un carro estacionado, puede correrse hasta 90 cm y girar hasta 7 grad
 
 Cada carro conserva sus propias abolladuras al bajar y volver a subir. El taller recupera la forma, los vidrios y las luces. La carrocería se deforma sobre un chasis rígido y las colisiones siguen usando cajas orientadas. Las marcas duran mientras existe ese vehículo en la partida y se pierden al recargar.
 
+### Qué cede en un alcance
+
+Cuando golpeas por detrás un carro que va en tu mismo sentido, el otro conductor siente el empujón antes de frenar. La respuesta depende del ángulo, de la diferencia de velocidades y de la masa estimada por el tamaño del carro. El empujón añade como máximo 90 cm al avance que ya llevaba. Un peatón delante, una fila o un semáforo cerrado le quitan espacio para rodar.
+
+En una prueba a 60 Hz frente al Portal, nuestro sedán iba a 12 m/s y el de adelante a 1 m/s. A los 0,5 s del inicio de la prueba, el segundo había recorrido 1,31 m. En la misma escena, antes de transferir el impulso, recorría 43 cm. El motor habitual y la opción `?carro=fisica` coinciden en esos 1,31 m al redondear a centímetros.
+
+![El capó del sedán rojo y el baúl del blanco a una décima de segundo del inicio del ensayo](images/reacciones/alcance.webp)
+
+## Descansar en el parque
+
+En el parque frente al comedor hay un asiento junto a un vecino. Acércate **por delante** y pulsa `E` cuando veas «Sentarme en la banca». El personaje se coloca frente al lado libre y flexiona el cuerpo hasta apoyar las manos en las piernas. Deja pasar un par de segundos. Si el vecino está tranquilo, puede saludarte. Si El Chato ya te sigue, busca un espacio libre cerca de tus pies, se sienta y, si todo sigue en calma, se echa.
+
+El reloj sigue corriendo. Si tienes menos de 30 de energía, recuperas una parte hasta ese límite. Si te estás congelando, busca calor o techo primero. Puedes levantarte con `E` o iniciar la marcha. También puedes interrumpir el giro o la bajada. Al detenerte delante de un asiento ocupado, el juego respeta el sitio de sus vecinos.
+
+![Diálogo al pie del viaducto con el aviso para levantarse y el tope de energía](images/reacciones/descansar.webp)
+
 ## Frenada de precisión
 
 En la [pista del Patio 07](../sala.html?prueba=frenada), mantén `W` y cruza la doble raya blanca a 40 km/h o más. En cuanto aparezca «¡Frene!», suelta `W` y mantén `Espacio`. El aviso llega antes cuando el pavimento está mojado. Las placas amarillas de los lados indican cuántos metros faltan para la meta.

@@ -42,6 +42,7 @@ import { airborneStrideRate, nextFootfall } from './jumpMotion.js';
 import { BodyLanguage } from './BodyLanguage.js';
 import { bakeStances } from './stances.js';
 import { benchStanceName, benchSupportFor } from './benchSupport.js';
+import { bakePlayerSeat } from './playerBenchPose.js';
 import { streetRest } from './streetRest.js';
 import { preparePlayback, blendAnimationWeights, HipBlend, PedestrianPlayback } from './AnimationPlayback.js';
 import { shareImages } from './sharedImages.js';
@@ -961,16 +962,22 @@ export async function createRealisticCharacter(look = {}, {
       if (!inst.bodyLanguage) group.rotation.x = -ko * Math.PI / 2; // sin posturas horneadas, al menos se acuesta
       const support = bench ? benchSupportFor(inst.real, bench.portal, inst.bodyLanguage?.library?.knockout?.benchExit) : 'parque';
       const benchStance = benchStanceName(support);
+      // La trayectoria completa ya incluye la postura sentada. En el otro
+      // extremo debe quedar libre el reposo que esté reproduciendo el mixer.
+      const playerSeat = bench?.player && inst.bodyLanguage ? (inst.playerSeat ??= bakePlayerSeat(inst, group.scale)) : null;
+      // La postura de cansancio y el peso del costal vuelven al soltar las
+      // manos. Mientras apoyan, encorvar el pecho las hundiría en los muslos.
+      if (playerSeat) playerSeat.freeTorso = THREE.MathUtils.smoothstep(bench.rise, .48, 1);
       inst.bodyLanguage?.apply(dt, {
-        stance: stance === 'banca' ? benchStance : stance,
+        stance: playerSeat ? null : stance === 'banca' ? benchStance : stance,
         koFrom: koFrom === 'banca' ? benchStance : koFrom,
         style, stanceWeight, ko, koRising, koPlan, rising, poses, speed: gaitSpeed, phase: inst.phase,
-        benchRise: bench?.rise, benchSupport: support,
+        benchRise: bench?.rise, benchSupport: support, playerSeat,
         blocked: handsBlocked || target === action || poseAction,
         handsBusy: !!attack || guarding || action === 'golpear' || pipeAllowed || !!point || (smokeAllowed && !!smoke)
       });
       inst.secondaryMotion?.apply(dt, {
-        speed: gaitSpeed, load, phase: inst.phase, turnRate: pedestrian ? pedestrian.angle / gaitDt : movement.turnRate,
+        speed: gaitSpeed, load: playerSeat ? load * playerSeat.freeTorso : load, phase: inst.phase, turnRate: pedestrian ? pedestrian.angle / gaitDt : movement.turnRate,
         turnInPlace: !!pedestrian && !(inst.bodyLanguage?.hipWeight > .25),
         action: handsBlocked || attack || guarding || smoke || pipeAllowed || point ? 'gesture' : action
       });
@@ -996,7 +1003,7 @@ export async function createRealisticCharacter(look = {}, {
       const contact = fists && attack.contact && hipLow < .05 && apoyarPuno(inst.actionPose, attack, speed);
       const onFoot = (!action || action === 'golpear') && !handsBlocked && !hipLow && !ko && !koRising && !bench && !rising && !inst.actionPose.sleep?.weight
         && weights.idle + weights[LOCOMOTION] >= 1 - 1e-7;
-      inst.groundContact?.apply(!detached && (isMixamoProfile(profile.id) || onFoot), inst.pedestrianPose?.support);
+      inst.groundContact?.apply(!detached && (isMixamoProfile(profile.id) || onFoot || (playerSeat && bench.rise > .8)), inst.pedestrianPose?.support);
       if (stepSupport) inst.actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
       if (contact) ajustarNudillos(inst.actionPose, attack, contact);
       if (inst.weapon?.object.visible) inst.weaponGrip?.apply();

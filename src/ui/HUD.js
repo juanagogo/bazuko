@@ -66,6 +66,7 @@ export function textoDelPrompt(interaction, inventory) {
   }
   if (!interaction?.currentTarget && !interaction?.stealPrompt) return '';
   const type = interaction.currentTargetType;
+  if (type === 'bench') return interaction.currentTarget.prompt;
   if (type === 'pickup') return '[E] Recoger basura · [Mantener Q] Seleccionar';
   if (type === 'bicycle') {
     const bike = interaction.currentTarget;
@@ -708,7 +709,7 @@ export class HUD {
     this._panelElapsed %= 0.1;
 
     this._pintarResumen(stats);
-    this._pintarUrgente(stats);
+    this._pintarUrgente(stats, interaction?.bench?.resting && !stats.isFreezing);
     this._pintarBusqueda();
     this._pintarMision(inventory);
     this._pintarElegida(inventory);
@@ -773,20 +774,20 @@ export class HUD {
   }
 
   /** Un solo retazo, el más urgente. Las frases exactas siguen en #status, para el lector de pantalla. */
-  _pintarUrgente(stats) {
+  _pintarUrgente(stats, descansando = false) {
     if (this.statusEl) {
       const warnings = [];
       if (stats.calor > 0) warnings.push(`🔥 Calientito (${Math.ceil(stats.calor)}s)`);
       else if (stats.isFreezing) warnings.push('🥶 Me estoy congelando: el frío y la lluvia me debilitan.');
       if (stats.sed <= 20) warnings.push(stats.sed <= 0 ? 'Sin agua: estoy perdiendo salud.' : 'Sed crítica: tengo que beber agua.');
       if (stats.hambre <= 20) warnings.push(stats.hambre <= 0 ? 'Sin alimento: estoy perdiendo salud.' : 'Hambre crítica: tengo que comer algo.');
-      if (stats.energia <= 20) warnings.push('Energía baja: tengo que descansar.');
+      if (stats.energia <= 20) warnings.push(descansando ? 'Estoy recuperando energía en la banca.' : 'Energía baja: tengo que descansar.');
       if (stats.salud <= 30) warnings.push('Salud crítica: tengo que recuperarme.');
       this._setText(this.statusEl, warnings.join(' '));
       if (this.statusEl.hidden !== (warnings.length === 0)) this.statusEl.hidden = warnings.length === 0;
     }
     if (!this.retazoEl) return;
-    const urgente = masUrgente(stats, this._retazoId);
+    const urgente = masUrgente(stats, this._retazoId, descansando);
     const id = urgente?.id ?? null;
     if (id === this._retazoId) return;
     this._retazoId = id;

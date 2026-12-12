@@ -498,6 +498,8 @@ export class CameraRig {
     const lastX = this._look.x, lastZ = this._look.z;
     this._look.copy(targetPos).add(this.lookOffset);
     this._look.y = this.followHeight(targetPos.y, dt, motion) + this.lookOffset.y;
+    // Al sentarse baja el punto de mira, sin mover el suelo usado por las colisiones.
+    if (this.mode === 'third-person' && !manejo && motion?.benchWeight) this._look.y -= .43 * motion.benchWeight;
     if (!calm && !manejo && this.mode === 'third-person' && dt > 0 && speed > 0.4) {
       this._bobTime += dt * (isRunning ? 13 : 8.5);
       const targetBob = isRunning ? 0.038 : 0.018;

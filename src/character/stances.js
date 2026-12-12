@@ -187,18 +187,77 @@ function sitOnBench(rig, support) {
   bendSpine(rig, [-.08, -.03, .03], .04, .02);
   plantFoot(rig, 'left', .135, .32 - support.footSetback, .18, [.1, .6, 1], support.ankleLift);
   plantFoot(rig, 'right', .125, .36 - support.footSetback, .14, [.1, .6, 1], support.rightLift ?? support.ankleLift);
-  benchHands(rig);
+  benchHands(rig, support);
 }
 
-function benchHands(rig) {
-  // Manos sobre los muslos, cerca de la rodilla.
+function benchHands(rig, support, t = 0, lean = 0) {
+  // Palma paralela al muslo. Los dedos resbalan hacia fuera al
+  // incorporarse, antes de que el brazo vuelva al costado.
+  const release = MathUtils.smoothstep(t, .38, .71);
+  const press = MathUtils.smoothstep(t, .19, .45) * (1 - MathUtils.smoothstep(t, .54, .72));
   for (const side of SIDES) {
-    const sign = SIGN[side], knee = rig.where(`${side}Leg`), hip = rig.where(`${side}UpLeg`);
-    const on = hip.clone().lerp(knee, .6);
-    rig.reachArm(side, V(on.x, on.y + .118, on.z - .005), V(sign * .9, -.5, -.5));
-    rig.hand(side, V(-sign * .12, -.5, .86), V(-sign * .1, -.86, -.5));
-    rig.curl(side, .25);
+    const sign = SIGN[side], hip = rig.where(`${side}UpLeg`), knee = rig.where(`${side}Leg`);
+    const reach = .46 + sign * (support.palms ? .024 : -.04) * (1 - lean) + .09 * lean;
+    const on = hip.clone().lerp(knee, reach), axis = knee.sub(hip).normalize();
+    on.x += sign * (.01 + .11 * release);
+    // Al inclinar el muslo su espesor en la vertical aumenta.
+    const thickness = .12 * Math.max(0, 1 / Math.max(.71, axis.z) - 1.04);
+    const lift = support.palms?.[side] ?? (support.palmLift ?? 0) + sign * .001;
+    on.y += .147 + lift * (1 - release) + .008 * lean + .058 * Math.sin(Math.PI * release) + thickness * press;
+    rig.reachArm(side, on, V(sign * (.75 - .19 * lean), -.45, -.85));
+    rig.hand(side, V(-sign * .12 + .04, axis.y * .8 + .075, axis.z), V(-sign * .1, -axis.z, axis.y));
+    rig.curl(side, .14, .16);
+    // El gesto relajado junta un poco los dedos alrededor del corazón.
+    const fingers = rig.fingers[side];
+    const middle = fingers[1].chain;
+    if (middle.length > 1) {
+      const axis = rig.where(middle[1]).sub(rig.where(middle[0])).normalize();
+      for (const { finger, chain } of fingers) if (chain.length > 1 && finger !== 'Thumb' && finger !== 'Middle') {
+        const aim = rig.where(chain[1]).sub(rig.where(chain[0])).normalize().lerp(axis, .65);
+        rig.point(chain[0], aim.x, aim.y, aim.z);
+      }
+    }
   }
+}
+
+function releaseBenchHands(rig, t) {
+  // Al bajar, el pulgar describe un arco por fuera del pantalón.
+  const clear = MathUtils.smoothstep(t, .39, .61) * (1 - MathUtils.smoothstep(t, .88, 1));
+  if (clear > 0) for (const side of SIDES) rig.turn(`${side}Arm`, 0, 0, SIGN[side] * .135 * clear);
+}
+
+/** El jugador ya mueve el origen físico. Aquí solo se flexiona el cuerpo
+ * sobre los pies en el sitio donde quedarán al terminar de incorporarse. */
+export function posePlayerBench(rig, fit, t) {
+  const extend = MathUtils.smoothstep(t, .12, .99);
+  const lean = MathUtils.smoothstep(t, 0, .39) * (1 - MathUtils.smoothstep(t, .47, .92));
+  const rest = 1 - extend;
+  // El pecho adelanta el peso sobre los talones antes de estirar las
+  // rodillas. La cadera pasa por encima del canto antes de bajar al asiento.
+  const arc = Math.sin(Math.PI * extend);
+  setHips(rig, MathUtils.lerp(fit.height + .004 * MathUtils.smoothstep(t, 0, .16), rig.referenceHip.y, extend) + .039 * arc,
+    MathUtils.lerp(fit.hipZ, rig.referenceHip.z, extend) - .034 * arc, -.065 * rest + .28 * lean);
+  bendSpine(rig, [.01 * rest + .62 * lean, .06 * rest + .66 * lean, .09 * rest + .65 * lean],
+    .04 * rest + .33 * lean, .02 * rest + .19 * lean);
+  for (const side of SIDES) {
+    const foot = fit.feet[side];
+    const x = MathUtils.lerp(.12, Math.abs(foot.x), extend);
+    const z = foot.z + (1 - benchPush(t)) * BENCH_EXIT / fit.scale.z;
+    let lift = fit.lift[side];
+    for (let pass = 0; pass < 3; pass++) {
+      plantFoot(rig, side, x, z, .14 * rest, [.12, .6, 1], lift);
+      const correction = fit.correction(side);
+      if (Math.abs(correction) < .0005) break;
+      lift += correction;
+    }
+    fit.lift[side] = lift;
+  }
+  benchHands(rig, fit, t, lean);
+  const finish = MathUtils.smoothstep(t, .52, .96);
+  if (finish > 0) for (const [bone, before] of rig.reference) {
+    if (ARM.test(bone.name) || /Spine|Neck|Head/.test(bone.name)) bone.quaternion.slerp(before, finish);
+  }
+  releaseBenchHands(rig, t);
 }
 
 function riseFromBench(rig, m, t, support) {
@@ -226,8 +285,9 @@ function riseFromBench(rig, m, t, support) {
     const sole = ankle * (1 - finish) + Math.max(0, ankle) * heel;
     plantFoot(rig, side, footX, footZ, turn * (1 - finish), [.1, .6, 1], lift + sole);
   }
-  benchHands(rig);
+  benchHands(rig, support, t, lean);
   if (finish > 0) for (const [bone, before] of rig.reference) if (ARM.test(bone.name)) bone.quaternion.slerp(before, finish);
+  releaseBenchHands(rig, t);
 }
 
 function pedir(rig, m) {
@@ -822,7 +882,7 @@ const CATALOG = {
   'fumar-quieto': { pose: fumarQuieto, walk: false, alt: true, motion: { rate: .085, pulse: .22 } },
   sentado: { pose: sentado, walk: false, hip: true, transition: .8 },
   acurrucado: { pose: acurrucado, walk: false, hip: true, transition: .9 },
-  banca: { pose: banca, walk: false, hip: true, transition: .7 },
+  banca: { pose: banca, walk: false, hip: true, shoulders: true, transition: .7 },
   'banca-portal': { pose: (rig, m) => sitOnBench(rig, m.benches.portal), walk: false, hip: true, transition: .7 },
   'banca-portal-cuero': { pose: (rig, m) => sitOnBench(rig, m.benches['portal-cuero']), walk: false, hip: true, transition: .7 },
   pedir: { pose: pedir, walk: false, hip: true, transition: .9 },
@@ -930,7 +990,9 @@ function capture(rig, entry) {
   const before = rig.reference;
   const out = [];
   for (const [bone, quaternion] of before) {
-    if (bone.quaternion.angleTo(quaternion) < ANGLE_EPS) continue;
+    // En la banca el reposo lento adelanta la clavícula. Fijar también
+    // su posición de referencia evita despegar las manos de las rodillas.
+    if (bone.quaternion.angleTo(quaternion) < ANGLE_EPS && !(entry.shoulders && bone.name.endsWith('Shoulder'))) continue;
     const name = bone.name;
     const peso = ARM.test(name) ? entry.arms ?? 1 : TORSO.test(name) ? entry.torso ?? 1 : 1;
     out.push({ boneName: name, quaternion: bone.quaternion.clone(), peso, dedo: FINGER.test(name) });

@@ -44,6 +44,26 @@ const map = city.map;
 const oldCity = map.map(row => [...row.slice(0, EAST_SEAM), 'wall']);
 after(() => city.dispose(scene));
 
+test('en ambas cabeceras de cada banca quedan libres los listones, incluso junto al pie de un árbol', () => {
+  // La fila de Teusaquillo conserva el mismo eucalipto y lo separa 80 cm del asiento.
+  const tree = city.treePlan.find(t => t.seed === 3926359946);
+  assert.ok(tree);
+  assert.deepEqual([tree.species, tree.scale, tree.rotation, tree.x, tree.z], ['eucalipto', 1.66, 3.26, 326, 302]);
+  assert.ok(city.eastTrees.some(([x, z]) => x === tree.x / 2 && z === tree.z / 2));
+  assert.equal(city.getGroundTypeAt(tree.x, tree.z), 'grass');
+  for (const b of city.benchSpots) {
+    const c = Math.cos(b.rot), s = Math.sin(b.rot);
+    for (const t of city.treePlan) {
+      const x = t.x - b.x, z = t.z - b.z;
+      const along = Math.abs(x * c - z * s), across = Math.abs(x * s + z * c);
+      const gap = Math.hypot(Math.max(0, along - .83), Math.max(0, across - .33));
+      // Alcance del pie en TreeFeet: radio del tronco, mechón alto y punta de la hoja.
+      const foot = city.getGroundTypeAt(t.x, t.z) === 'grass' ? .24 * t.scale + .54 + .2 : 1.4;
+      assert.ok(gap > foot, `árbol ${t.x},${t.z} junto a la banca ${b.x},${b.z}`);
+    }
+  }
+});
+
 test('los jardines de Teusaquillo acompañan las bancas y dejan libres senderos, troncos y residuos', () => {
   const ground = (x, z) => city.getGroundHeight(x, z);
   const garden = buildTeusaquilloGarden({ detail: city.zoneMaterials.detail, brick: city.zoneMaterials.brick,

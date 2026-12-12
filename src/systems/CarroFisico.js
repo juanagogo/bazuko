@@ -62,7 +62,7 @@ class CarroFisico {
       this.solidosProximos = [];
       this.reunirSolido = collider => {
         const entrada = this.entorno.porCollider.get(collider.handle);
-        if (entrada && !entrada.isBus && !entrada.vehicle?.traffic) this.solidosProximos.push(collider);
+        if (entrada && !entrada.isBus) this.solidosProximos.push(collider);
         return true;
       };
       this.ruedas = huellaRuedas(this.carro);
@@ -218,6 +218,25 @@ class CarroFisico {
     this._leerPose();
   }
 
+  // A más de 60 Hz el tráfico puede frenar a cero entre la llegada de
+  // los dos frentes y el siguiente paso de Rapier. Conservar la rapidez
+  // de cierre solo si los parachoques se alcanzarían dentro de este paso.
+  _medirFrontal(dt) {
+    const f = this.frente, p = this.carro.position;
+    for (const [otro, v] of this.sistema.traficoCercano.porCarro) {
+      const opuesto = -(v.x * f.x + v.z * f.z);
+      if (opuesto < .1 || opuesto < .98 * Math.hypot(v.x, v.z)) continue;
+      const x = otro.position.x - p.x, z = otro.position.z - p.z;
+      const hueco = x * f.x + z * f.z - (this.carro.length + otro.length) / 2;
+      if (hueco < 0 || hueco > .55 || Math.abs(x * f.z - z * f.x) > Math.min(otro.width, this.carro.width) / 2) continue;
+      this.chasis.linvel(this.lineal);
+      const avance = this.lineal.dot(f), cierre = avance + opuesto;
+      if (avance > 0 && hueco <= cierre * Math.min(dt, PASO_FISICO)) {
+        this.frontal = { otro, cierre, pasos: 3 };
+      }
+    }
+  }
+
   // Rapier expresa la normal en el orden interno del par. Se escoge la cara que
   // sostuvo el mayor impulso, no la última que visitó el índice de colisiones.
   _contacto(perdida, rumboEntrada, vx, vz) {
@@ -234,7 +253,13 @@ class CarroFisico {
         const k = (invertida ? 1 : -1) / horizontal;
         const entrada = this.entorno.porCollider.get(otro.handle);
         const v = entrada?.vehicle && this.sistema.traficoCercano.enPaso(entrada, this.entorno.instante, PASO_FISICO);
-        const impacto = v ? ((v.x - vx) * n.x + (v.z - vz) * n.z) * k : perdida;
+        let impacto = v ? ((v.x - vx) * n.x + (v.z - vz) * n.z) * k : perdida;
+        // Solo el impulso real en ese mismo frente confirma el golpe.
+        if (this.frontal && entrada?.vehicle === this.frontal.otro &&
+            (n.x * this.frente.x + n.z * this.frente.z) * k < -.97) {
+          if (!v) impacto = Math.max(impacto, this.frontal.cierre);
+          this.frontal = null;
+        }
         if (impacto <= this.estado.golpe) return;
         mayor = fuerza;
         this.estado.golpe = impacto;
@@ -301,21 +326,34 @@ class CarroFisico {
     const cerca = this.solidosProximos;
     this.mundo.collidersWithAabbIntersectingAabb(p, this.margenContacto, this.reunirSolido);
     if (!cerca.length) return;
-    let primero = 1;
+    let quitar = 0;
     for (const otro of cerca) {
       const contacto = otro.contactCollider(this.caja, 0);
       if (!contacto || contacto.distance >= -CONTACTO_MAXIMO || Math.abs(contacto.normal1.y) > .17) continue;
       // Tras cruzar una esquina la normal ya puede ser la de la puerta.
       // Buscar cuándo tocó el parachoques, manteniendo el apoyo y el giro
       // de este paso. Un tiempo cero es un roce previo que debe poder salir.
+      const actor = this.entorno.porCollider.get(otro.handle)?.vehicle;
+      const v = actor && this.sistema.traficoCercano.porCarro.get(actor);
+      const rx = dx - (v?.x ?? 0) * PASO_FISICO, rz = dz - (v?.z ?? 0) * PASO_FISICO;
+      const distancia = Math.hypot(rx, rz);
+      if (distancia < .03) continue;
       const inicio = this.caja.translation();
-      inicio.x -= dx; inicio.z -= dz;
-      const choque = otro.castShape(CERO, this.caja.shape, inicio, this.rotacion, { x: dx, y: 0, z: dz }, 0, 1, true);
-      if (choque?.time_of_impact > 0) primero = Math.min(primero, choque.time_of_impact);
+      inicio.x -= rx; inicio.z -= rz;
+      const choque = otro.castShape(CERO, this.caja.shape, inicio, this.rotacion, { x: rx, y: 0, z: rz }, 0, 1, true);
+      if (!(choque?.time_of_impact > 0)) continue;
+      let parte = 1 - choque.time_of_impact - CONTACTO_MAXIMO / distancia;
+      if (v) {
+        // Barrido relativo a la posición final del vecino. Solo se puede
+        // recortar el avance propio, nunca arrastrar a quien recibe por detrás.
+        const n = new Vector3().copy(choque.normal1).applyQuaternion(otro.rotation());
+        const propio = -(dx * n.x + dz * n.z), relativo = -(rx * n.x + rz * n.z);
+        if (propio < .01 || relativo < .01) continue;
+        parte *= relativo / propio;
+      }
+      quitar = Math.max(quitar, Math.min(1, parte));
     }
     cerca.length = 0;
-    if (primero === 1) return;
-    const quitar = 1 - primero - CONTACTO_MAXIMO / Math.sqrt(distancia2);
     if (quitar <= 0) return;
     p.x -= dx * quitar; p.z -= dz * quitar;
     this.pie.x -= dx * quitar; this.pie.z -= dz * quitar;
@@ -324,6 +362,7 @@ class CarroFisico {
   }
 
   _paso(mandos, instante) {
+    if (this.frontal && --this.frontal.pasos < 0) this.frontal = null;
     this._leerPose();
     this.centroAnterior.copy(this.centro);
     this.rotacionAnterior.copy(this.rotacion);
@@ -409,6 +448,7 @@ class CarroFisico {
     // Un cuadro de 100 ms puede seguir a otro que dejó una fracción de paso.
     // Limitar solo el tiempo nuevo conserva el mismo origen para ambos carros.
     dt = Math.min(dt, PASO_FISICO * MAX_PASOS);
+    if (this.sistema.traficoCercano.porCarro.size) this._medirFrontal(dt);
     this.acumulado += dt;
     let pasos = 0;
     while (this.acumulado + 1e-10 >= PASO_FISICO && pasos < MAX_PASOS) {

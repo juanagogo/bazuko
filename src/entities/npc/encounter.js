@@ -3,12 +3,17 @@
 import { LOW_STANCES } from '../../character/archetypes.js';
 import { canFace, conversationPath, onSidewalk } from './conversationSpace.js';
 import { CROSS } from './crossing.js';
+import { MEMORY } from './memory.js';
 import { sightClear } from './room.js';
 import { AVOID } from './steering.js';
 
 const HELLO = ['Buenas, veci.', '¿Qué más, vecino?', '¿Cómo me le va?', 'Quiubo, ¿bien o qué?'];
 const AGAIN = ['¿Otra vez por aquí, veci?', '¡Nos volvimos a encontrar!', '¿Cómo siguió, vecino?'];
 const WET = ['Se nos vino el agua, veci.', '¡Pilas, que está resbaloso!'];
+const BENCH = ['Descanse un ratico, veci.', 'Qué bueno sentarse un rato, ¿cierto?', 'Aquí sí se descansa, sumercé.'];
+const BENCH_AGAIN = ['Volvió por su puesto, veci.', '¿Cómo siguió, sumercé?', 'Qué bueno volver a verlo por acá.'];
+const BENCH_WET = ['A ver si escampa, veci.', 'Nos cogió la lluvia, sumercé.'];
+const HELLO_GAP = 4.5, RETURN_GAP = 16, FAMILIAR = 150;
 const CHANGE = ['Es poquito, pero ahí le va.', 'Tome, vecino. Que le rinda.'];
 const BILL = ['Guárdelo bien, veci.', 'Que le alcance para el almuerzo.'];
 const FOOD = ['¿Le sirve esto, veci?', 'Tome, que le aproveche.'];
@@ -29,6 +34,48 @@ function facing(npc, dx, dz, distance) {
   return dx * Math.sin(yaw) + dz * Math.cos(yaw) > .28 * distance;
 }
 
+// La misma geometría para el puesto que ofrece la E y para el jugador ya sentado.
+export function isBenchNeighbor(n, p) {
+  const at = n.position;
+  if (!p || !at || n.stance !== 'banca' || n.fijo?.stance !== 'banca' || n.fijo.out || n.fijo.techo || n._bench?.portal) return false;
+  const dx = p.x - at.x, dz = p.z - at.z, d2 = dx * dx + dz * dz, yaw = n.fijo.facing;
+  return d2 >= .5 ** 2 && d2 <= 1.25 ** 2 && Math.abs(p.y - at.y) <= .22 &&
+    Math.abs(dx * Math.sin(yaw) + dz * Math.cos(yaw)) <= .28;
+}
+
+function sharingBench(m, player) {
+  const n = m.npc, sys = m.system;
+  if (!isBenchNeighbor(n, player?.position) || !sys.player || m.seenFrame !== sys.frame || sys.driven.car ||
+      n.moving || n.target || n.poseParams?.look != null || n.staggerTimer > 0 || m.startledUntil > sys.time ||
+      !free(m) || m.encounter.room(sys.time) || m.aware.memory.grudge(sys.time) >= MEMORY.recognize) return false;
+  if ((player.game?.bench && !player.game.bench.resting) || player.atWheel || player.attack || player.action ||
+      player.isStunned || player.isSwimming || player.stats?.salud <= 0 ||
+      (player.stats?.higiene ?? sys.district?.playerHygiene ?? 100) < 30) return false;
+  return true;
+}
+
+/** Lo solicita el descanso, una sola vez cuando ambos están sentados. La respuesta del jugador la lleva la banca. */
+export function greetFromBench(npc, player) {
+  const m = npc?.mind, e = m?.encounter, sys = m?.system;
+  if (!e || !sys || typeof npc.say !== 'function' || npc._bubbleEl || npc._bubbleTimer > 0 || e.greeted ||
+      sys.time < sys.greetAfter || sys.time - e.lastHello <= RETURN_GAP ||
+      (e.other && e.kind !== 'vistazo' && sys.time < e.until) || !sharingBench(m, player)) return false;
+  const p = player.position, at = npc.position;
+  if (!sightClear(npc.collisions, at.y - .2, at.x, at.z, p.x, p.z)) return false;
+  const phrases = sys.time - e.lastHello < FAMILIAR ? BENCH_AGAIN : npc._raining ? BENCH_WET : BENCH;
+  // Npc usa character.eyePosition para la malla activa. Sin huesos, estima el tronco sobre el asiento.
+  const character = { eyePosition(out) {
+    return player.character?.eyePosition?.(out) ??
+      out.set(p.x, p.y + .45 + .78 * (player.look?.real?.talla?.alto ?? 1), p.z);
+  } };
+  e._look({ isPlayer: true, position: p, character, player }, 'banca', sys.time, 2.1, .16);
+  e.arrived = e.greeted = e.spoken = true;
+  e.lastHello = sys.time;
+  sys.greetAfter = sys.time + HELLO_GAP;
+  e.speak(phrases[Math.floor(e.random() * phrases.length)], 2.5);
+  return true;
+}
+
 // InteractionSystem ya resolvió la petición. Solo se representa la respuesta de un vecino que
 // pueda atenderlo en ese mismo andén, sin volver a sortear el resultado ni dar nada dos veces.
 export function answerRequest(sys, result) {
@@ -36,7 +83,7 @@ export function answerRequest(sys, result) {
   if (!p || sys.driven.car || !(result?.success || result?.reason === 'ignored')) return;
   const grid = sys.grid, out = sys.neighbors, count = grid.query(p.x, p.z, NEAR, out);
   let nearest = null, best = NEAR ** 2;
-  sys.greetAfter = sys.time + 4.5;
+  sys.greetAfter = sys.time + HELLO_GAP;
   for (let i = 0; i < count; i++) {
     const n = grid.agents[out[i]], m = n?.mind, e = m?.encounter;
     if (!e || e.room(sys.time) || BUSY.has(n.stance) || !free(m) || (e.other && !e.other.isPlayer)) continue;
@@ -99,7 +146,7 @@ export class Encounter {
 
   _look(other, kind, now, seconds, nodDelay = Infinity) {
     // Un contacto directo tiene prioridad sobre las miradas de quienes pasan.
-    if (other?.isPlayer && kind !== 'vistazo') this.mind.system.addressingPlayer = this;
+    if (other?.isPlayer && kind !== 'vistazo' && kind !== 'banca') this.mind.system.addressingPlayer = this;
     else if (this.mind.system.addressingPlayer === this) this.mind.system.addressingPlayer = null;
     this.other = other;
     this.kind = kind;
@@ -150,7 +197,7 @@ export class Encounter {
     if (gap < CROSS.band || gap > 7 || !facing(n, dx, dz, Math.sqrt(dx * dx + dz * dz)) ||
         !sightClear(n.collisions, p.y, p.x, p.z, v.x, v.z)) return;
     this._look(v.car, 'gracias', sys.time, .92, .16);
-    sys.greetAfter = sys.time + 4.5;
+    sys.greetAfter = sys.time + HELLO_GAP;
   }
 
   observe() {
@@ -161,6 +208,10 @@ export class Encounter {
     if (d2 > 36) this.arrived = this.greeted = false;
     if (this.other && now >= this.until) this.other = null;
     if (this.other && this.kind === 'gracias') return; // al cruzar se comprueba cada cuadro
+    if (this.other && this.kind === 'banca') {
+      if (!this.target()) this.interrupt();
+      return;
+    }
     const warning = this.other && this.warning;
     if ((!warning && d2 > 18 ** 2) || !free(m, warning) || !onSidewalk(n, at)) { this.other = null; return; }
     if (warning || this.other && this.kind === 'vecino') {
@@ -182,12 +233,15 @@ export class Encounter {
       const standing = !n.target && !n.moving && (n.fijo || n.wait > 1.4);
       if (!this.greeted && d2 > .9 ** 2 && d2 < 2.8 ** 2 && !(n._bubbleTimer > 0) &&
           sys.playerSpeed < (standing ? 1 : AVOID.playerWalk)) {
+        // Primero mira al que llega. Si le ofrecen el puesto de al lado, el grupo deja el
+        // saludo para cuando se siente. Si sigue de largo aún puede recibir el saludo de pie.
+        if (sys.benchNeighbor || (n.stance === 'banca' && !n.fijo?.techo && this.kind === 'vistazo' && now < this.since + .35)) return;
         // Solo uno del grupo toma la iniciativa. Los demás tampoco lo saludan por turnos si se queda.
         this.greeted = true;
-        if (now - this.lastHello <= 16 || now - this.lastBump <= 18 || now < sys.greetAfter) return;
-        const again = now - this.lastHello < 150;
+        if (now - this.lastHello <= RETURN_GAP || now - this.lastBump <= 18 || now < sys.greetAfter) return;
+        const again = now - this.lastHello < FAMILIAR;
         this.lastHello = now;
-        sys.greetAfter = now + 4.5;
+        sys.greetAfter = now + HELLO_GAP;
         const kind = again ? 'reencuentro' : standing ? 'saludo' : 'paso';
         this._look(sys._playerAgent, kind, now, standing ? 2.35 : 1.2, .16 + this.random() * .18);
       }
@@ -220,6 +274,10 @@ export class Encounter {
   target() {
     const m = this.mind, other = this.other, now = m.system.time;
     if (!other || now < this.since || now >= this.until) return null;
+    if (this.kind === 'banca') {
+      if (m.npc._bubbleEl && m.npc._bubbleEl.textContent !== this.line) return null;
+      return sharingBench(m, other.player) ? other : null;
+    }
     if (this.kind === 'gracias') {
       const v = m.system.driven, c = m.crossing;
       return c.state === 2 && !c.threat && !c.hurry && v.car === other && !v.speed && !v.warning &&

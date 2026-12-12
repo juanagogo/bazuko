@@ -837,7 +837,10 @@ export function avoid(mind, grid, fx, fz, speed, dt) {
   // Trabado: frenado del todo. Ceder a quien se mueve o esperar el turno en un hueco no cuenta. El reloj sirve para el
   // desempate (`standoff`) y, si el que estorba está quieto, para buscar otro camino (`deadEnd`).
   mind.blockerStill = blockerSpeed <= .3;
-  stuckClock(mind, pace < .25 && !turn && !(mind.yielding && !mind.blockerStill), dt, px, pz);
+  // Si el puesto cortó el paso corregido, también cuenta el tiempo que
+  // lleva parado aunque creyera que todavía podía avanzar.
+  const slideBlocked = blocker.isPlayer && mind.slideBlockedFrame === mind.system.frame - 1;
+  stuckClock(mind, (pace < .25 || slideBlocked) && !turn && !(mind.yielding && !mind.blockerStill), dt, px, pz);
   // Con el otro ya encima, o si con el paso suave ya no alcanza a correrse antes de cruzarse, se corre con decisión.
   mind.brisk = !runner && (near < AVOID.faceOff || urgent < Math.abs(target - mind.side) / AVOID.sideRate + .3);
   mind.wantSide = target;

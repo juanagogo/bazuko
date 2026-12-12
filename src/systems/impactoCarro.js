@@ -68,15 +68,27 @@ function inverso(otro, punto, centro = otro.position) {
 // el cuadro que le comunicará el golpe al conductor.
 export function frenarTrafico(sistema, punto, rapidez) {
   const { otro, nx, nz } = punto;
-  if (rapidez < UMBRAL_FRENADA || !otro || otro === sistema.car || otro._disposed || punto.frenado) return;
+  if (!(rapidez >= MIN_ABOLLADURA) || !otro || otro === sistema.car || otro._disposed || punto.frenado) return;
   const conductor = sistema.game.traffic?.vehicles?.find(v => v.car === otro);
   if (!conductor) return;
   punto.frenado = true;
-  conductor.impactStop = true;
-  conductor.impactWait = Math.max(conductor.impactWait ?? 0, .65 + Math.min(1, rapidez / 13) * 1.4);
   const h = otro.group.rotation.y;
   const deFrente = nx * Math.cos(h) - nz * Math.sin(h);
+  // La normal hacia el jugador apunta hacia atrás en un alcance. Descontar
+  // la chapa y proyectar sobre el carril. Como en los parqueados, el área
+  // en planta estima la relación de masas. El tráfico decide si hay espacio.
+  if (deFrente < -.25 && otro.traffic && conductor.route && !conductor.police && !conductor.hold &&
+      otro.driverInside !== false && !conductor.rejoinTarget && conductor.state === 'patrol' &&
+      !conductor.impactStop && !conductor.empujeAlcance && (otro.kind === 'carro' || otro.kind === 'taxi')) {
+    const masas = otro.length * otro.width / (sistema.car.length * sistema.car.width);
+    const extra = .64 * (rapidez - 1) * deFrente ** 2 / (1 + masas);
+    if (extra > .1) conductor.empujeAlcance = { velocidad: Math.min(3, extra), aplicada: 0 };
+  }
+  if (rapidez < UMBRAL_FRENADA) return;
+  conductor.impactStop = true;
+  conductor.impactWait = Math.max(conductor.impactWait ?? 0, .65 + Math.min(1, rapidez / 13) * 1.4);
   if (deFrente > 0 && conductor.speed > 0) {
+    conductor.empujeAlcance = null;
     const resto = Math.max(0, 1 - deFrente * deFrente);
     conductor.speed *= resto;
     const v = sistema.traficoCercano?.porCarro.get(otro);

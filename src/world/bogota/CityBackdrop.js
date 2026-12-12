@@ -10,6 +10,7 @@ import { patchBackdropMist } from './BackdropMist.js';
 import { FIGURE_ANGLE, PEAK_ANGLE, backdropCanopy, buildBackdropTerrain } from './BackdropTerrain.js';
 import { makeHillsideStreets, planHillsideSettlement } from './HillsideSettlement.js';
 import { BACKDROP_FRONTAGE_GLSL, dressBackdropFrontages, frontageOf, skylineLot } from './BackdropFacades.js';
+import { PORTAL_GLSL, fachadaPortal, lotesDelPortal } from './BarrioPortal.js';
 import { BACKDROP_STREET_GLSL, backdropStreetPlan, backdropTrees } from './BackdropStreets.js';
 import { SUN_FIELD_SIDEWAYS, chainSunField, sunFieldUniforms } from './SunFieldShader.js';
 
@@ -65,6 +66,16 @@ function createBlockMaterial(foot) {
         { vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
           vBlockFrontage = instanceFrontage;
           vec3 face = normal;
+          if (instanceFrontage.x == -10. && instanceFrontage.y < .5) {
+            // En viseras y balcones se ve la cara inferior. Giramos la caja para
+            // dejar abierta la cara pegada al muro sin añadir índices a la ciudad.
+            transformed.yz = vec2(position.z + .5, .5 - position.y);
+            face.yz = vec2(normal.z, -normal.y);
+          } else if (instanceFrontage.x == -12.) {
+            float slope = instanceFrontage.y;
+            transformed.x *= 1. - .586 * abs(slope) * (.5 + slope * position.z);
+            face.z += abs(normal.x) * slope * .293 * sc.x / sc.z;
+          }
           if (instanceFrontage.x > 3.5 && abs(instanceFrontage.z) > .5) {
             transformed.y *= .09 + .91 * (.5 + sign(instanceFrontage.z) * position.z);
             if (normal.y > .5) face.z = -.91 * sign(instanceFrontage.z) * sc.y / sc.z;
@@ -75,7 +86,8 @@ function createBlockMaterial(foot) {
           vec2 sun = uSunFieldSun / ${SUN_FIELD_SIDEWAYS.toFixed(2)};
           float altitude = sqrt(max(0., 1. - dot(sun, sun)));
           vBlockSun = vec2(dot(worldFace, vec3(sun.x, altitude, sun.y)), altitude);
-          vBlockMeters = (position + vec3(.5, 0., .5)) * sc;
+          vec3 localMeters = instanceFrontage.x < -9.5 ? transformed : position;
+          vBlockMeters = (localMeters + vec3(.5, 0., .5)) * sc;
           if (instanceFrontage.x > 4.5) {
             // La tapa y dos costados forman un octógono opaco orientado a la cámara.
             // Las demás caras quedan de espaldas, sin recorte alfa ni otra pasada.
@@ -90,7 +102,7 @@ function createBlockMaterial(foot) {
           }
           vBlockSize = sc.xz;
           vSettlement = instanceSettlement;
-          vBlockNormal = normal;
+          vBlockNormal = instanceFrontage.x < -9.5 ? face : normal;
           vBlockHeight = sc.y;
           vBlockSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
           // Lo que está del pie de los cerros hacia afuera es ladera: casitas y santuarios.
@@ -109,7 +121,8 @@ function createBlockMaterial(foot) {
           vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
           return mix(mix(blockHash(i), blockHash(i + vec2(1., 0.)), f.x), mix(blockHash(i + vec2(0., 1.)), blockHash(i + vec2(1., 1.)), f.x), f.y);
         }
-        ${BACKDROP_FRONTAGE_GLSL}`)
+        ${BACKDROP_FRONTAGE_GLSL}
+        ${PORTAL_GLSL}`)
       .replace('#include <fog_fragment>', /* glsl */`
       #ifdef USE_FOG
         ${SKY_LIGHT}
@@ -120,7 +133,9 @@ function createBlockMaterial(foot) {
         float chapel = step(.92, min(wall.r, min(wall.g, wall.b)));
         float shed = step(1.5, vSettlement.y);
         float house = step(.5, vSettlement.y) * (1. - shed);
-        if (vBlockFrontage.x > 4.5) {
+        if (vBlockFrontage.x < -5.5 && (n.y < .5 || vBlockFrontage.x < -9.5)) {
+          col = portalFront(wall, n, night, glow);
+        } else if (vBlockFrontage.x > 4.5) {
           vec2 u = vBlockMeters.xy;
           vec2 p = u * vec2(6.8, 8.9) + vBlockSeed * 63.;
           float grain = mix(blockNoise(p * 2.6), .5, smoothstep(.15, .47, length(fwidth(p))));
@@ -577,13 +592,18 @@ export function buildCityBackdrop({ width, height, corridors = [], blocks: edgeB
 
   // Cuartos de máquinas y tanques en las azoteas: rompen la línea recta del horizonte. Más lejos
   // ya no se leen como volumen y solo gastarían triángulos.
-  const rooftops = [];
+  const rooftops = [], portal = lotesDelPortal(edgeBlocks, excluded);
   entries.forEach((entry, i) => {
     if (entry.rotation !== undefined || entry.y !== undefined || entry.h < 9 || frontageOf(entry, width, height) || hash(i, 3, 41) > .45) return;
     if (Math.max(-entry.x, entry.x - width, -entry.z, entry.z - height) > ROOFTOP_RANGE) return;
     const size = 2.2 + hash(i, 4, 41) * 2.4;
+    const rise = 1.4 + hash(i, 8, 41) * 1.6;
+    if (portal.has(entry)) {
+      portal.get(entry).attic = rise - .05;
+      return;
+    }
     rooftops.push({ x: entry.x + (hash(i, 5, 41) - .5) * Math.max(0, entry.w - size), z: entry.z + (hash(i, 6, 41) - .5) * Math.max(0, entry.d - size),
-      y: entry.h - .1, w: size, d: size * (.7 + hash(i, 7, 41) * .5), h: 1.4 + hash(i, 8, 41) * 1.6, color: [.36, .35, .33] });
+      y: entry.h - .1, w: size, d: size * (.7 + hash(i, 7, 41) * .5), h: rise, color: [.36, .35, .33] });
   });
   entries.push(...rooftops);
   const streetscape = dressBackdropFrontages(entries, width, height, hash);
@@ -604,13 +624,17 @@ export function buildCityBackdrop({ width, height, corridors = [], blocks: edgeB
   // y una caja de fondo seguiría tapándolo.
   const closedOnly = { items: [], bounds: new THREE.Box3(), closedOnly: true };
   const corner = new THREE.Vector3();
-  for (const entry of streetscape) {
+  // La calle, los árboles y sus sombras siguen usando las huellas originales.
+  const dressed = portal.size ? streetscape.flatMap(entry => portal.has(entry) ? fachadaPortal(portal.get(entry)) : entry) : streetscape;
+  for (const entry of dressed) {
     place.set(entry.x, entry.y ?? -.05, entry.z);
     const tilted = entry.pitch || entry.roll;
     if (tilted) quaternion.setFromEuler(angles.set(entry.pitch ?? 0, entry.rotation, entry.roll ?? 0));
     else quaternion.setFromAxisAngle(up, entry.rotation ?? 0);
     scale.set(entry.w, entry.h, entry.d);
-    const sector = entry.closedOnly ? closedOnly : sectorAt(entry.x, entry.z);
+    // Agrupar por predio impide que un alero active otra cuña. Los límites siguen incluyendo cada pieza.
+    const origin = entry.sectorOrigin ?? entry;
+    const sector = entry.closedOnly ? closedOnly : sectorAt(origin.x, origin.z);
     const reach = Math.hypot(entry.w, entry.d) / 2 + (tilted ? entry.h : 0), overhang = tilted ? reach : 0;
     sector.items.push({ matrix: new THREE.Matrix4().compose(place, quaternion, scale), color: entry.color,
       settlement: entry.settlement, frontage: entry.frontage });
@@ -666,7 +690,7 @@ export function buildCityBackdrop({ width, height, corridors = [], blocks: edgeB
       mesh.visible = !(onlyClosed && isometric) && !outside(bounds, right) && !outside(bounds, left) && !outside(bounds, near);
     }
   };
-  group.userData.blockCount = streetscape.length + cable.length;
+  group.userData.blockCount = dressed.length + cable.length;
   group.userData.peak = { x: px, z: pz, y: py };
   group.userData.figurePeak = { x: fx, z: fz, y: fy };
   group.userData.setNight = () => {}; // La luz sale del color del cielo.

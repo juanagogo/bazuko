@@ -457,8 +457,12 @@ export class Player {
 
   canPetDog(walkingAway = false) {
     const axis = this.input?.axis;
-    return this.isGrounded && !this.inWater && !this.isSwimming && !this.landing && !this.isStunned &&
-      (walkingAway || (!axis?.x && !axis?.z && this.speed < .16)) && !this.action && !this.movement.reply &&
+    return this.canRestOnFoot() && !this.game?.bench?.active && !this.movement.reply &&
+      (walkingAway || (!axis?.x && !axis?.z && this.speed < .16));
+  }
+
+  canRestOnFoot() {
+    return this.isGrounded && !this.inWater && !this.isSwimming && !this.landing && !this.isStunned && !this.action &&
       !(this.stats?.salud <= 0) && this.paranoia < .05 && Math.abs(this._glance) < .05 &&
       !this.ridingBike && !this.atWheel && !this.hasCart && !(this.game?.cart?.gripWeight > .002) && !this.sorting &&
       !this.attack && !this.comboTimer && !this.guardia.active && this.equippedWeapon === DEFAULT_WEAPON &&
@@ -480,7 +484,7 @@ export class Player {
    * Pose que dirige otro sistema (subir o bajar de un carro): sin control, físicas ni colisiones.
    * `speed` en m/s mueve las piernas; `action` y `actionProgress` dan el gesto; `yaw` orienta el cuerpo.
    */
-  animateScripted(dt, { speed = 0, action = null, actionProgress = 0, yaw = null } = {}) {
+  animateScripted(dt, { speed = 0, action = null, actionProgress = 0, yaw = null, bench = null } = {}) {
     this.movement.reply = null;
     if (!(dt > 0)) return;
     this._resetStride();
@@ -498,12 +502,14 @@ export class Player {
     this.root.rotation.x *= Math.exp(-10 * dt);
     this.speed = Math.max(0, speed);
     this.state = this.speed < .25 ? 'idle' : 'walk';
+    this.movement.benchWeight = bench ? 1 - THREE.MathUtils.smoothstep(bench.rise, .07, .81) : 0;
     Object.assign(this.movement, { grounded: true, verticalVelocity: 0, airTime: 0, landing: 0, swimming: false,
       waterDepth: 0, footSupport: undefined, turnRate: (this.root.rotation.y - previousYaw) / dt });
+    const stance = this._updateBodyLanguage(dt, true);
     this.character.update(dt, {
-      stance: this._updateBodyLanguage(dt, true), style: this.bodyStyle, speed: this.speed / this.modelScale, running: false,
+      stance: bench ? 'banca' : stance, bench, style: this.bodyStyle, speed: this.speed / this.modelScale, running: false,
       action, actionProgress, actionDuration: 1, movement: this.movement, attack: null, smoke: null, basuco: null,
-      look: 0, t: this.time, load: this.load,
+      look: bench?.look ?? 0, conversationEye: bench?.eye, conversationNod: bench?.nod, t: this.time, load: this.load,
       dirt: this.stats ? Math.max(0, (40 - this.stats.higiene) / 40) : 0
     });
   }
@@ -754,6 +760,7 @@ export class Player {
   }
 
   update(dt, camera, collisions, groundHeight = null, npcs = [], waterInfo = null) {
+    this.movement.benchWeight = 0;
     if (this.melee.pasoDelCuerpo(dt, this) === 0 && this.melee.enPausaDeImpacto) {
       this._leerGolpe();
       return;

@@ -26,7 +26,7 @@ import { esElJugador, vocesDelJuego } from '../systems/voces/acceso.js';
 import { CONVERSATION_FLOOR_GAP, onSidewalk } from './npc/conversationSpace.js';
 import { sightClear } from './npc/room.js';
 import { pivot, StreetMotion } from './npc/streetMotion.js';
-import { sideStepRoom } from './npc/steering.js';
+import { AVOID, sideStepRoom } from './npc/steering.js';
 import { slidePastPlayer } from './npc/bodyContact.js';
 import { seededRandom } from './npc/mind.js';
 
@@ -621,21 +621,33 @@ export class Npc {
       const step = Math.min(dist, this._paceNow() * dt);
       const next = this._nextPosition.copy(this.position).addScaledVector(d.normalize(), step);
       let projected = false;
-      if (step > 0 && this._playerDist < 1 + step) {
-        projected = slidePastPlayer(this, this.mind?.system?.player, next);
-        if (next.distanceToSquared(this.position) < 1e-12) return;
+      if (step > 0 && this._playerDist < 1.4 + step) {
+        const system = this.mind?.system;
+        projected = slidePastPlayer(this, system?.district?.playerFeet ?? system?.player, next);
         // Al rozar al jugador la tangente puede apuntar a la esquina de un puesto,
         // fuera del paso que despejó la mente. Espera con el mismo destino.
-        if (projected && this._entersSolid(next)) return;
+        if ((projected && next.distanceToSquared(this.position) < 1e-12) ||
+            ((projected || this.mind?.cramped) && this._entersSolid(next))) {
+          this.mind.slideBlockedFrame = this.mind.system.frame;
+          return;
+        }
+      }
+      // Al cambiar de ruta el avance puede quedar en diagonal hacia el mismo
+      // vecino al que se le acaba de ceder. Dejar que se aleje o nos rebase.
+      const other = this.mind?.sideLockAgent;
+      if (other?.mind && step > 0) {
+        const gap = next.distanceToSquared(other.position);
+        if (gap < (2 * AVOID.body) ** 2 && gap < this.position.distanceToSquared(other.position)) return;
       }
       if (!this._canStep(next.x, next.z)) {
-        if (projected) return;
+        if (projected) { this.mind.slideBlockedFrame = this.mind.system.frame; return; }
         this.target = null;
         this.route = [];
         this.wait = 0.5;
         if (this.fijo?.out && ++this.fijo.fails > 3) this.fijo = null; // no hay cómo volver: sigue como cualquiera
         return;
       }
+      if (projected) this.mind.correctSide(next.x - this.position.x - d.x * step, next.z - this.position.z - d.z * step);
       next.y = this.groundHeight(next.x, next.z);
       this.position.copy(next);
       this.moving = step > 0;

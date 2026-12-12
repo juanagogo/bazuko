@@ -4,6 +4,7 @@ import { animationDamping } from './SecondaryMotion.js';
 import { ActionPose } from './ActionPose.js';
 import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { BicyclePose } from './bicyclePose.js';
+import { BancaProcedural } from './bancaProcedural.js';
 import { fitBoarding } from './BoardingPose.js';
 import { fitDogPet } from './dogPetPose.js';
 import { airborneStride, hardLanding } from './jumpMotion.js';
@@ -214,6 +215,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     chest.scale.set((typeB ? 1.02 : 1.15) * bulk, 1, 0.85 * Math.sqrt(bulk));
     slots.torso.add(chest);
     const hipBand = mesh(new THREE.CylinderGeometry(0.19 * bulk * (typeB ? 1.12 : 1), 0.2 * bulk * (typeB ? 1.14 : 1), 0.12, 14), M.bottom, 0, 0.02, 0);
+    slots.hipBand = hipBand;
     slots.torso.add(hipBand);
     if (typeB) {
       for (const x of [-0.085, 0.085]) {
@@ -400,6 +402,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     hands[side] = hand;
   }
   const bicyclePose = new BicyclePose(actionPose, { hands });
+  const benchPose = new BancaProcedural(bicyclePose, slots);
   bicyclePose.wideBrim = look.cabeza === 'sombrero';
   let weapon = null, weaponId = null, disposed = false;
   function setWeapon(id) {
@@ -452,10 +455,8 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     basucoProps = { pipe, lighter };
   }
 
-  function update(dt, { speed = 0, running = false, action = null, t = 0, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, combatGuard = false, troncoDirigido = false, smoke = null, basuco: pipeT = null, point = 0 } = {}) {
+  function update(dt, { speed = 0, running = false, action = null, t, stance = null, bench = null, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, combatGuard = false, troncoDirigido = false, smoke = null, basuco: pipeT = null, point = 0 } = {}) {
     if (disposed) return;
-    bicyclePose.restore();
-    actionPose.restore();
     dt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     speed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
     if (action !== previousAction || (Number.isFinite(actionProgress) && actionProgress < previousProgress - .01)) actionTime = 0;
@@ -466,6 +467,11 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     idleTime += dt;
     const detached = movement.swimming || movement.grounded === false;
     const handsBlocked = detached || movement.landing > 0 || action === 'recibirGolpe' || action === 'dormir';
+    const seated = stance === 'banca' && bench?.player && (bench.rise ?? 0) < 1 &&
+      speed < .15 && !action && !handsBlocked && !attack && !combatGuard;
+    bicyclePose.restore();
+    benchPose.restore(seated);
+    actionPose.restore();
     const pipeAllowed = !handsBlocked && !attack && action !== 'golpear' && speed < .15 && pipeT != null;
     if (handsBlocked || attack || action === 'golpear' || pipeAllowed || point) smoke = null;
     if (!pipeAllowed) pipeT = null;
@@ -703,6 +709,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     const contact = attack?.weapon === 'punos' && attack.contact && apoyarPuno(actionPose, attack, speed, hands);
     if (stepSupport) actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
     if (contact) ajustarNudillos(actionPose, attack, contact, hands);
+    if (seated) benchPose.apply(bench, look, bulk, Number.isFinite(t) ? t : idleTime, lookAt, dt);
 
     // parpadeo
     blink -= dt;
@@ -751,6 +758,11 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     /** Cuánto baja la cadera visible respecto a la raíz por el salto (m) */
     get jumpHipDrop() { return actionPose.jumpHipDrop; },
     setLook(l) {
+      // El calzado nuevo se construye alrededor del tobillo de pie.
+      if (benchPose.active) {
+        bicyclePose.restore();
+        benchPose.restore();
+      }
       look = normalizeLook(l);
       bicyclePose.wideBrim = look.cabeza === 'sombrero';
       build();
@@ -761,6 +773,8 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      bicyclePose.restore();
+      benchPose.restore();
       actionPose.restore();
       weapon?.dispose(); cigarette?.dispose();
       basucoProps?.pipe.dispose(); basucoProps?.lighter.dispose();

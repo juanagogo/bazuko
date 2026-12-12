@@ -168,7 +168,9 @@ export class EntornoCarroFisico {
       const velocidad = this.velocidadMovil.set(v?.x ?? 0, 0, v?.z ?? 0);
       this.posicionMovil.set(cx, cy, cz).addScaledVector(velocidad, this.instante);
       dato.cuerpo.setTranslation(this.posicionMovil, false);
-      dato.cuerpo.setLinvel(velocidad, false);
+      // Si se durmió en el semáforo, el primer paso al arrancar ya debe
+      // recorrer su velocidad. Un vecino quieto puede seguir en reposo.
+      dato.cuerpo.setLinvel(velocidad, !!v);
       if (v && !this.puedeRecibirGolpe && max.y >= y && min.y <= y + 1.65) {
         // Barrido de la caja vecina hasta el final del paso. Un carro parado
         // conserva el freno de pendiente mientras nadie llegue a tocarlo.

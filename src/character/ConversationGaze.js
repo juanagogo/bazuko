@@ -50,7 +50,11 @@ export class ConversationGaze {
         this.eyeYaw = Math.atan2(Math.sin(turn), Math.cos(turn));
         this.eyePitch = error;
         // Conserva parte del gesto y espera a que el interlocutor entre en el campo de la cara.
-        pitch = MathUtils.clamp(error * .86 + nod, -30 * DEG, 24 * DEG) * MathUtils.smoothstep(Math.cos(turn), 0, .6);
+        const visible = MathUtils.smoothstep(Math.cos(turn), 0, .6);
+        // En una banca están hombro con hombro. Asiente solo cuando el cuello
+        // ya se giró hacia el vecino, aunque siga a un lado del torso.
+        const listening = MathUtils.smoothstep(Math.cos(turn - this.yaw), 0, .6);
+        pitch = MathUtils.clamp(error * .86 * visible + nod * listening, -30 * DEG, 24 * DEG);
       }
     }
     const blend = -Math.expm1(-(target ? 10 : 8) * dt);
