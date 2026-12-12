@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { CarBody, ROW, lerp } from './carLoft.js';
 import { Batch, COLOR, emitBody, box, bar, tube, addGeo, addGrid, addWheelWells, makeWheelGeometry } from './carParts.js';
 import { CAR_MODELS, addKindParts, makeKit } from './carModels.js';
+import { withVisualRandom } from './VisualRandom.js';
 
 const bodies = new Map(), bases = new Map(), kinds = new Map();
 const aoOf = (spec, body) => (x, y, r) => {
@@ -34,7 +35,7 @@ function appendBatch(target, source) {
 }
 
 const newBatches = () => ({
-  paint: new Batch({ colorSize: 3 }), glass: new Batch({ color: false, uv: false, lamp: true }),
+  paint: new Batch({ colorSize: 3 }), glass: new Batch({ color: false, lamp: true }),
   trim: new Batch(), lamp: new Batch({ lamp: true }),
 });
 
@@ -84,23 +85,46 @@ function buildBase(modelId) {
 }
 
 /** Geometrías del modelo; trim y lámparas llevan además los distintivos del tipo (taxi, patrulla). */
-export function getCarGeometry(modelId, kind = 'carro') {
+export function getCarGeometry(modelId, kind = 'carro', finish = kind === 'police' ? CAR_MODELS[modelId].patrolFinishes?.[0] : null) {
   let base = bases.get(modelId);
-  if (!base) bases.set(modelId, base = buildBase(modelId));
+  if (!base) {
+    // La carrocería exclusiva de policía ya no se comparte con los particulares. Sus UUID son visuales.
+    base = CAR_MODELS[modelId].patrolFinishes ? withVisualRandom(() => buildBase(modelId)) : buildBase(modelId);
+    bases.set(modelId, base);
+  }
   const distinct = kind === 'taxi' || kind === 'police';
-  const key = `${modelId}:${distinct ? kind : 'base'}`;
+  const key = `${modelId}:${distinct ? kind : 'base'}${finish ? ':' + finish.age : ''}`;
   let entry = kinds.get(key);
   if (entry) return entry;
   let { trim, lamp } = base.batches;
+  const roofParts = [...(base.batches.roofParts ?? [])];
   if (distinct) {
     const extra = newBatches();
-    addKindParts(makeKit(base.body, extra, base.spec), kind);
+    addKindParts(makeKit(base.body, extra, base.spec), kind, finish);
+    roofParts.push(...(extra.roofParts ?? []));
     const merged = newBatches();
     appendBatch(merged.trim, trim); appendBatch(merged.trim, extra.trim);
     appendBatch(merged.lamp, lamp); appendBatch(merged.lamp, extra.lamp);
     trim = merged.trim; lamp = merged.lamp;
   }
-  entry = { ...base, trimBatch: trim, trim: trim.toGeometry(`Molduras ${key}`), lamp: lamp.toGeometry(`Lámparas ${key}`) };
+  let profile;
+  entry = { ...base, trimBatch: trim, trim: trim.toGeometry(`Molduras ${key}`), lamp: lamp.toGeometry(`Lámparas ${key}`),
+    get clearanceProfile() {
+      const shell = base.body.clearanceProfile;
+      if (!roofParts.length) return shell;
+      if (!profile) {
+        const points = shell.points.slice(), spans = shell.spans.slice();
+        for (const part of roofParts) {
+          spans.push([points.length, points.length + part.length]);
+          points.push(...part);
+        }
+        profile = { points, spans };
+      }
+      return profile;
+    }
+  };
+  // Las molduras de taxi y patrulla conservan primero el lote entero del modelo.
+  if (base.batches.antena) entry.trim.userData.antena = base.batches.antena;
   kinds.set(key, entry);
   return entry;
 }
@@ -135,7 +159,9 @@ export function getParkedTrim(entry) {
     pivot.updateWorldMatrix(true, false);
     appendGeometry(b, entry.wiper, pivot.matrixWorld);
   }
-  return entry.parkedTrim = b.toGeometry(`Molduras de parqueado ${spec.id}`);
+  entry.parkedTrim = b.toGeometry(`Molduras de parqueado ${spec.id}`);
+  if (entry.trim.userData.antena) entry.parkedTrim.userData.antena = entry.trim.userData.antena;
+  return entry.parkedTrim;
 }
 
 // ===== Espejos =====
@@ -148,7 +174,7 @@ function mirrorAnchors(spec, body) {
 /** Dos espejos en una sola malla: se roban y reaparecen juntos, y así solo cuestan una llamada de dibujo. */
 function mirrorGeometry(spec, body) {
   const b = new Batch(), { x, y, big } = spec.mirror;
-  const anchorZ = mirrorAnchors(spec, body)[1].z, baseZ = anchorZ - (big ? .30 : .115);
+  const anchorZ = mirrorAnchors(spec, body)[1].z;
   const sx = big ? .055 : .058, sy = big ? .17 : .056, sz = big ? .085 : .095;
   const shell = new THREE.SphereGeometry(1, 7, 4);
   // Superelipse: carcasa de esquinas redondeadas, no una bola.
@@ -159,13 +185,22 @@ function mirrorGeometry(spec, body) {
     sp.setXYZ(i, Math.max(squash(sp.getX(i)) * sx, -sx * .45), squash(sp.getY(i)) * sy, squash(sp.getZ(i)) * sz);
   }
   shell.computeVertexNormals();
-  addGeo(b, shell, { position: [x + .006, y, anchorZ], color: COLOR.plastic, mirror: true });
+  const shellColor = spec.mirror.cap ? (px, py) => py > y - .004 ? spec.mirror.cap : COLOR.plastic : COLOR.plastic;
+  addGeo(b, shell, { position: [x + .006, y, anchorZ], color: shellColor, mirror: true });
   // Cara de espejo: mira hacia atrás del carro, un poco por fuera de la carcasa para que no la atraviese.
   const face = new THREE.PlaneGeometry(sz * 1.62, sy * 1.62);
   face.rotateY(-Math.PI / 2);
   addGeo(b, face, { position: [x + .006 - sx * .5, y, anchorZ], color: [.62, .68, .72], metal: 1, mirror: true });
-  bar(b, [x + .01, big ? y + .15 : y - .05, anchorZ - sz * .55], [x + .02, big ? y + .05 : y - .065, baseZ], .03, big ? .03 : .022, { color: COLOR.plastic, mirror: true });
-  if (big) bar(b, [x + .01, y - .15, anchorZ - sz * .55], [x + .02, y - .05, baseZ], .03, .03, { color: COLOR.plastic, mirror: true });
+  if (big) {
+    for (const side of [-1, 1]) {
+      // A la altura de los brazos el pilar se recoge varios centímetros frente a la línea de cintura.
+      const footY = y + side * .05, footZ = body.sideZ(x + .02, footY) - .008;
+      bar(b, [x + .01, y + side * .15, anchorZ - sz * .55], [x + .02, footY, footZ], .03, .03, { color: COLOR.plastic, mirror: true });
+    }
+  } else {
+    const footY = Math.min(y - .065, body.belt(x + .02) - .036), footZ = body.sideZ(x + .02, footY) - .032;
+    bar(b, [x + .01, y - .05, anchorZ - sz * .55], [x + .02, footY, footZ], .03, .022, { color: COLOR.plastic, mirror: true });
+  }
   return b.toGeometry(`Espejos ${spec.id}`);
 }
 
@@ -183,6 +218,8 @@ function wiperGeometry(spec, body) {
 /** Dónde nace la plumilla y cuánto mide: en reposo y al final del barrido debe quedarse sobre el vidrio. */
 function wiperFit(spec, body) {
   const [x0, x1] = spec.windshield, rise = body.topY(x1, 0) + .06;
+  // En el vidrio vertical de la buseta las plumillas descansan casi paralelas al zócalo.
+  const rest = spec.id === 'buseta' ? -1.523 : WIPER_REST;
   let xb = x1 - .05;
   // 5 cm en X bastan en un parabrisas tendido; en uno casi vertical son media altura del vidrio. Allí se busca por altura.
   if (body.topY(xb, 0) > rise) {
@@ -194,13 +231,13 @@ function wiperFit(spec, body) {
   const glass = Math.hypot(x0 - xb, body.topY(x0, 0) - body.topY(xb, 0)), halfWidth = body.edgeZ(xb);
   // Topes: la punta no pasa del borde alto del vidrio al barrer, ni del pilar en reposo. El marco baja hacia los lados
   // y la plumilla flota unos centímetros sobre el vidrio curvo: con menos de 12 cm de margen la punta se ve por encima del marco.
-  const length = Math.min(nominal, (glass - .12) / Math.cos(WIPER_REST + WIPER_SWEEP), ((1 + WIPER_PIVOTS[0]) * halfWidth - .03) / Math.sin(-WIPER_REST));
-  return { xb, length, halfWidth, dirX: (x0 - xb) / glass };
+  const length = Math.min(nominal, (glass - .12) / Math.cos(rest + WIPER_SWEEP), ((1 + WIPER_PIVOTS[0]) * halfWidth - .03) / Math.sin(-rest));
+  return { xb, length, halfWidth, rest, dirX: (x0 - xb) / glass };
 }
 
 /** El marco fijo alinea Z con la normal del vidrio; el hijo gira en Z sobre ese plano. Sin malla: el parqueado las lleva en sus molduras. */
 function wiperPivots(spec, body) {
-  const { xb, length, halfWidth, dirX } = wiperFit(spec, body), x0 = spec.windshield[0];
+  const { xb, length, halfWidth, rest, dirX } = wiperFit(spec, body), x0 = spec.windshield[0];
   const up = new THREE.Vector3(x0 - xb, body.topY(x0, 0) - body.topY(xb, 0), 0).normalize();
   return WIPER_PIVOTS.map(f => {
     const frame = new THREE.Group(); frame.name = 'Soporte de limpiaparabrisas';
@@ -211,13 +248,13 @@ function wiperPivots(spec, body) {
       const reach = length * .75, x = xb + dirX * Math.cos(angle) * reach, zTip = z + Math.sin(angle) * reach;
       return new THREE.Vector3(x, body.topY(x, zTip), zTip).sub(origin);
     };
-    const normal = under(WIPER_REST).cross(under(WIPER_REST + WIPER_SWEEP)).normalize();
+    const normal = under(rest).cross(under(rest + WIPER_SWEEP)).normalize();
     const along = up.clone().addScaledVector(normal, -up.dot(normal)).normalize();
     frame.position.copy(origin);
     frame.setRotationFromMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(along, normal), along, normal));
     const pivot = new THREE.Group(); pivot.name = 'Limpiaparabrisas';
     // En reposo quedan tumbados sobre la base del parabrisas, con la punta hacia el conductor.
-    pivot.userData.restAngle = WIPER_REST; pivot.userData.sweepAngle = WIPER_SWEEP; pivot.rotation.z = pivot.userData.restAngle;
+    pivot.userData.restAngle = rest; pivot.userData.sweepAngle = WIPER_SWEEP; pivot.rotation.z = pivot.userData.restAngle;
     frame.add(pivot);
     return pivot;
   });
@@ -264,9 +301,9 @@ let driverCache = null;
  * Conductor sentado: tronco de una pieza que se angosta en los hombros, brazos hasta el volante, cabeza con mandíbula y pelo atrás.
  * Lo ven de cerca por el parabrisas, sin sombras en calidad baja: el color se oscurece hacia abajo, donde el techo y el tablero le quitan luz.
  */
-export function getDriverGeometry(shirt, skin, hair = '#17110d') {
+export function getDriverGeometry(shirt, skin, hair = '#17110d', vest = null) {
   driverCache ??= new Map();
-  const key = `${shirt}:${skin}`;
+  const key = `${shirt}:${skin}:${hair}:${vest?.color ?? ''}:${vest?.tape ?? ''}:${vest?.passenger ?? false}`;
   let g = driverCache.get(key);
   if (g) return g;
   const b = new Batch();
@@ -276,18 +313,30 @@ export function getDriverGeometry(shirt, skin, hair = '#17110d') {
   // La altura se mide desde la coronilla hacia abajo: el conductor se coloca con y = altura del modelo. X al frente.
   // Secciones del tronco, de la cadera al cuello: [y, centro en x, medio fondo, medio ancho]. Va recostado, con los hombros atrás.
   const trunk = [[-.86, .0, .115, .17], [-.72, -.02, .11, .17], [-.58, -.04, .115, .19], [-.49, -.05, .095, .195], [-.435, -.03, .06, .085]];
-  addGrid(b, 4, trunk.length - 1, (i, j) => {
-    const [y, cx, rx, rz] = trunk[j], a = Math.PI * i / 4;
+  const cols = vest ? 12 : 4;
+  if (vest) trunk.splice(4, 0, [-.459, -.039, .077, .135]);
+  const fabric = vest ? new THREE.Color(vest.color).toArray() : S;
+  const tape = vest ? new THREE.Color(vest.tape).toArray() : S;
+  addGrid(b, cols, trunk.length - 1, (i, j) => {
+    const [y, cx, rx, rz] = trunk[j], a = Math.PI * i / cols;
     return [cx - Math.cos(a) * rx, y, Math.sin(a) * rz];
-  }, { color: (u, v) => tone(S, lerp(.42, .86, v)), out: [0, 0, 1] });
+  }, { color: (u, v) => {
+    const shade = lerp(.42, .86, v);
+    if (!vest || v === 0 || v === 1) return tone(S, shade);
+    const armhole = Math.abs(u - .5) < .13 && v >= .6;
+    const stripe = Math.abs(Math.abs(u - .5) - .25) < .027 && v >= .4;
+    return tone(armhole ? S : stripe ? tape : fabric, shade);
+  }, out: [0, 0, 1] });
   // Hombro, brazo con manga y antebrazo hasta el volante, que queda unos 40 cm al frente y 46 bajo la coronilla en toda la flota.
   const shoulder = new THREE.SphereGeometry(.058, 4, 2);
   addGeo(b, shoulder, { position: [-.05, -.5, .185], color: tone(S, .8), mirror: true });
   tube(b, [-.05, -.5, .19], [.1, -.66, .215], .048, 4, { color: tone(S, .62), mirror: true, open: true });
-  tube(b, [.1, -.66, .215], [.33, -.5, .135], .036, 4, { color: tone(K, .68), mirror: true, open: true });
+  const wrist = vest?.passenger ? [.21, -.763, .12] : [.33, -.5, .135];
+  tube(b, [.1, -.66, .215], wrist, .036, 4, { color: tone(vest ? S : K, .68), mirror: true, open: true });
   const hand = new THREE.SphereGeometry(.04, 4, 2);
   hand.scale(1.25, .85, .85);
-  addGeo(b, hand, { position: [.36, -.48, .125], color: tone(K, .78), mirror: true });
+  const handPoint = vest?.passenger ? [.233, -.772, .106] : [.36, -.48, .125];
+  addGeo(b, hand, { position: handPoint, color: tone(K, .78), mirror: true });
   tube(b, [-.02, -.45, 0], [-.005, -.37, 0], .044, 4, { color: tone(K, .62), open: true });
   // Cabeza: se angosta hacia la mandíbula, con la sombra de las cuencas sobre la mitad de adelante.
   const head = new THREE.SphereGeometry(1, 8, 5), hp = head.attributes.position;
@@ -296,12 +345,16 @@ export function getDriverGeometry(shirt, skin, hair = '#17110d') {
     hp.setXYZ(i, hp.getX(i) * .098 * jaw, y * .116, hp.getZ(i) * .08 * jaw);
   }
   addGeo(b, head, { position: [.005, -.285, 0], color: (x, y) => tone(K, x > .03 && Math.abs(y + .27) < .03 ? .6 : y < -.33 ? .74 : .92) });
-  // Pelo: casquete corrido hacia la nuca, que deja la frente y la cara libres.
-  const cap = new THREE.SphereGeometry(1, 8, 3, 0, Math.PI * 2, 0, Math.PI * .56);
-  // Se gira antes de escalar: así queda sobre el mismo elipsoide de la cabeza, un poco más grande, y esta nunca lo atraviesa.
-  cap.rotateZ(.62); cap.scale(.105, .122, .087);
+  // El civil lleva pelo hacia la nuca. En patrulla se conserva la visera también al ver el carro por la ventana.
+  const cap = new THREE.SphereGeometry(1, vest ? 12 : 8, vest ? 4 : 3, 0, Math.PI * 2, 0, Math.PI * .56);
+  cap.rotateZ(vest ? .11 : .62);
+  cap.scale(.105, .122, .087);
   addGeo(b, cap, { position: [.005, -.28, 0], color: Hr });
-  g = b.toGeometry('Conductor');
+  if (vest) {
+    const visor = new THREE.SphereGeometry(1, 12, 4).scale(.074, .006, .081).rotateZ(-.12);
+    addGeo(b, visor, { position: [.107, -.295, 0], color: Hr });
+  }
+  g = b.toGeometry(vest?.passenger ? 'Acompañante sentado' : 'Conductor');
   driverCache.set(key, g);
   return g;
 }

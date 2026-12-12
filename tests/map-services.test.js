@@ -18,7 +18,7 @@ const callejon = { name: 'Chaza del callejón', icon: '🍬', x: 40, z: 0, servi
 const tienda = { name: 'Tienda La Esquinita', icon: '🏪', x: 27, z: 0, prices: SHOP_PRICES };
 const recicladora = { name: 'Recicladora El Progreso', icon: '♻️', x: 72, z: 0, prices: { vender: 0 } };
 const dealer = { name: 'Dealer', icon: '💀', x: 90, z: 0, dealer: true };
-const gasolinera = { name: 'Gasolinera', icon: '⛽', x: 2, z: 0, decor: true };
+const mercado = { name: 'Mercado Doña Inés', icon: '🏬', x: 2, z: 0, decor: true };
 const colpatria = { name: 'Torre Colpatria', icon: '🏙️', x: 3, z: 0 };
 const chato = { name: 'El Chato', icon: '🐕', x: 1, z: 0 };
 const straight = (poi) => Math.hypot(poi.x, poi.z);
@@ -127,11 +127,11 @@ test('hasTag: el Dealer aparece en «Vender» aunque no tenga precio; lo decorat
   assert.equal(hasTag(dealer, 'vender'), true);
   assert.equal(hasTag(dealer, 'calor'), false);
   assert.equal(hasTag(recicladora, 'vender'), true);
-  for (const [id] of FILTERS.slice(1)) assert.equal(hasTag(gasolinera, id), false);
+  for (const [id] of FILTERS.slice(1)) assert.equal(hasTag(mercado, id), false);
 });
 
 test('el radar sugiere lo más cercano que se puede pagar', () => {
-  const pois = [fogata(75), fogata(90), dulces, mona, callejon, tienda, recicladora, dealer, gasolinera, colpatria];
+  const pois = [fogata(75), fogata(90), dulces, mona, callejon, tienda, recicladora, dealer, mercado, colpatria];
   const place = (needs) => suggestPlace(pois, HERE, needs);
   assert.equal(place({ need: null }), null);
   assert.equal(place({}), null);
@@ -171,8 +171,8 @@ test('el radar sabe qué decir sin plata, con el costal lleno y si ya llevas con
   assert.deepEqual(carried, { tag: 'agua', carried: 'Botella de agua' });
   assert.equal(suggestionText(carried), '🎒 Llevo: Botella de agua\nUsar desde el costal (I)');
 
-  assert.equal(suggestPlace([dealer, gasolinera], HERE, { need: 'vender', carriesRecyclables: true }), null);
-  assert.equal(suggestPlace([gasolinera, colpatria], HERE, { need: 'comida', money: 99999 }), null, 'nunca sugiere lo decorativo');
+  assert.equal(suggestPlace([dealer, mercado], HERE, { need: 'vender', carriesRecyclables: true }), null);
+  assert.equal(suggestPlace([mercado, colpatria], HERE, { need: 'comida', money: 99999 }), null, 'nunca sugiere lo decorativo');
 });
 
 test('el radar no manda a comprar lo que no cabe en el costal', () => {
@@ -275,12 +275,12 @@ test('isUsable: dinero para lo que se compra, material o noche para lo que se ve
 test('rankPlaces ordena a pie, une las fogatas en una fila y pone primero lo que se puede usar', () => {
   // La fogata (10) está más cerca en recta, pero a pie gana la de x 40.
   const near = fogata(10), far = fogata(40);
-  const meters = new Map([[near, 90], [far, 45], [dulces, 8], [mona, 33], [tienda, 36], [recicladora, 73], [dealer, 80], [gasolinera, 55], [colpatria, null], [chato, 1]]);
+  const meters = new Map([[near, 90], [far, 45], [dulces, 8], [mona, 33], [tienda, 36], [recicladora, 73], [dealer, 80], [mercado, 55], [colpatria, null], [chato, 1]]);
   const walk = (poi) => meters.get(poi);
-  const pois = [near, far, dulces, mona, tienda, recicladora, dealer, gasolinera, colpatria, chato];
+  const pois = [near, far, dulces, mona, tienda, recicladora, dealer, mercado, colpatria, chato];
 
   const all = rankPlaces(pois, { walk, from: HERE });
-  assert.deepEqual(all.map(row => row.poi.name), ['Dulces y minutos', 'Fritanga La Mona', 'Tienda La Esquinita', 'Fogata de caneca', 'Gasolinera', 'Recicladora El Progreso', 'Dealer', 'Torre Colpatria']);
+  assert.deepEqual(all.map(row => row.poi.name), ['Dulces y minutos', 'Fritanga La Mona', 'Tienda La Esquinita', 'Fogata de caneca', 'Mercado Doña Inés', 'Recicladora El Progreso', 'Dealer', 'Torre Colpatria']);
   assert.equal(all.find(row => row.poi.name === 'Fogata de caneca').poi, far);
   assert.equal(all.at(-1).meters, null, 'lo que no tiene camino va al final');
   assert.ok(all.every(row => row.usable), 'sin filtro todo se puede elegir');
@@ -320,7 +320,7 @@ test('placeMeta dice qué ofrece cada lugar y desde qué precio', () => {
   assert.equal(placeMeta(monaKg, 'comida', { money: 5000, ...room(.1) }), 'Comida desde $ 1.000, no cabe');
   assert.equal(placeMeta(monaKg, 'comida', { money: 1000, ...room(.2) }), 'Comida desde $ 1.000, no cabe');
   assert.equal(placeMeta(monaKg, 'comida', { money: 999, ...room(.1) }), 'Comida desde $ 1.000, sin plata');
-  assert.equal(placeMeta(gasolinera), 'Solo referencia, no vende');
+  assert.equal(placeMeta(mercado), 'Solo referencia, no vende');
   assert.equal(placeMeta({ name: 'Crafteo', icon: '🔨', x: 1, z: 0 }), 'Se abre con C, desde cualquier sitio');
   assert.equal(placeMeta(colpatria), null);
   assert.equal(placeMeta(chato), null);
@@ -364,7 +364,7 @@ test('ningún texto usa «·» y ninguna fila repite los nombres que buscan las 
   const texts = [
     ...Object.values(NEED_COPY).flatMap(copy => [copy.label, copy.alert, copy.cta]),
     ...FILTERS.map(([, label]) => label),
-    ...[fogata(1), dulces, mona, callejon, tienda, recicladora, dealer, gasolinera].flatMap(poi => [placeMeta(poi), placeMeta(poi, null, needs)]),
+    ...[fogata(1), dulces, mona, callejon, tienda, recicladora, dealer, mercado].flatMap(poi => [placeMeta(poi), placeMeta(poi, null, needs)]),
     placeMeta(dulces, 'calor', needs),
     placeMeta(monaKg, 'comida', { money: 5000, ...room(0) }),
     placeMeta({ name: 'Crafteo', icon: '🔨', x: 1, z: 0 }),
@@ -383,7 +383,16 @@ test('ningún texto usa «·» y ninguna fila repite los nombres que buscan las 
     noOptionText('vender', [{ poi: dealer }], { carriesSubstances: true }),
   ];
   for (const text of texts) assert.ok(!text.includes('·'), text);
-  for (const poi of [fogata(1), dulces, mona, callejon, tienda, recicladora, dealer, gasolinera]) {
+  for (const poi of [fogata(1), dulces, mona, callejon, tienda, recicladora, dealer, mercado]) {
     assert.doesNotMatch(placeMeta(poi), /recicladora|torre colpatria/i);
   }
+});
+
+test('la gasolinera del mapa anuncia el taller y sus dos formas de pago sin ofrecer comida ni bebida', async () => {
+  const { cityLandmarks } = await import('../src/world/bogota/CityMapRaster.js');
+  const sitio = cityLandmarks().find(p => p.name === 'Gasolinera');
+  assert.equal(sitio.taller, true);
+  assert.equal(sitio.service, undefined, 'sigue como hito fijo aunque el mapa esté alejado');
+  assert.match(placeMeta(sitio), /1 chatarra o \$ 900/);
+  for (const [id] of FILTERS.slice(1)) assert.equal(hasTag(sitio, id), false);
 });

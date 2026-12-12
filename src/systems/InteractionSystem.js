@@ -106,6 +106,7 @@ export class InteractionSystem {
         // Determinar tipo por `kind` o por métodos disponibles
         if (t.kind === 'shop') nearestType = 'shop';
         else if (t.kind === 'comedor') nearestType = 'comedor';
+        else if (t.kind === 'plazaStall') nearestType = 'plazaStall';
         else if (t.kind === 'cambuche') nearestType = 'cambuche';
         else if (t.kind === 'dog') nearestType = 'dog';
         else if (t.kind === 'cart') nearestType = 'cart';
@@ -125,6 +126,7 @@ export class InteractionSystem {
     }
     // Con una persona más cerca que el carro, el aviso y la E son del cosquilleo. Basura, tiendas y demás conservan su turno.
     if ((nearestType === 'car' || nearestType === 'dog') && this.personCloserThan?.(nearestDist)) nearest = nearestType = null;
+    if (nearestType === 'plazaStall' && this.currentTarget !== nearest) this.plazaFavor?.greet();
     this.currentTarget = nearest;
     this.currentTargetType = nearestType;
 
@@ -174,7 +176,11 @@ export class InteractionSystem {
           window.dispatchEvent(new CustomEvent('open-shop', { detail: { target: nearest } }));
           break;
         case 'comedor':
-          window.dispatchEvent(new CustomEvent('open-comedor'));
+          if (this.plazaFavor?.canDeliver()) this.plazaFavor.deliver();
+          else window.dispatchEvent(new CustomEvent('open-comedor'));
+          break;
+        case 'plazaStall':
+          this.plazaFavor?.atStall();
           break;
         case 'cambuche':
           window.dispatchEvent(new CustomEvent('open-cambuche'));
@@ -233,6 +239,9 @@ export class InteractionSystem {
     // === Q en la fogata: compartir comida; Q en la pila: llenar la botella ===
     if (nearestType === 'fireBarrel' && input.consumePress('KeyQ')) this.street?.shareFood();
     if (nearestType === 'pila' && input.consumePress('KeyQ')) this.street?.fillBottle('pila');
+    if (nearestType === 'comedor' && this.plazaFavor?.atDeliveryCounter() && input.consumePress('KeyQ')) {
+      window.dispatchEvent(new CustomEvent('open-comedor'));
+    }
 
     // === Comprar producto / Abrir tienda del dealer (Q) ===
     if (nearestType === 'dealer' && input.consumePress('KeyQ')) {
@@ -389,8 +398,9 @@ export class InteractionSystem {
     const result = target.steal(caughtMult);
     if (!result) return;
     if (result.items.includes('retrovisor')) {
-      if (target.traffic) this.audio?.playMovingTheft?.(target);
-      else this.audio?.playCarAlarm?.(target);
+      if (target.traffic) {
+        if (target.driverAvailable !== false) this.audio?.playMovingTheft?.(target);
+      } else this.audio?.playCarAlarm?.(target);
       // El juego decide si el conductor del carro en circulación se baja a perseguirte.
       window.dispatchEvent(new CustomEvent('mirror-stolen', { detail: { car: target } }));
     }
@@ -413,7 +423,8 @@ export class InteractionSystem {
       return;
     }
 
-    if (result.caught) {
+    const caught = result.caught && target.driverAvailable !== false;
+    if (caught) {
       this.stats.salud = Math.max(0, this.stats.salud - STEAL_CAUGHT_PENALTY);
       this.stats.danoPor = 'pelea';
       this.stats.dinero = Math.max(0, this.stats.dinero - STEAL_CAUGHT_MONEY);
@@ -424,7 +435,7 @@ export class InteractionSystem {
     }
 
     window.dispatchEvent(new CustomEvent('steal', {
-      detail: { added, caught: result.caught, police: false, chase: false }
+      detail: { added, caught, police: false, chase: false }
     }));
   }
 
@@ -570,8 +581,9 @@ export class InteractionSystem {
       return;
     }
 
-    // Verificar si hay peatones a menos de 7 metros
+    // Solo quien está despierto y consciente puede contestar.
     const nearbyPedestrians = (this.pedestrians ?? []).filter(npc => {
+      if (npc._disposed || npc.koState || npc.stance === 'dormido') return false;
       const pos = npc.position ?? npc.group?.position;
       return pos && pos.distanceTo(this.player.position) <= 7.0;
     });
@@ -603,7 +615,7 @@ export class InteractionSystem {
       this.stats.animo = Math.max(0, this.stats.animo - 2);
       this.audio?.play('empty');
       for (const npc of nearbyPedestrians) {
-        if (!npc.isVendor && !npc.koState && typeof npc._fleeFrom === 'function') {
+        if (!npc.isVendor && typeof npc._fleeFrom === 'function') {
           npc._fleeFrom(this.player.position);
           npc.fleeTimer = 4.0;
         }

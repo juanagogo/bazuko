@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { PedestrianNavigation } from '../src/world/bogota/PedestrianNavigation.js';
 import { CROSS, acceptGap, crossingTemper, firstArrival, signalAllows, signalFor, vehicleArrival } from '../src/entities/npc/crossing.js';
 import { StreetMinds, seededRandom } from '../src/entities/npc/mind.js';
+import { TEMPERS } from '../src/entities/npc/temperament.js';
 import { NpcConversations } from '../src/systems/NpcConversations.js';
 import { npcSexo } from '../src/systems/StreetVoices.js';
 
@@ -145,6 +146,86 @@ test('con la calle libre cruza sin detenerse', async () => {
   assert.equal(waited, 0, 'no se paró en el borde');
   assert.equal(maxWait, 0);
   assert.ok(end < 15, `tardó ${end.toFixed(1)} s en 18 m`);
+});
+
+test('en el último tramo del andén guarda el celular, mira a ambos lados y lo retoma del otro lado', async () => {
+  for (const fps of [20, 60, 120]) {
+    const npc = await walker([20, 0, 2], street());
+    across(npc, 20, 2, 20);
+    npc.stance = 'celular';
+    const s = scene([npc]);
+    let first = 0, second = 0, keptWalking = true, returned = false;
+    run(s, 16, { dt: 1 / fps, onFrame: () => {
+      const c = npc.mind.crossing;
+      if (c.approach) {
+        assert.equal(npc._stanceNow(), null);
+        first = Math.max(first, npc.mind.gaze(null));
+        second = Math.min(second, npc.mind.gaze(null));
+        keptWalking &&= npc.moving;
+      }
+      if (c.state === 2) assert.notEqual(npc._stanceNow(), 'celular');
+      if (npc.position.z > FAR_CURB + .2) {
+        returned = npc._stanceNow() === 'celular';
+        return false;
+      }
+    } });
+    assert.ok(first > .75 && second < -.65, `${fps} FPS, ${first} y ${second} rad`);
+    assert.ok(keptWalking && returned);
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
+test('desde el andén sigue al carro, espera con las manos libres y conserva el objeto si ya llevaba una carga', async () => {
+  for (const carry of [null, 'izquierda']) {
+    const npc = await walker([20, 0, 2], street());
+    across(npc, 20, 2, 20);
+    npc.style = { carry };
+    const s = scene([npc]), cars = [car(-32, LANE_Z, 7)];
+    s.minds.beginFrame(1 / 60, new THREE.Vector3(20, 0, -6), cars);
+    npc.mind.temper.impatience = .8;
+    let aware = false, shifted = false;
+    run(s, 16, { vehicles: cars, onFrame: () => {
+      const c = npc.mind.crossing;
+      if (c.approach && c.threat === cars[0].car && npc.mind.gaze(null) < -.65) aware = true;
+      if (npc.mind.waiting && c.waited > 1.25) {
+        assert.equal(npc._stanceNow(), carry ? 'cambiar-peso' : 'brazos-cruzados');
+        shifted = true;
+      }
+      return npc.position.z < LANE_Z;
+    } });
+    assert.ok(aware, 'miró al carro antes de llegar al borde');
+    assert.ok(shifted, 'esperó el paso del carro');
+    assert.ok(npc.position.z >= LANE_Z, 'se puso de nuevo en marcha');
+    npc.dispose(); s.minds.dispose();
+  }
+});
+
+test('al dejar de mirar una pelea retoma la ruta, mira el carro y espera en el andén hasta que pase', async t => {
+  const npc = await walker([20, 0, 2], street());
+  across(npc, 20, 2, 20);
+  const s = scene([npc]), route = npc.route, traffic = [];
+  t.after(() => { npc.dispose(); s.minds.dispose(); });
+  run(s, 1 / 30);
+  Object.assign(npc.mind.temper, TEMPERS.indiferente);
+  s.minds.emit('pelea', 28, 4, 0, 1, null, 0);
+  let watching = 0, looked = false, waited = 0;
+  run(s, 30, { vehicles: traffic, onFrame: () => {
+    const m = npc.mind;
+    if (m.aware.watchPass) {
+      watching++;
+      assert.equal(npc.moving, false);
+    } else if (watching) {
+      if (!traffic.length) traffic.push(car(-22, LANE_Z, 6));
+      assert.equal(npc.route, route);
+      if (m.crossing.threat === traffic[0].car && m.gaze(null) < -.6) looked = true;
+      if (m.waiting) waited++;
+      if (traffic[0].car.position.x < 23.2) assert.ok(npc.position.z <= CURB + .1);
+    }
+    return npc.position.z < FAR_CURB + .2;
+  } });
+  assert.ok(watching >= 55, 'se detuvo a mirar en el andén');
+  assert.ok(looked && waited > 30, 'al volver a andar miró y dejó pasar el carro');
+  assert.ok(npc.position.z >= FAR_CURB + .2, 'llegó al otro andén');
 });
 
 test('espera en el borde a que pase el carro que viene y después cruza', async () => {
@@ -439,4 +520,111 @@ test('cruzar no cambia el azar del juego: la mente no llama a Math.random', asyn
   run(s, 20, { vehicles: traffic, onFrame: () => { if (npc.mind.waiting) waited++; return npc.position.z < 19.9; } });
   assert.ok(waited > 0, 'tenía que esperar al carro');
   assert.equal(calls, 0, `${calls} llamadas a Math.random`);
+});
+
+test('la cebra incluye el carro del jugador, aun en reversa, sin modificar la lista del tráfico', async () => {
+  for (const reverse of [false, true]) {
+    const npc = await walker([20, 0, 2], street());
+    across(npc, 20, 2, 20);
+    const { minds } = scene([npc]), dt = 1 / 60;
+    const traffic = Object.freeze([]);
+    const driver = car(-30, LANE_Z, reverse ? -9 : 9, reverse ? Math.PI : 0);
+    const player = driver.car.position;
+    let waited = 0;
+    for (let i = 0; i < 1200 && npc.position.z < 19.9; i++) {
+      minds.beginFrame(dt, player, traffic, driver);
+      npc.update(dt, { player });
+      if (npc.mind.waiting) waited += dt;
+      if (player.x < 23.5) assert.ok(npc.position.z <= CURB + .6);
+      player.x += 9 * dt;
+    }
+    assert.ok(waited > .5 && waited < 6);
+    assert.ok(npc.position.z >= 19.9);
+    assert.equal(minds.vehicles, traffic);
+    minds.dispose();
+  }
+});
+
+test('si frenas para ceder el paso, una persona del grupo mira al conductor y asiente sin detenerse en la cebra', async () => {
+  for (const fps of [20, 60, 120]) {
+    const nav = street(), driver = car(-24, LANE_Z, 8), player = driver.car.position;
+    const people = [await walker([20, 0, 2], nav), await walker([22, 0, 2], nav)];
+    const { minds } = scene(people), thanked = new Set();
+    let waited = false, nodded = false, starts = 0;
+    for (const npc of people) {
+      across(npc, npc.position.x, 2, 20);
+      let attended = false;
+      npc.character.update = (_dt, pose) => {
+        const looks = !!pose.conversationEye;
+        if (looks) {
+          if (!attended) starts++;
+          thanked.add(npc);
+          assert.ok(npc.moving && npc.mind.crossing.state === 2);
+          assert.equal(driver.speed, 0);
+          assert.equal(pose.conversationEye.x, player.x);
+          assert.equal(pose.conversationEye.y, 1.15);
+          if (pose.conversationNod > .18) nodded = true;
+        }
+        attended = looks;
+      };
+    }
+    for (let frame = 0; frame < fps * 20 && people.some(n => n.position.z < FAR_CURB); frame++) {
+      if (player.x >= 14) driver.speed = 0;
+      minds.beginFrame(1 / fps, player, [], driver);
+      for (const npc of people) npc.update(1 / fps, { player });
+      if (people.every(n => n.mind.waiting)) waited = true;
+      player.x += driver.speed / fps;
+    }
+    assert.ok(waited && nodded && people.every(n => n.position.z >= FAR_CURB));
+    assert.equal(thanked.size, 1);
+    assert.equal(starts, 1);
+    for (const npc of people) npc.dispose();
+    minds.dispose();
+  }
+});
+
+test('no agradece un frenazo sobre la cebra ni un pitazo y atiende enseguida al tráfico que vuelve', async () => {
+  for (const mode of ['pito', 'encima', 'nuevo carro', 'arranque', 'arranque corto']) {
+    const npc = await walker([20, 0, 2], street());
+    across(npc, 20, 2, 20);
+    const { minds } = scene([npc]), driver = car(-24, LANE_Z, 8), player = driver.car.position, traffic = [];
+    let started = false, cancelled = false;
+    for (let frame = 0; frame < 7 * 60; frame++) {
+      if (player.x >= (mode === 'encima' ? 17.5 : 14)) {
+        driver.speed = started && (mode === 'arranque' || mode === 'arranque corto' && !cancelled) ? 3 : 0;
+        driver.avisoPito = mode === 'pito' ? 1 : 0;
+      }
+      minds.beginFrame(1 / 60, player, traffic, driver);
+      npc.update(1 / 60, { player });
+      if (npc.mind.encounter.target() === driver.car) {
+        assert.ok(!cancelled);
+        if (!started && mode === 'nuevo carro') traffic.push(car(46, 14, 10, Math.PI));
+        started = true;
+      } else if (started) {
+        if (mode === 'nuevo carro') assert.ok(npc.mind.crossing.hurry);
+        if (mode === 'arranque') assert.ok(driver.speed > 0);
+        cancelled = true;
+      }
+      player.x += driver.speed / 60;
+    }
+    const reacted = mode === 'nuevo carro' || mode.startsWith('arranque');
+    assert.equal(started, reacted, mode);
+    assert.equal(cancelled, reacted, mode);
+    npc.dispose(); minds.dispose();
+  }
+});
+
+test('si el carro derrapa, se mira la dirección en que se mueve y se descarta el otro piso', async () => {
+  const { minds } = scene([]);
+  const driver = car(0, LANE_Z, 0, Math.PI / 2);
+  driver.velocidadLateral = 10;
+  const span = { ...SPAN };
+  minds.beginFrame(1 / 60, driver.car.position, [], driver);
+  assert.ok(Math.abs(firstArrival(span, [], [], 0, minds.driven) - 1.805) < 1e-5);
+  assert.equal(span.threat, driver.car);
+  assert.equal(firstArrival(span, [], [], 5, minds.driven), Infinity);
+  driver.transition = { kind: 'exit' };
+  minds.beginFrame(1 / 60, driver.car.position, [], driver);
+  assert.equal(firstArrival(span, [], [], 0, minds.driven), Infinity);
+  minds.dispose();
 });

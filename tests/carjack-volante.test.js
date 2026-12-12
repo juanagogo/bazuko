@@ -90,10 +90,13 @@ test('con mando la Y del aviso se lee LB+B, el botón que roba, y el velocímetr
   assert.equal(CON_LB[1], 'KeyY', 'B con LB sostenido es la Y');
   ponerModo('mando');
   assert.equal(teclaVisible('Y'), 'LB+B');
-  const source = readFileSync(new URL('../src/systems/CarjackSystem.js', import.meta.url), 'utf8');
-  const hud = source.match(/hud\.innerHTML = '([^']*)'/)[1];
+  const source = readFileSync(new URL('../src/ui/TableroCarro.js', import.meta.url), 'utf8');
+  const hud = source.match(/hud\.innerHTML = `([^`]*)`/)[1];
   const kbds = hud.match(/<kbd[^>]*>/g);
-  assert.equal(kbds.length, 6);
+  assert.equal(kbds.length, 11);
+  assert.match(hud, /data-k="Shift">Shift<\/kbd> mirar atrás/);
+  assert.match(hud, /data-k="V">V<\/kbd> vista/);
+  assert.match(hud, /data-k="G">G<\/kbd> pitar/);
   // Con mando, `body.mando kbd:not([data-k])` se esconde: cada tecla lleva su data-k.
   for (const kbd of kbds) assert.match(kbd, /data-k="/);
 });
@@ -286,7 +289,8 @@ function gameFixture() {
   const car = fakeCar(30, 30);
   const player = Object.assign(Object.create(Player.prototype), {
     position: new THREE.Vector3(30, 0, 31.5), root: new THREE.Group(), velocity: new THREE.Vector3(),
-    _impactTime: 0, _impactVelocity: new THREE.Vector3(), _respiroTumbo: 0, melee: { cancel() {} }, animateScripted() {},
+    _impactTime: 0, _impactHeavy: false, _impactVelocity: new THREE.Vector3(), melee: { cancel() {} }, animateScripted() {},
+    hitLean: { remove() {}, clear() {}, kick() {} }, character: { group: new THREE.Group() },
     ragdoll: { active: false, starts: 0, start() { this.starts++; this.active = true; return true; } }
   });
   const game = Object.assign(Object.create(Game.prototype), {
@@ -304,7 +308,7 @@ function gameFixture() {
 test('un golpe al volante (camioneta, conductor bravo) no lo baja ni lo tumba: el carro sigue solo y luego vuelve el mando', () => {
   const { game, car, player } = gameFixture();
   game.carjack.speed = 10;
-  game.stats.salud = 5; // con la salud baja el golpe a pie lo tumbaría
+  game.stats.salud = 5;
   player.receiveHit(new THREE.Vector3(1, 0, 0), 4, { salud: 5 });
   assert.equal(player.ragdoll.starts, 0, 'no arranca el cuerpo tirado');
   assert.equal(player.isStunned, true);
@@ -322,7 +326,7 @@ test('un golpe al volante (camioneta, conductor bravo) no lo baja ni lo tumba: e
   assert.equal(game.carjack.car, car);
 });
 
-test('a pie, después de bajarse o de soltar el carro a la fuerza, un golpe con la salud baja lo vuelve a tumbar', () => {
+test('a pie, después de bajarse o de soltar el carro a la fuerza, el golpe con salud baja conserva los pies en el suelo', () => {
   for (const soltar of ['bajarse', 'reset']) {
     const { game, player } = gameFixture();
     if (soltar === 'bajarse') {
@@ -331,8 +335,32 @@ test('a pie, después de bajarse o de soltar el carro a la fuerza, un golpe con 
       assert.equal(game.carjack.transition, null);
     } else game.carjack.reset();
     player.receiveHit(new THREE.Vector3(1, 0, 0), 4, { salud: 5 });
-    assert.equal(player.ragdoll.starts, 1, `tras ${soltar} el golpe tumba`);
+    assert.equal(player.ragdoll.starts, 0, `tras ${soltar} sigue de pie`);
+    assert.equal(player.isKnockedDown, false);
   }
+});
+
+test('empezar a bajar con el freno aún pulsado reserva el cuadro para la transición y no inicia un salto', () => {
+  const { game } = gameFixture();
+  game.input.down.add('Space');
+  game.input.pressed.add('KeyY');
+  game.input.pressed.add('KeySpace');
+  assert.equal(game._updateCarjack(1 / 60), true);
+  assert.equal(game.carjack.transition?.kind, 'exit');
+  assert.equal(game.carjack.car, null);
+});
+
+test('al cerrar el juego en manejo habitual también se sueltan el volante, el tablero, las voces y los testigos', () => {
+  const { game, player, car } = gameFixture(), salidas = [];
+  game.audio = { dispose() { salidas.push('sonido'); } };
+  game.world.active.minds = { dispose() { salidas.push('calle'); } };
+  game.carjack._dom = { hud: { remove() { salidas.push('tablero'); } } };
+  game.stop();
+  game.stop();
+  assert.deepEqual(salidas.sort(), ['calle', 'sonido', 'tablero']);
+  assert.equal(game.carjack.car, null);
+  assert.equal(player.atWheel, false);
+  assert.equal(car.driven, false);
 });
 
 test('un golpe a mitad de bajarse corta el paso y le devuelve el cuerpo al movimiento a pie', () => {
@@ -357,5 +385,5 @@ test('al volante no quedan avisos de a pie, X no lanza popó y el HUD pinta el a
   assert.match(loop, /if \(!this\.player\.isStunned && !this\.player\.isSwimming && !driving && this\.input\.consumePress\('KeyX'\)\)/);
   assert.match(loop, /this\.interaction\.carjackPrompt = driving \? null : this\.carjack\?\.prompt \?\? null;/);
   const hud = readFileSync(new URL('../src/ui/HUD.js', import.meta.url), 'utf8');
-  assert.match(hud, /const carro = [^\n]*interaction\?\.carjackPrompt;\s*this\._pintarPrompt\(\[base, carro\]\.filter\(Boolean\)\.join\(' · '\), interaction\);/);
+  assert.match(hud, /const texto = \[textoDelPrompt\(interaction, inventory\), interaction\?\.carjackPrompt\]\.filter\(Boolean\)\.join\(' · '\);\s*this\._pintarPrompt\(texto, interaction, interaction\?\.rebusquePrompt \?\? ''\);/);
 });

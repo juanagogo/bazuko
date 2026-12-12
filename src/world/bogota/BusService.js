@@ -5,6 +5,7 @@ import { TERMINAL, setPlatformDoors } from './TransitTerminal.js';
 
 const ACCELERATION = 1.1, BRAKING = 4, CRUISE_SPEED = 5;
 const STOP_SECONDS = 4, END_FADE_METERS = 6, BRAKE_LIGHT_HOLD = 1;
+const GATE_SECONDS = 1.8;
 const smooth = THREE.MathUtils.smoothstep;
 
 /** Apertura de las puertas según lo que falta de parada: abren al detenerse y cierran antes de arrancar. */
@@ -20,7 +21,7 @@ const rememberMaterial = (materials, material) => {
 
 /** Servicio hacia el norte por el carril exclusivo, con relevo en los extremos. */
 export class BusService {
-  constructor({ x, startZ, endZ, stationZ = null, height = 0.02, groundHeight = null, pathX = null }) {
+  constructor({ x, startZ, endZ, stationZ = null, height = 0.02, groundHeight = null, pathX = null, depot = null }) {
     if (startZ === endZ || (stationZ !== null && !(stationZ > Math.min(startZ,endZ) && stationZ < Math.max(startZ,endZ)))) throw new Error('La estación debe quedar dentro del recorrido del bus.');
     this.group = articulatedBus();
     this.group.userData.noMerge = true;
@@ -31,6 +32,8 @@ export class BusService {
     this.startZ = startZ;
     this.endZ = endZ;
     this.direction = Math.sign(endZ - startZ);
+    this.depot = depot;
+    this.gateTime = 0;
     this.stationZ = stationZ;
     this.height = height;
     this.groundHeight = groundHeight;
@@ -86,6 +89,7 @@ export class BusService {
       for (const material of this.materials.keys()) material.dispose();
       this.materials.clear();
       this.rig = rig;
+      this.relevo?.vincular(rig);
       rig.setDestination(this.direction);
       rig.setNight(this.night);
       this.group.userData.wheels = rig.wheels;
@@ -100,6 +104,7 @@ export class BusService {
 
   dispose() {
     this._disposed = true;
+    this.relevo?.dispose();
     this.rig?.dispose();
   }
 
@@ -128,10 +133,13 @@ export class BusService {
   }
 
   _updateVisibility() {
-    // El relevo se desvanece en los extremos; nunca cruza los muros del perímetro.
-    const opacity = THREE.MathUtils.clamp(Math.min(
-      this.direction * (this.position.z - this.startZ) / END_FADE_METERS,
-      this.direction * (this.endZ - this.position.z) / END_FADE_METERS), 0, 1);
+    // El lago conserva su fundido. En el Portal todo el bus entra por la boca
+    // de la cochera y el relevo solo ocurre con la persiana cerrada.
+    const z = this.position.z;
+    const lake = Math.max(this.startZ, this.endZ) - z;
+    const north = this.depot ? (z === this.depot.z && !this.gateTime ? 0 : Infinity)
+      : z - Math.min(this.startZ, this.endZ);
+    const opacity = THREE.MathUtils.clamp(Math.min(north, lake) / END_FADE_METERS, 0, 1);
     this.group.visible = opacity > 0;
     const fading = opacity < 1;
     for (const [material, base] of this.materials) {
@@ -153,15 +161,40 @@ export class BusService {
     this.doorOpen = doorOpening(this.dwellRemaining);
     this.rig?.setDoors(this.doorOpen);
     if (this.stationZ === TERMINAL.z) setPlatformDoors(this.direction, this.doorOpen);
+    this.depot?.mover(this.direction, smooth(this.gateTime, 0, GATE_SECONDS));
   }
 
-  update(dt, { player = null, pedestrians = [], vehicles = [] } = {}) {
+  // Al entrar hay margen para abrir aun a velocidad de crucero. Al salir,
+  // espera en reposo hasta abrir y solo cierra cuando ha pasado la cola.
+  _waitForGate(step) {
+    const entering = this.direction < 0, parked = this.position.z === this.depot.z;
+    const gap = this.position.z - this.length / 2 - this.depot.portonZ;
+    const open = entering ? !parked && gap < CRUISE_SPEED * GATE_SECONDS + 2 : gap < .8;
+    this.gateTime = THREE.MathUtils.clamp(this.gateTime + (open ? step : -step), 0, GATE_SECONDS);
+    return parked && (entering ? this.gateTime > 0 : this.gateTime < GATE_SECONDS);
+  }
+
+  // En la recta del Portal el jugador puede cruzarse de punta en un carro
+  // largo sin que su centro alcance el carril. Si ya quedó junto al costado
+  // del articulado, este tiene que poder despejarlo para que ambos salgan.
+  _drivenClearance(car) {
+    const p = car.position;
+    const ahead = this.direction * (p.z - this.position.z) - this.length / 2;
+    if (ahead <= 0 || p.y + 2 < this.position.y - .2 || p.y > this.position.y + 3) return Infinity;
+    const c = Math.abs(Math.cos(car.group.rotation.y)), s = Math.abs(Math.sin(car.group.rotation.y));
+    const halfX = (c * car.length + s * car.width) / 2;
+    if (Math.abs(p.x - this.position.x) >= this.width / 2 + halfX) return Infinity;
+    return Math.max(0, ahead - (s * car.length + c * car.width) / 2 - .8);
+  }
+
+  update(dt, { player = null, pedestrians = [], vehicles = [], drivenCar = null } = {}) {
     this.personBlocked = false;
     const speedBefore = this.speed;
     let remaining = Math.min(Math.max(dt, 0), 0.5);
     while (remaining > 1e-8) {
       const step = Math.min(remaining, 0.05);
       remaining -= step;
+      if (this.depot && this._waitForGate(step)) continue;
       if (this.dwellRemaining > 0) {
         this.dwellRemaining = Math.max(0, this.dwellRemaining - step);
         continue;
@@ -171,7 +204,9 @@ export class BusService {
       let clearance = this.direction * (this.endZ - this.position.z) / zPerMeter;
       clearance = Math.min(clearance, this.signals?.busClearance(this.position, this.length, this.direction) ?? Infinity);
       if (!this.servedStation) clearance = Math.min(clearance, this.direction * (this.stationZ - this.position.z) / zPerMeter);
-      let personClearance = player ? this._clearance(player) : Infinity;
+      const inCar = drivenCar && this.depot && this.position.z <= TERMINAL.z1;
+      if (inCar) clearance = Math.min(clearance, this._drivenClearance(drivenCar));
+      let personClearance = player && !inCar ? this._clearance(player) : Infinity;
       for (const npc of pedestrians) personClearance = Math.min(personClearance, this._clearance(npc.position));
       for (const { car } of vehicles) {
         if (car.position.y + 2 < this.position.y - .2 || car.position.y > this.position.y + 3) continue;
@@ -204,8 +239,14 @@ export class BusService {
         this.dwellRemaining = STOP_SECONDS;
       }
       if (this.direction * (this.position.z - this.endZ) >= -1e-8) {
+        if (this.depot && this.direction < 0 && this.gateTime > 0) {
+          this.position.z = this.endZ;
+          this.speed = 0;
+          continue;
+        }
         this.position.z = this.startZ;
         this.servedStation = this.stationZ === null;
+        this.relevo?.siguienteBus();
         this.speed = 0;
       }
     }
@@ -213,6 +254,7 @@ export class BusService {
     this._articulate(dt);
     this._updateVisibility();
     this._updateDoors();
+    this.relevo?.update(this, dt, player);
     // Stops: encendidos mientras frena y mientras está detenido; la retención evita que parpadeen al seguir a otro carro.
     if (dt > 0) {
       const braking = this.speed < speedBefore - 1e-3 || this.speed < .05;

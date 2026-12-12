@@ -69,6 +69,25 @@ test('el estado compacto avisa de lo que no se ve en ninguna fila y retira la al
   assert.equal(hud.needsToggle.attributes['aria-label'], 'Ver estado y necesidades');
 });
 
+test('las ayudas de higiene y olor solo se vuelven a escribir al cambiar la cifra visible', () => {
+  const hud = fixture();
+  const fila = () => ({
+    valor: '', escrituras: 0,
+    set title(t) { this.valor = t; this.escrituras++; },
+    get title() { return this.valor; }
+  });
+  const higiene = fila(), olor = fila();
+  hud._rows = { higiene, olor };
+  hud.bars.olor = { style: {} };
+  const pintar = v => hud.update({ higiene: v }, { hour: 13, day: 1 });
+  for (let i = 0; i < 60; i++) pintar(80 - i / 200);
+  assert.deepEqual([higiene.escrituras, olor.escrituras], [1, 1]);
+  pintar(24);
+  assert.deepEqual([higiene.escrituras, olor.escrituras], [2, 2]);
+  assert.match(higiene.title, /24.*76%.*Mal olor/);
+  assert.match(olor.title, /76%.*Mal olor/);
+});
+
 test('las barras exponen el valor real limitado también a lectores de pantalla', () => {
   const hud = fixture();
   const row = { dataset: {} };

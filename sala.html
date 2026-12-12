@@ -35,7 +35,19 @@
     #sala-clips { overflow-wrap: anywhere; }
     #sala-toasts { z-index: 30; position: fixed; top: 12px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
     #sala-toasts div { background: rgba(10, 12, 15, .9); border-left: 3px solid #79a94a; padding: 6px 12px; border-radius: 4px; }
+    #sala-pausa { position: fixed; left: 50%; top: 16%; transform: translateX(-50%); pointer-events: none; z-index: 29; font: 800 22px/1.1 var(--letra); }
     #sala-ayuda { position: fixed; bottom: 10px; left: 12px; font-size: 12px; color: #8d959e; }
+    #sala-guardia {
+      position: fixed; bottom: max(51px, 7vh); left: 50%; transform: translateX(-50%); pointer-events: none;
+      font: 800 23px/1.14 var(--letra); display: flex; gap: 12px; align-items: center; max-width: 49vw;
+    }
+    #sala-guardia kbd { font-size: 25px; }
+    #sala-guardia small { display: block; font: 400 16px/1.25 var(--letra); margin-top: 3px; }
+    #sala-guardia span { text-align: center; border-left: 2px solid var(--marcador); padding-left: 12px; white-space: nowrap; font-size: 14px; }
+    #sala-guardia strong { display: block; font-size: 22px; }
+    body:has(#sala-guardia) #sala-ayuda { left: 50%; transform: translateX(-50%); text-align: center; color: #e8e6e1; }
+    #sala-guardia[data-paso="aviso"] kbd { background: var(--rojo); }
+    #sala-guardia[data-paso="justo"] kbd { background: var(--cinta); color: var(--marcador); }
   </style>
 </head>
 <body>
@@ -48,24 +60,26 @@
   </div>
   <aside id="sala-panel" aria-label="Sala de pruebas">
     <h1>Sala de pruebas</h1>
-    <p>Piso plano sin ciudad: solo carga lo que pide la prueba.</p>
+    <p>Puedes practicar sin cambiar tu partida.</p>
     <select id="sala-prueba" aria-label="Prueba"></select>
     <p id="sala-descripcion"></p>
-    <h2>Apariencia</h2>
-    <div class="sala-fila">
-      <button type="button" id="sala-rostro">Ver rostro</button>
-      <button type="button" id="sala-cuerpo">Cuerpo completo</button>
+    <div id="sala-personaje">
+      <h2>Apariencia</h2>
+      <div class="sala-fila">
+        <button type="button" id="sala-rostro">Ver rostro</button>
+        <button type="button" id="sala-cuerpo">Cuerpo completo</button>
+      </div>
+      <button type="button" id="sala-mojado" aria-pressed="false">Mojar con lluvia</button>
+      <h2>Animaciones</h2>
+      <select id="sala-banco" aria-label="Banco de animaciones">
+        <option value="default">Actual</option>
+        <option value="mixamo-preview">Mixamo + Blender</option>
+      </select>
+      <p>La selección se aplica solo en esta sala.</p>
+      <p id="sala-banco-estado" role="status" aria-live="polite">Cargando personaje…</p>
+      <p id="sala-clips"></p>
+      <p id="sala-pose-fuente"></p>
     </div>
-    <button type="button" id="sala-mojado" aria-pressed="false">Mojar con lluvia</button>
-    <h2>Animaciones</h2>
-    <select id="sala-banco" aria-label="Banco de animaciones">
-      <option value="default">Actual</option>
-      <option value="mixamo-preview">Mixamo + Blender</option>
-    </select>
-    <p>La selección se aplica solo en esta sala.</p>
-    <p id="sala-banco-estado" role="status" aria-live="polite">Cargando personaje…</p>
-    <p id="sala-clips"></p>
-    <p id="sala-pose-fuente"></p>
     <p id="sala-error" role="alert" hidden></p>
     <div id="sala-acciones"></div>
     <h2>Sala</h2>
@@ -74,6 +88,7 @@
   </aside>
   <div id="npc-bubbles-container" aria-hidden="true"></div>
   <div id="sala-toasts" role="status" aria-live="polite"></div>
+  <div id="sala-pausa" class="carton corte-b" role="status" hidden>En pausa · <kbd>Esc</kbd> para continuar</div>
   <p id="sala-ayuda">WASD mover · Shift correr · G o clic golpear · arrastrar para girar la cámara · rueda: distancia · consola: <code>__sala</code></p>
   <script type="module" src="/src/sala/main.js"></script>
 </body>

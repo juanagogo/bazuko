@@ -5,7 +5,7 @@ import { makeVehicle } from '../src/world/bogota/vehicles.js';
 import { OPTICS } from '../src/world/bogota/carLamps.js';
 import { LAMP } from '../src/world/bogota/carModels.js';
 
-const MODERN = ['citadino', 'sedanPopular', 'hatchPopular', 'sedanDeportivo', 'suv', 'pickup', 'furgon'];
+const MODERN = ['citadino', 'sedanPopular', 'hatchPopular', 'sedanDeportivo', 'suv', 'pickup', 'furgon', 'todoterrenoPatrulla'];
 
 test('cada modelo moderno tiene faro y stop propios', () => {
   const outlines = new Set();

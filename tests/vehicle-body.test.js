@@ -17,7 +17,7 @@ const physicalBounds = vehicle => {
   return bounds;
 };
 const FLEET = Object.freeze({
-  // [largo, ancho, alto, batalla, radio de rueda]: cada modelo conserva las proporciones de lo que imita.
+  // [largo, ancho, alto, batalla, radio de rueda] de las cajas y ejes que usa el juego.
   citadino:[3.64,1.60,1.52,2.38,.29], sedanPopular:[4.35,1.73,1.52,2.63,.30], hatchPopular:[4.06,1.73,1.55,2.59,.31],
   sedanDeportivo:[4.46,1.79,1.44,2.70,.32], suv:[4.34,1.82,1.68,2.67,.34], pickup:[5.30,1.85,1.80,3.08,.39],
   cajaSetentera:[3.67,1.51,1.55,2.44,.29], sedanNoventero:[4.20,1.65,1.40,2.47,.29], furgon:[4.05,1.60,1.90,2.70,.30], buseta:[7.6,2.3,3.0,4.0,.46],
@@ -40,6 +40,21 @@ test('cada modelo tiene sus medidas, su silueta y el primer Mesh contractual', (
     v.dispose();
   }
   for(let i=0;i<shapes.length;i++)for(let j=i+1;j<shapes.length;j++)assert.notDeepEqual(shapes[i],shapes[j]);
+});
+
+test('la todoterreno de patrulla conserva la batalla, el techo de la tercera fila y su cristal de custodia', () => {
+  const v = makeVehicle('police', 3, { beams: false });
+  v.group.updateMatrixWorld(true);
+  try {
+    assert.deepEqual([v.length, v.width, v.height, v.wheelbase, v.wheelRadius], [4.795, 1.855, 1.835, 2.745, .388]);
+    const roofRay = new THREE.Raycaster(new THREE.Vector3(-1.57, 3, .22), new THREE.Vector3(0, -1, 0));
+    assert.ok(roofRay.intersectObject(v.bodyVisual, false)[0]?.point.y > 1.75, 'el techo cierra el área de carga');
+    const glass = v.bodyVisual.getObjectByName('Vidrios');
+    const sideRay = new THREE.Raycaster(new THREE.Vector3(-1.70, 1.55, 2), new THREE.Vector3(0, 0, -1));
+    assert.ok(sideRay.intersectObject(glass, false)[0]?.point.z > .6, 'la tercera fila tiene su propio cristal lateral');
+  } finally {
+    v.dispose();
+  }
 });
 
 test('los pasos de rueda son vacíos reales de la carrocería, con forro oscuro y no neumáticos incrustados', () => {
@@ -91,7 +106,7 @@ test('dirección y rodadura tienen ejes independientes; el vidrio y las sombras 
 });
 
 test('cada vehículo completo, con conductor y espejos, cabe en el presupuesto de geometría y llamadas', () => {
-  const fleet=[...CAR_MODEL_IDS.map(id=>['carro',id]),['taxi','citadino'],['taxi','sedanPopular'],['police','sedanPopular'],['police','suv'],['buseta','buseta']];
+  const fleet=[...CAR_MODEL_IDS.map(id=>['carro',id]),['taxi','citadino'],['taxi','sedanPopular'],['police','sedanPopular'],['police','suv'],['police','todoterrenoPatrulla'],['buseta','buseta']];
   for(const [kind,model] of fleet) {
     const car=new Car(new THREE.Scene(),new THREE.Vector3(),0,{kind,model,traffic:true,variant:1}), v=car.vehicle;
     let calls=0,triangles=0;
@@ -101,8 +116,11 @@ test('cada vehículo completo, con conductor y espejos, cabe en el presupuesto d
       triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3;
       for(const attr of Object.values(o.geometry.attributes))assert.ok(attr.array.every(Number.isFinite),`${model}: valor no finito en ${o.name}`);
     });
-    assert.ok(calls<=14,`${kind}/${v.model}: ${calls} llamadas`);
-    assert.ok(triangles<=7000,`${kind}/${v.model}: ${triangles} triángulos`);
+    // La buseta lleva una malla más: sus pasajeros pintados.
+    assert.ok(calls<=(v.model==='buseta'?15:14),`${kind}/${v.model}: ${calls} llamadas`);
+    // Las ópticas altas y la defensa envolvente del citadino necesitan más secciones cerca de cámara.
+    const budget = v.model === 'citadino' ? 7400 : 7000;
+    assert.ok(triangles<=budget,`${kind}/${v.model}: ${triangles} triángulos`);
     car.dispose();
   }
 });
@@ -133,9 +151,15 @@ test('la mezcla de particulares y los colores siguen lo que se ve en la calle', 
     assert.ok(Math.abs(count[id]/20-share)<4,`${id}: ${(count[id]/20).toFixed(1)} %`);
   const neutral=['cdd0d0','b6bbc0','7e8388','1b1d20'].reduce((sum,hex)=>sum+(colors[new THREE.Color(`#${hex}`).getHexString()]??0),0);
   assert.ok(neutral/2000>.5,'dominan blanco, plata, gris y negro');
-  assert.equal(makeVehicle('taxi',4,{beams:false}).wetMaterials[0].color.getHexString(),new THREE.Color('#e8b321').getHexString());
+  const amarillos=new Set();
+  for(let seed=0;seed<300;seed++){const taxi=makeVehicle('taxi',seed,{beams:false});amarillos.add(taxi.wetMaterials[0].color.getHexString());taxi.dispose();}
+  assert.deepEqual([...amarillos].sort(),['#e8b321','#d9ab35','#e9a312'].map(hex=>new THREE.Color(hex).getHexString()).sort(),'los taxis llevan solo los tres amarillos: nuevo, asoleado y anaranjado viejo');
   assert.ok(['citadino','sedanPopular'].includes(makeVehicle('taxi',4,{beams:false}).model));
-  assert.ok(['sedanPopular','suv'].includes(makeVehicle('police',5,{beams:false}).model));
+  for (const seed of [0, 1, 5, 22, 37, 1017]) {
+    const patrol = makeVehicle('police', seed, { beams: false });
+    assert.equal(patrol.model, 'todoterrenoPatrulla', 'la patrulla normal tiene siempre la carrocería cerrada');
+    patrol.dispose();
+  }
 });
 
 test('frenos, direccionales, lluvia y patrulla se animan por instancia; dispose es idempotente y no toca lo compartido', () => {
@@ -191,4 +215,35 @@ test('la camioneta de limpieza lleva sus propios materiales y no repinta la flot
   assert.equal(after.wetMaterials[0], paint);
   assert.equal(after.wetMaterials[1], glass);
   suv.dispose(); after.dispose();
+});
+
+test('los asientos y la parrilla clásica usan sus celdas del atlas en los vehículos del juego', () => {
+  const fleet = [
+    ['taxi', 'citadino', RECT.seatVinilo],
+    ['carro', 'sedanPopular', RECT.seat],
+    ['carro', 'hatchPopular', RECT.seatPopular],
+    ['carro', 'cajaSetentera', RECT.seatClasico],
+  ];
+  for (const [kind, model, seat] of fleet) {
+    for (const parked of [false, true]) {
+      const v = makeVehicle(kind, 3, { model, beams: false, parked });
+      const trim = v.bodyVisual.children.find(mesh => mesh.name === 'Molduras e interior');
+      const uv = trim.geometry.attributes.uv;
+      const samples = ([x, y, w, h]) => {
+        let count = 0;
+        for (let i = 0; i < uv.count; i++) {
+          const uPixel = uv.getX(i) * ATLAS_SIZE, vPixel = (1 - uv.getY(i)) * ATLAS_HEIGHT;
+          if (x < uPixel && uPixel < x + w && y < vPixel && vPixel < y + h) count++;
+        }
+        return count;
+      };
+      try {
+        assert.equal(trim.material.map, getCarAtlas());
+        assert.ok(samples(seat) >= 24, `${model}: falta la tapicería en la malla`);
+        if (model === 'cajaSetentera') assert.ok(samples(RECT.grilleClasica) >= 4, `${model}: falta la rejilla de aluminio`);
+      } finally {
+        v.dispose();
+      }
+    }
+  }
 });

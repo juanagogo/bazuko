@@ -76,8 +76,11 @@ test('forzar un parqueado, manejar unos metros, chocar y bajarse', async ({ page
   await page.waitForTimeout(400);
   await foto(page, '1-aviso-junto-al-parqueado');
   const buscado = await page.evaluate(() => window.__game.steal.buscado);
-  await page.keyboard.press('KeyY');
-  await expect.poll(() => page.evaluate(() => window.__game.carjack.transition?.phase), { timeout: 3000 }).toBe('grab');
+  // La mano permanece en la puerta 450 ms. Observar cada cuadro desde antes de pulsar Y.
+  await Promise.all([
+    page.waitForFunction(() => window.__game.carjack.transition?.phase === 'grab', null, { polling: 'raf', timeout: 5000 }),
+    page.keyboard.press('KeyY')
+  ]);
   await page.waitForTimeout(150);
   await foto(page, '2-forzando-la-puerta');
   await expect.poll(() => page.evaluate(() => window.__game.carjack.driving && !window.__game.carjack.transition), { timeout: 5000 }).toBe(true);
@@ -90,6 +93,30 @@ test('forzar un parqueado, manejar unos metros, chocar y bajarse', async ({ page
   expect(sube).toEqual({ visible: false, alVolante: true, velocimetro: true, fichado: 1 });
   await page.waitForTimeout(700);
   await foto(page, '3-al-volante');
+  // La cámara de cabina es solo del carro. El modo foto toma prestada la órbita y la devuelve.
+  await expect(page.locator('#camera-toggle')).toHaveAttribute('data-target-view', 'driver');
+  await page.keyboard.press('KeyV');
+  await expect(page.locator('body')).toHaveClass(/en-cabina/);
+  await expect(page.locator('.carjack-cabina')).toBeVisible();
+  const mirada = () => page.evaluate(() => {
+    const { cameraRig: rig, carjack } = window.__game;
+    const car = carjack.car, { camera } = rig;
+    const direction = camera.getWorldDirection(car.position.clone());
+    const yaw = carjack.rumboVisual ?? car.group.rotation.y;
+    return Math.cos(yaw) * direction.x - Math.sin(yaw) * direction.z;
+  });
+  await expect.poll(mirada).toBeGreaterThan(.86);
+  await page.keyboard.down('ShiftLeft');
+  await expect.poll(mirada).toBeLessThan(-.88);
+  await page.keyboard.up('ShiftLeft');
+  await expect.poll(mirada).toBeGreaterThan(.86);
+  await page.keyboard.press('F2');
+  await expect(page.locator('body')).toHaveClass(/is-photo-mode/);
+  await expect(page.locator('body')).not.toHaveClass(/en-cabina/);
+  await page.keyboard.press('F2');
+  await expect(page.locator('body')).toHaveClass(/en-cabina/);
+  await expect.poll(mirada).toBeGreaterThan(.86);
+  await foto(page, '3b-desde-la-cabina');
   // W hasta chocar con el parqueado de delante: el carro se detiene antes de meterse en él.
   await page.keyboard.down('KeyW');
   await tira(page, 2600);
@@ -113,5 +140,8 @@ test('forzar un parqueado, manejar unos metros, chocar y bajarse', async ({ page
       fuera: g.player.position.distanceTo(a.position) > 1.2, velocimetro: document.getElementById('carjack-hud').hidden };
   });
   expect(baja).toEqual({ visible: true, conductor: false, parqueado: true, fuera: true, velocimetro: true });
+  await expect(page.locator('body')).not.toHaveClass(/en-cabina/);
+  await expect(page.locator('#camera-toggle')).toHaveAttribute('data-target-view', 'isometric');
+  expect(await page.evaluate(() => window.__game.cameraRig.camera.near)).toBeCloseTo(.1);
   expect(errors).toEqual([]);
 });

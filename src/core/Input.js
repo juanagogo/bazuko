@@ -8,6 +8,7 @@ export class Input {
     this.keys = {};
     this._gamepadKeys = {};
     this.pressedThisFrame = new Set();
+    this.focusLostThisFrame = false;
     this.gamepad = new GamepadInput();
     this.touch = { move: { x: 0, y: 0 }, running: false }; // lo escribe TouchControls
     this._ultimoToque = -Infinity;
@@ -16,6 +17,7 @@ export class Input {
       window.addEventListener('keydown', (e) => {
         if (this.locked) return;
         if (e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+        if (e.code === 'Space' && e.target?.closest?.('button, summary')) return;
         if (e.code?.startsWith?.('Arrow') || e.code === 'Space') e.preventDefault?.();
         const keys = e.gamepadInput ? this._gamepadKeys : this.keys;
         // La repetición automática de una tecla sostenida no es otra pulsación: ni vuelve a saltar ni a interactuar.
@@ -50,13 +52,19 @@ export class Input {
         }
       });
 
-      window.addEventListener('blur', () => {
+      const soltarControles = () => {
+        // Si el navegador suspendió los cuadros, al volver puede llegar una repetición antes de simular.
+        this.focusLostThisFrame = true;
         this.keys = {};
         this._gamepadKeys = {};
         this.pressedThisFrame.clear();
         this.touch.move.x = 0;
         this.touch.move.y = 0;
         this.touch.running = false;
+      };
+      window.addEventListener('blur', soltarControles);
+      globalThis.document?.addEventListener?.('visibilitychange', () => {
+        if (document.hidden) soltarControles();
       });
     }
   }
@@ -80,6 +88,7 @@ export class Input {
   /** Llamar al FINAL del frame en Game.js */
   endFrame() {
     this.pressedThisFrame.clear();
+    this.focusLostThisFrame = false;
   }
 
   get axis() {

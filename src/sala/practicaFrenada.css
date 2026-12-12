@@ -1,0 +1,33 @@
+/* Mantener la pista despejada y las referencias en las esquinas al abrir el panel. */
+#pista {
+  position: fixed; inset: 0; pointer-events: none; color: var(--marcador);
+  font: 800 21px/1.1 var(--letra);
+}
+.pista-cabecera, .pista-tablero {
+  display: flex; align-items: center; position: absolute; gap: 16px;
+}
+.pista-cabecera { top: 20px; left: 22px; transform: rotate(-1deg); font-size: 19px; }
+.pista-cabecera span { border-left: 2px solid; padding-left: 12px; font: 400 17px/1.2 var(--letra); }
+#pista[data-piso=true] .pista-cabecera { --cara: var(--carton-mojado); }
+.pista-tablero { bottom: max(57px, 7.5vh); left: 50%; transform: translateX(-50%); padding: 9px 16px; }
+.pista-velocidad, .pista-faltan { text-align: center; min-width: 80px; font-size: 15px; white-space: nowrap; }
+.pista-velocidad b { display: block; font-size: 34px; line-height: .95; }
+.pista-faltan b { display: block; font-size: 21px; margin-top: 4px; }
+.pista-objetivo {
+  display: flex; gap: 12px; align-items: center; width: 355px; padding: 3px 15px;
+  border-inline: 2px solid var(--marcador); box-sizing: border-box;
+}
+.pista-objetivo kbd { font-size: 21px; }
+.pista-objetivo small { display: block; font: 400 16px/1.18 var(--letra); margin-top: 3px; }
+#pista:is([data-paso=frenar], [data-paso=choque]) kbd { background: var(--rojo); }
+#pista[data-paso=acierto] kbd { background: var(--cinta); color: var(--marcador); }
+body:has(#pista) #sala-ayuda {
+  left: 50%; transform: translateX(-50%); margin: 0; padding: 5px 10px; white-space: nowrap;
+  background: var(--marcador); font: 400 16px/1.15 var(--letra); color: var(--cinta);
+}
+body:has(#pista) #sala-toasts { top: 16px; }
+body:has(#sala-panel:not([hidden])) #pista .pista-cabecera { left: 306px; }
+@media (max-width: 1190px) {
+  body:has(#sala-panel:not([hidden])) #pista .pista-tablero { left: calc(50% + 125px); }
+  body:has(#pista) #sala-ayuda { font-size: 14px; }
+}

@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { mapeoDeGrado } from './gradoColor.js';
 import { PlayerSilhouette } from './PlayerSilhouette.js';
 import { AdaptiveResolution } from './AdaptiveResolution.js';
 import { FrustumCulling } from './FrustumCulling.js';
 import { paintLoadingFrame } from '../ui/LoadingScreen.js';
-import { AutoQuality, GRAPHICS_PROFILES, antialiasFor, effectiveQuality } from './GraphicsQuality.js';
+import { AutoQuality, GRAPHICS_PROFILES, antialiasFor, effectiveQuality, initialGraphicsQuality } from './GraphicsQuality.js';
 import { sunFieldUniforms } from '../world/bogota/SunField.js';
 
 // Bandas verticales del cielo que se refleja: el esmalte necesita un horizonte claro entre un cenit
@@ -107,8 +108,7 @@ const VARIANT_WAIT_MS = 15000;
 // no dicen nada del equipo y no cuentan para la resolución ni para la calidad automática.
 const SETTLE_FRAMES = 20;
 
-// Cada cambio de la mezcla es una pasada de pantalla completa sobre el mapa. Este paso no se ve en el
-// piso y deja unas pocas por segundo, solo durante el minuto que dura el amanecer o el atardecer.
+// Solo se vuelven a mezclar los cubos al amanecer y al atardecer, unas pocas veces por segundo.
 const ENVIRONMENT_STEP = 1 / 128;
 
 // La matriz con que se pintó la sombra del sol, guardada mientras el descarte la mueve.
@@ -128,68 +128,112 @@ const SHADOW_SKIP_STEP = 1 / 20;
 export class EnvironmentMix {
   constructor(renderer, day, night) {
     this.renderer = renderer;
-    this.target = new THREE.WebGLRenderTarget(day.image.width, day.image.height, {
-      magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, generateMipmaps: false,
-      type: THREE.HalfFloatType, format: THREE.RGBAFormat, colorSpace: THREE.LinearSRGBColorSpace, depthBuffer: false
+    const source = day.texture;
+    this.target = new THREE.WebGLCubeRenderTarget(day.width, {
+      type: source.type, format: source.format, colorSpace: source.colorSpace,
+      magFilter: source.magFilter, minFilter: source.minFilter, generateMipmaps: false, depthBuffer: false
     });
-    this.target.texture.mapping = THREE.CubeUVReflectionMapping;
-    this.target.texture.name = 'PMREM.cubeUv';
+    // Three r187 lee la cantidad de niveles de aquí para convertir la rugosidad en un LOD.
+    // El último contiene la irradiancia difusa y puede medir más de un texel por lado.
+    this.texture.mipmaps = source.mipmaps.map(({ width, height }) => ({ width, height }));
+    this.texture.isPMREMTexture = true;
+    this.texture.name = 'Reflejos de Bogotá';
     this.material = new THREE.ShaderMaterial({
       name: 'Mezcla de mapas de entorno',
-      uniforms: { dayMap: { value: day }, nightMap: { value: night }, dayAmount: { value: 1 } },
+      uniforms: { dayMap: { value: null }, nightMap: { value: null }, dayAmount: { value: 1 }, sourceLod: { value: 0 } },
+      side: THREE.BackSide,
       depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false, fog: false,
-      vertexShader: 'varying vec2 vMapUv; void main() { vMapUv = uv; gl_Position = vec4( position.xy, 0., 1. ); }',
-      // Los dos mapas tienen la misma disposición: mezclar texel a texel mezcla también cada nivel de rugosidad.
-      fragmentShader: `uniform sampler2D dayMap; uniform sampler2D nightMap; uniform float dayAmount; varying vec2 vMapUv;
-        void main() { gl_FragColor = mix( texture2D( nightMap, vMapUv ), texture2D( dayMap, vMapUv ), dayAmount ); }`
+      vertexShader: THREE.ShaderChunk.cube_vert,
+      fragmentShader: `
+        uniform samplerCube dayMap;
+        uniform samplerCube nightMap;
+        uniform float dayAmount;
+        uniform float sourceLod;
+        varying vec3 vWorldDirection;
+        void main() {
+          vec3 direction = normalize(vWorldDirection);
+          gl_FragColor = mix(textureLod(nightMap, direction, sourceLod), textureLod(dayMap, direction, sourceLod), dayAmount);
+        }`
     });
-    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
-    this.quad.frustumCulled = false;
-    this.scene = new THREE.Scene();
-    this.scene.add(this.quad);
-    this.camera = new THREE.Camera();
-    this.amount = null;
+    this.box = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 5), this.material);
+    this.camera = new THREE.CubeCamera(1, 10, this.target);
+    this.camera.coordinateSystem = THREE.WebGLCoordinateSystem;
+    this.camera.updateCoordinateSystem();
+    this.setMaps(day, night);
   }
 
   get texture() { return this.target.texture; }
 
   /** Mapas nuevos tras recuperar un contexto perdido: la próxima mezcla se dibuja aunque la hora no cambie. */
   setMaps(day, night) {
-    this.material.uniforms.dayMap.value = day;
-    this.material.uniforms.nightMap.value = night;
+    this.day?.dispose();
+    this.night?.dispose();
+    this.day = day;
+    this.night = night;
+    this.material.uniforms.dayMap.value = day.texture;
+    this.material.uniforms.nightMap.value = night.texture;
     this.amount = null;
   }
 
   /** `amount` es 1 de día y 0 de noche; solo dibuja si el cambio ya se notaría o si llega a un extremo. */
   update(amount) {
-    if (amount === this.amount) return false;
+    if (!this.day || amount === this.amount) return false;
     const atEnd = amount === 0 || amount === 1;
     if (this.amount !== null && !atEnd && Math.abs(amount - this.amount) < ENVIRONMENT_STEP) return false;
-    this.amount = amount;
+    // Si falla una pasada, un reintento debe repintar también las caras que sí alcanzaron a cambiar.
+    this.amount = null;
     this.material.uniforms.dayAmount.value = amount;
-    const gl = this.renderer, previous = gl.getRenderTarget();
-    gl.setRenderTarget(this.target);
-    gl.render(this.scene, this.camera);
-    gl.setRenderTarget(previous);
+    const gl = this.renderer, previous = gl.getRenderTarget(), face = gl.getActiveCubeFace(), mip = gl.getActiveMipmapLevel();
+    try {
+      for (const [level, { width, height }] of this.texture.mipmaps.entries()) {
+        // WebGLRenderer usa el viewport del destino tal cual, incluso al seleccionar un mip menor.
+        this.target.viewport.set(0, 0, width, height);
+        this.material.uniforms.sourceLod.value = level;
+        for (const [side, camera] of this.camera.children.entries()) {
+          gl.setRenderTarget(this.target, side, level);
+          gl.render(this.box, camera);
+        }
+      }
+    } finally {
+      this.target.viewport.set(0, 0, this.target.width, this.target.height);
+      gl.setRenderTarget(previous, face, mip);
+    }
+    this.amount = amount;
     return true;
+  }
+
+  dispose() {
+    if (!this.day) return;
+    this.day.dispose();
+    this.night.dispose();
+    this.day = null;
+    this.night = null;
+    this.material.uniforms.dayMap.value = null;
+    this.material.uniforms.nightMap.value = null;
+    this.target.dispose();
+    this.box.geometry.dispose();
+    this.material.dispose();
   }
 }
 
 export class Renderer {
-  constructor(canvas) {
+  constructor(canvas, requestedQuality = null) {
     let saved = null;
     try { saved = localStorage.getItem('bazuko.graphics_quality'); } catch { saved = 'sin almacenamiento'; }
-    this.instance = new THREE.WebGLRenderer({ canvas, antialias: antialiasFor(saved), powerPreference: 'high-performance' });
-    this.resolution = new AdaptiveResolution(window.devicePixelRatio);
-    this.autoQuality = new AutoQuality(saved === null);
+    this.initialQuality = initialGraphicsQuality(saved, requestedQuality);
+    this.instance = new THREE.WebGLRenderer({ canvas, antialias: antialiasFor(this.initialQuality), powerPreference: 'high-performance' });
+    this._screenDensity = window.devicePixelRatio || 1;
+    this.resolution = new AdaptiveResolution(this._screenDensity);
+    this.resolution.setLimit(this._resolutionCap(this.initialQuality));
+    this.autoQuality = new AutoQuality(saved === null && !Object.hasOwn(GRAPHICS_PROFILES, requestedQuality));
     this.instance.setPixelRatio(this.resolution.ratio);
     this._pixelRatio = this.resolution.ratio;
     this.instance.setSize(window.innerWidth, window.innerHeight);
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;
 
-    // Look realista: tone mapping fílmico
-    this.instance.toneMapping = THREE.ACESFilmicToneMapping;
+    // Look realista: curva fílmica con el grado de color propio (gradoColor.js)
+    this.instance.toneMapping = mapeoDeGrado();
     this.instance.toneMappingExposure = 1.05;
     this.instance.outputColorSpace = THREE.SRGBColorSpace;
     this.silhouette = new PlayerSilhouette();
@@ -214,7 +258,7 @@ export class Renderer {
     return Math.min(globalThis.window?.devicePixelRatio || 1, GRAPHICS_PROFILES[quality].pixelRatio);
   }
 
-  setQuality(level = 'alta') {
+  setQuality(level = 'alta', remember = true) {
     this.quality = ['baja', 'media', 'alta'].includes(level) ? level : 'alta';
     this.resolution.setLimit(this._resolutionCap(this.quality));
     this._setShadows(this.effectiveQuality !== 'baja');
@@ -224,7 +268,7 @@ export class Renderer {
     // El primer llamado es el arranque con la calidad por defecto: no es una elección y no se guarda.
     const auto = this.autoQuality;
     if (auto?.eligible && !auto.started) { auto.started = true; return; }
-    this.rememberQuality(this.quality);
+    if (remember) this.rememberQuality(this.quality);
     this._setShadows(this.effectiveQuality !== 'baja');
   }
 
@@ -234,7 +278,7 @@ export class Renderer {
     try { localStorage.setItem('bazuko.graphics_quality', quality); } catch { /* sin almacenamiento */ }
   }
 
-  get effectiveQuality() { return effectiveQuality(this.quality ?? 'alta', this.resolution?.pressure ?? 0, this.autoQuality?.tier ?? 0); }
+  get effectiveQuality() { return effectiveQuality(this.quality ?? this.initialQuality, this.resolution?.pressure ?? 0, this.autoQuality?.tier ?? 0); }
 
   /**
    * Compila de antemano las variantes con sombra, sin bloquear: el juego no se congela esperándolas,
@@ -303,30 +347,63 @@ export class Renderer {
    * SceneManager pide la mezcla según la hora en `scene.userData.environmentDay`.
    */
   createEnvironment() {
+    if (this.environmentMix) return this.environmentMix.texture;
     const { day, night } = this._bakeEnvironment();
     this.environmentMix = new EnvironmentMix(this.instance, day, night);
     // Lista desde ya: compila aquí y no en el primer atardecer.
-    this.environmentMix.update(1);
-    // Three vuelve a subir lo que tiene en memoria, pero estos mapas son dibujos: un contexto perdido los vacía.
+    try { this.environmentMix.update(1); }
+    catch (error) {
+      this.environmentMix.dispose();
+      this.environmentMix = null;
+      throw error;
+    }
+    // Los listeners de Three deben soltar los framebuffer y buffers mientras pertenecen al contexto perdido.
+    // El destino, la geometría y el material conservan su identidad y Three los sube al volver.
+    this._onEnvironmentLost = () => {
+      this._environmentNeedsBake = false;
+      this.environmentMix.dispose();
+    };
     // También vacía la sombra del sol, que en media no se pinta en todas las imágenes: se pide en la siguiente.
-    this.instance.domElement.addEventListener('webglcontextrestored', () => {
-      this._environmentLost = true; this._settleFrames = SETTLE_FRAMES; this.instance.shadowMap.needsUpdate = true;
-    });
+    this._onEnvironmentRestored = () => {
+      this._environmentNeedsBake = true; this._settleFrames = SETTLE_FRAMES; this.instance.shadowMap.needsUpdate = true;
+    };
+    this.instance.domElement.addEventListener('webglcontextlost', this._onEnvironmentLost);
+    this.instance.domElement.addEventListener('webglcontextrestored', this._onEnvironmentRestored);
     return this.environmentMix.texture;
+  }
+
+  disposeEnvironment() {
+    if (!this.environmentMix) return;
+    this.instance.domElement.removeEventListener('webglcontextlost', this._onEnvironmentLost);
+    this.instance.domElement.removeEventListener('webglcontextrestored', this._onEnvironmentRestored);
+    this.environmentMix.dispose();
+    this.environmentMix = null;
+    this._environmentNeedsBake = false;
   }
 
   _bakeEnvironment() {
     const pmrem = new THREE.PMREMGenerator(this.instance);
     const bake = mode => {
       const environment = new OutdoorUrbanEnvironment(mode);
-      try { return pmrem.fromScene(environment, 0.03, .1, 100, { size: 128 }).texture; }
+      try { return pmrem.fromScene(environment, 0.03, .1, 100, { size: 256 }); }
       finally { environment.dispose(); }
     };
-    try { return { day: bake('dia'), night: bake('noche') }; }
+    let day;
+    try { day = bake('dia'); return { day, night: bake('noche') }; }
+    catch (error) { day?.dispose(); throw error; }
     finally { pmrem.dispose(); }
   }
 
+  _syncScreenDensity() {
+    const density = globalThis.window?.devicePixelRatio || 1;
+    if (this._screenDensity === undefined || density === this._screenDensity) return;
+    this._screenDensity = density;
+    const cap = this._resolutionCap(this.quality ?? this.initialQuality);
+    if (cap !== this.resolution.max) this.resolution.setLimit(cap);
+  }
+
   _onResize() {
+    this._syncScreenDensity();
     this.instance.setSize(window.innerWidth, window.innerHeight);
     if (this.composer) {
       this.composer.setSize(window.innerWidth, window.innerHeight);
@@ -386,6 +463,8 @@ export class Renderer {
 
   render(scene, camera, playerRoot = null, shadowLights = [], showSilhouette = true) {
     this.instance.info.reset();
+    // Pasar la ventana a otro monitor no siempre cambia sus medidas CSS ni dispara resize.
+    this._syncScreenDensity();
     // Cambiar la resolución borra el lienzo: se hace justo antes de dibujar, o se ve un cuadro negro.
     const ratio = this.resolution?.ratio;
     if (ratio !== undefined && ratio !== this._pixelRatio) {
@@ -394,12 +473,13 @@ export class Renderer {
     }
     const exposure = scene.userData?.toneMappingExposure;
     this.instance.toneMappingExposure = Number.isFinite(exposure) ? THREE.MathUtils.clamp(exposure, .8, 1.3) : 1.05;
-    if (this._environmentLost) {
-      this._environmentLost = false;
+    let environmentDay = scene.userData?.environmentDay;
+    if (this._environmentNeedsBake) {
+      if (!Number.isFinite(environmentDay)) environmentDay = this.environmentMix.amount ?? 1;
       const { day, night } = this._bakeEnvironment();
       this.environmentMix.setMaps(day, night);
+      this._environmentNeedsBake = false;
     }
-    const environmentDay = scene.userData?.environmentDay;
     if (this.environmentMix && Number.isFinite(environmentDay)) this.environmentMix.update(environmentDay);
     const autoUpdate = scene.matrixWorldAutoUpdate;
     // En media la sombra del sol se pinta una imagen sí y otra no: lo quieto no cambia y lo que va a pie
@@ -456,6 +536,8 @@ export class Renderer {
   }
 
   adaptResolution(frameMs, workMs = 0) {
+    // Alta conserva el detalle elegido aunque el equipo tarde más en dibujar una escena compleja.
+    if (this.quality === 'alta') return;
     // Los tirones de compilar la subida tampoco dicen nada del equipo: no pueden bajar la resolución.
     if (this._settleFrames > 0 || this.autoQuality?.preparing) {
       if (this._settleFrames > 0) this._settleFrames--;

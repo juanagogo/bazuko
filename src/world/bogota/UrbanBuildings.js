@@ -3,11 +3,17 @@ import { createBuildingShell } from './BuildingVisibility.js';
 import { neighborhoodAt } from './NeighborhoodIdentity.js';
 import { addBuildingDetails } from './BuildingDetails.js';
 import { BASE_CITY_WIDTH } from './EastZones.js';
+import { BALDOSA, uvDeTorre } from './fachadaTorres.js';
+import { armarPorteria } from './PorteriaTorre.js';
+import { Batch, NO_BACK } from './ZoneGeometry.js';
+import { atlasDeVentanas, MARCO_OSCURO } from './WindowAtlas.js';
 
 const hash=(x,z)=>((Math.imul(x+17,73856093)^Math.imul(z+31,19349663))>>>0);
 const FLOOR_SEQUENCE=[3,5,8,12,4,18,6,24,10,30,7,16];
 export const URBAN_DESIGNS=['ladrillo-balcones','concreto-bandas','marcos-verticales','torre-retranqueada','esquina-acristalada'];
 const neighborhoodPalettes = new WeakMap();
+// Un vidrio de metal oscuro refleja oscuro: el de la entrada y los vanos lisos parte de un gris azulado claro.
+const VIDRIO = new THREE.Color('#8d9ea3');
 
 // Una variante por barrio y paleta de ciudad, nunca una por edificio. Las
 // texturas siguen compartidas; BuildingVisibility conserva su propio fundido.
@@ -31,8 +37,17 @@ function paletteForNeighborhood(base, profile) {
     trim: override.trim ?? tinted(base.trim, colors.trim, 'cornisas'),
     accent: override.accent ?? tinted(base.trim, colors.facadeAccent, 'dintel'),
     rail: override.rail ?? tinted(base.rail, colors.metal, 'metal'),
-    glass: override.glass ?? tinted(base.glass, colors.metal, 'entrada')
+    glass: override.glass ?? tinted(base.glass, VIDRIO.clone().lerp(new THREE.Color(colors.metal), .3), 'entrada')
   };
+  // Entrada, franjas y ventanas comparten un lote de vidrio por barrio, igual
+  // que en la ciudad sin vestir. El atlas se aplica sólo al material propio.
+  const atlas = atlasDeVentanas();
+  if (atlas && !override.glass) {
+    palette.glass.map = atlas.color;
+    palette.glass.emissiveMap = atlas.luz;
+    palette.glass.emissiveIntensity = 0;
+    palette.glass.emissive.setScalar(.9);
+  }
   variants.set(profile.id, palette);
   return palette;
 }
@@ -62,24 +77,29 @@ export function planUrbanBuildings(map) {
   return lots;
 }
 
-function tiledBox(w,h,d,unitW=6,unitH=9.6) {
+// En ocho metros caben tres vanos de 2,67 m. La baldosa, los perfiles y el vidrio
+// en volumen usan esa misma división para no cortar la última ventana en la esquina.
+const bays = length => Math.max(1, Math.round(length / BALDOSA.vano));
+
+function tiledBox(w,h,d,seed=0,unitW=6,unitH=9.6) {
   const geometry=new THREE.BoxGeometry(w,h,d),uv=geometry.attributes.uv;
   for(let i=0;i<uv.count;i++) {
     const face=Math.floor(i/4);
-    uv.setXY(i,uv.getX(i)*(face<2?d:w)/unitW,uv.getY(i)*(face===2||face===3?d:h)/unitH);
+    if(face===2||face===3)uv.setXY(i,uv.getX(i)*w/unitW,uv.getY(i)*d/unitH);
   }
-  return geometry;
+  return uvDeTorre(geometry,bays(w)*BALDOSA.vano,h,bays(d)*BALDOSA.vano,seed);
 }
 
 /** Fachadas y detalles comparten materiales y se ocultan junto a cada pared. */
 export function buildUrbanBuilding(plan,palette) {
   const {x,z,width:w,depth:d,height:h,design}=plan;
+  const cityPalette = palette;
   const neighborhood = neighborhoodAt(x,z);
   palette = paletteForNeighborhood(palette, neighborhood);
   const material=palette.facades[URBAN_DESIGNS.indexOf(design)];
   const setback=design==='torre-retranqueada'&&plan.floors>=8;
   const bodyHeight=setback?h-6.4:h;
-  const shell=createBuildingShell(tiledBox(w,bodyHeight,d),[material,material,palette.roof,palette.roof,material,material],{
+  const shell=createBuildingShell(tiledBox(w,bodyHeight,d,plan.seed),[material,material,palette.roof,palette.roof,material,material],{
     x,z,height:bodyHeight,interiorMaterial:palette.interior
   });
   shell.root.name=`Edificio ${plan.floors} pisos · ${design}`;
@@ -88,21 +108,34 @@ export function buildUrbanBuilding(plan,palette) {
   shell.height=h;
   const add=(parent,w,h,d,x,y,z,mat,name)=>{
     const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);mesh.position.set(x,y,z);mesh.name=name;
+    if(mat===palette.glass && mat.map) {
+      const uv=mesh.geometry.attributes.uv, [u0,v0,u1,v1]=MARCO_OSCURO;
+      for(let i=0;i<uv.count;i++) uv.setXY(i,u0+uv.getX(i)*(u1-u0),v0+uv.getY(i)*(v1-v0));
+    }
     mesh.castShadow=mesh.receiveShadow=true;parent.add(mesh);return mesh;
   };
   for(const [face,length,depth] of [[0,d,w],[1,d,w],[4,w,d],[5,w,d]]) {
     const wall=shell.walls.get(face),side=face===0||face===4?1:-1;
-    const detail=(a,y,width,height,projection,mat,name)=>{
-      if(face<2)return add(wall,projection,height,width,side*(depth/2-.06),y,a,mat,name);
-      return add(wall,width,height,projection,a,y,side*(depth/2-.06),mat,name);
+    const detail=(a,y,width,height,projection,mat,name,offset=-.06)=>{
+      const plane=side*(depth/2+offset);
+      if(face<2)return add(wall,projection,height,width,plane,y,a,mat,name);
+      return add(wall,width,height,projection,a,y,plane,mat,name);
     };
-    // Zócalo y dintel comercial conservan la escala de los barrios existentes.
-    detail(0,.3,length,.6,.12,palette.concrete,'Zócalo');
-    detail(0,3.05,length,.18,.16,palette.accent,'Dintel');
+    detail(0,.325,length,.65,.12,palette.concrete,'Zócalo',-.04);
+    detail(0,3.045,length,.23,.22,palette.accent,'Dintel',-.016);
     if(design==='marcos-verticales'||design==='esquina-acristalada') {
-      for(const a of [-.35,0,.35])detail(a*length,bodyHeight/2,.2,bodyHeight,.22,palette.trim,'Marco vertical');
+      // Los marcos siguen los machones entre vanos. En las esquinas
+      // el vidrio vuelve hasta el machón sin cortar las ventanas de los apartamentos.
+      const y = (bodyHeight+3.16)/2, alto = bodyHeight-3.16;
+      const count = bays(length);
+      for(let a=1;a<count;a++) {
+        detail((a/count-.5)*length,y,.29,alto,.26,palette.trim,'Marco vertical',-.038);
+      }
+      // Si sólo hay dos machones, el tercero envuelve una esquina. Una por
+      // fachada, en el sentido de las agujas del reloj para no solaparlas.
+      if(count===3) detail((face<2?-side:side)*(length/2-.05),y,.28,alto,.28,palette.trim,'Pilar de esquina',-.05);
       if(design==='esquina-acristalada') {
-        for(const side of [-1,1]) detail(side*length*.41,(bodyHeight+3.2)/2,length*.15,bodyHeight-3.2,.18,palette.glass,'Franja acristalada de esquina');
+        for(const s of [-1,1]) detail(s*(length/2-.39),y,.32,alto,.18,palette.glass,'Franja acristalada de esquina',-.054);
       }
     } else {
       const step=design==='concreto-bandas'?1:3;
@@ -110,19 +143,25 @@ export function buildUrbanBuilding(plan,palette) {
         detail(0,floor*3.2,length-.2,.16,.22,palette.trim,'Banda entre pisos');
       }
     }
-    // Entrada y vitrina oscura: no repetir persianas en los pisos superiores.
-    detail(0,1.4,Math.min(2.6,length*.32),2.4,.2,palette.glass,'Entrada');
+    detail(0,.344,2.76,.585,.11,palette.glass,'Entrada',-.02);
+    armarPorteria(wall,face,plan,bodyHeight,cityPalette);
   }
   if(setback) {
-    const top=new THREE.Mesh(tiledBox(w*.76,6.4,d*.76),material);
+    const top=new THREE.Mesh(tiledBox(w*.76,6.4,d*.76,plan.seed+(Math.round(bodyHeight/3.2)<<3)),material);
     top.position.set(0,bodyHeight+3.2,0);top.castShadow=top.receiveShadow=true;shell.roof.add(top);
-    add(shell.roof,w*.8,.2,d*.8,0,h-.1,0,palette.trim,'Cornisa de coronación');
-  } else add(shell.roof,w-.2,.3,d-.2,0,h-.15,0,palette.trim,'Remate de azotea');
+  }
+  // Un borde hueco deja ver la placa y el tanque desde arriba.
+  const rim = new Batch(), roofWidth=setback?w*.76:w, roofDepth=setback?d*.76:d;
+  for (const face of [0,1,4,5]) {
+    const length=face<2?roofDepth:roofWidth, depth=face<2?roofWidth:roofDepth;
+    rim.frame(face,depth/2).box(palette.trim,0,h-.19,.031,length+(face<2?-.016:.14),.18,.078,null,NO_BACK);
+  }
+  rim.finish(shell.roof,{name:setback?'Cornisa de coronación':'Remate de azotea'});
   for (const face of [0,1,4,5]) addBuildingDetails({
     shell, width:w, depth:d, height:h, floors:plan.floors, face, seed:plan.seed,
     neighborhood, balconies:design==='ladrillo-balcones', facadeHeight:bodyHeight,
-    windowBayWidth:3,
-    roof:face===0, roofWidth:setback?w*.76:w, roofDepth:setback?d*.76:d,
+    windowBayWidth:face<2?d/bays(d):w/bays(w),
+    roof:face===0, roofWidth, roofDepth,
     materials:{trim:palette.trim,metal:palette.rail,glass:palette.glass,concrete:palette.concrete}
   });
   return shell;
