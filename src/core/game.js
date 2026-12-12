@@ -538,6 +538,7 @@ export class Game {
     if (!this.isComedorAvailable()) return false;
     this.lastComedorHour = this.totalGameHours;
     this.lastComedorTimestamp = Date.now();
+    this._poiCache = null;
     if (this.stats) {
       this.stats.hambre = Math.min(100, (this.stats.hambre || 0) + 80);
       this.stats.sed = Math.min(100, (this.stats.sed || 0) + 60);
