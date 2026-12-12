@@ -1,6 +1,40 @@
 /* Entrada: carga, creador y nota de inicio. Cómo se reparte: docs/identidad-visual.md, apartado Entrada. */
 body.is-loading #creator-modal { visibility: visible; }
 
+/* La película conserva el cuadro completo en pantallas anchas y portátiles. */
+.intro {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  padding: 0; margin: 0; border: 0; overflow: hidden; background: var(--marcador);
+}
+.intro video { display: block; width: 100%; height: 100%; object-fit: contain; cursor: pointer; }
+.intro__controles {
+  position: absolute; inset: auto 3vw max(20px, 3vh); display: flex; align-items: center;
+  flex-wrap: wrap; gap: 16px; transition: opacity .25s;
+}
+.intro__lugares[hidden] + button { margin-left: auto; }
+.intro--limpia .intro__controles:not(:focus-within) { opacity: 0; pointer-events: none; }
+.intro--limpia video { cursor: none; }
+.intro__lugares {
+  display: flex; align-items: center; flex-wrap: wrap; margin: 0 auto; gap: 10px; padding: 7px 10px 9px;
+  background: var(--marcador); color: var(--cinta); font-size: 17px;
+}
+.intro__lugares span { margin-right: auto; }
+.intro .cinta { font-size: 17px; padding: 5px 12px; }
+.intro__lugares .cinta[aria-current="true"] { background: var(--rojo); color: var(--cinta); }
+.intro .cinta:hover { transform: translateY(-2px); }
+@media (max-width: 1499px) {
+  .intro__lugares span { display: none; }
+}
+@media (max-width: 1199px) {
+  .intro__controles { gap: 10px; inset-inline: 2vw; }
+  .intro__lugares { gap: 7px; padding: 6px 8px 8px; }
+  .intro .cinta { padding-inline: 7px; font-size: 16px; }
+}
+@media (max-width: 959px) {
+  .intro__lugares { order: -1; width: 100%; justify-content: center; }
+  .intro__controles > :last-child { margin-left: auto; }
+}
+
 /* ---------- carga: el arte en una tinta sobre cartón, y BAZUKO que se escribe solo ---------- */
 #loading-screen {
   position: fixed; inset: 0; z-index: 20000; overflow: hidden; isolation: isolate;

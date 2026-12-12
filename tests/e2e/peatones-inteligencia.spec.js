@@ -378,7 +378,12 @@ test('quien ve un raponazo huye por la red de andenes, lejos del ladrón y sin e
 
 test('una pelea arma corrillo: los curiosos llegan a paso vivo y quedan en arco a 4-6 m, de cara y repartidos, y se van al acabarse', async ({ page }) => {
   await start(page);
-  await page.evaluate(async () => { window.__peatones = await import('/src/entities/npc/temperament.js'); });
+  await page.evaluate(async () => {
+    window.__peatones = await import('/src/entities/npc/temperament.js');
+    // Los seis están libres para acercarse al corrillo. Una llamada o grabación los ocuparía durante 6 u 8 s
+    // y la patrulla podría arrestar al jugador quieto antes de medir la dispersión.
+    window.__game.witnesses.random = () => .99;
+  });
   const spot = await openSpot(page);
   expect(spot.open).toBeGreaterThan(40);
   // Seis curiosos a 10 m, tres de cada lado (como llega la gente por un andén): cada grupo se reparte por su lado del arco.
@@ -490,6 +495,13 @@ async function fightWhereThePeopleAre(page, used) {
 
 test('una pelea donde anda gente junta mirones sin que nadie los ponga: cada uno mira desde su distancia, nadie parado en la calzada, no más de ocho, y se van al acabarse', async ({ page }) => {
   await start(page);
+  await page.evaluate(() => {
+    const { traffic } = window.__game;
+    const dispatch = traffic.dispatchTo.bind(traffic);
+    // Las llamadas siguen su curso. La patrulla de esa llamada no se despacha: si arresta al jugador quieto,
+    // la tarjeta de arresto pausa la partida antes de poder ver la dispersión.
+    traffic.dispatchTo = (position, player, kind) => kind === 'pelea' ? false : dispatch(position, player, kind);
+  });
   // La gente es la que anda por la calle, con el temperamento que le tocó; por eso varía: de cada 24 peleas donde más
   // gente hay, en 21 mira alguien. Hasta tres peleas, en tres sitios distintos, o hasta juntar tres mirones.
   const fights = [];
@@ -546,13 +558,17 @@ test('quien lo vio robar se acuerda: un rato después le saca el cuerpo y no le 
       for (let x = x0 + 2; x <= x1; x += 2) route.push(new npc.position.constructor(x, city.getMovementGroundHeight(x, z, 0), z));
       npc.route = route; npc.routeIndex = 0; npc.target = route[0]; npc.wait = 0;
       npc.stance = null; npc.action = null; npc.fleeTimer = 0; npc.person.pausa = 0; npc.mind.side = 0; npc.mind.pace = 1;
-      // 25 s de juego (no de reloj: con la máquina cargada el juego avanza menos por segundo), con un tope de reloj.
+      // Son 15 m hasta pasar. A 0,581 m/s ni en línea recta se llega en 25 s.
+      // Permitir el trayecto a su paso más el tiempo de abrirse, sin acelerar al peatón.
+      const limite = Math.max(25, (mid + 4 - x0) / npc.walkSpeed + 6);
       const sim0 = city.minds.time, wall0 = performance.now();
       let closest = Infinity;
       const tick = () => {
         closest = Math.min(closest, Math.hypot(npc.position.x - player.position.x, npc.position.z - player.position.z));
-        if (npc.position.x > mid + 4 || city.minds.time - sim0 > 25 || performance.now() - wall0 > 90_000) {
-          resolve({ closest, passed: npc.position.x > mid + 4, refuses: npc.mind.refusesAlms(), level: npc.mind.aware.level, room: npc.mind.playerRoom });
+        const segundos = city.minds.time - sim0;
+        if (npc.position.x > mid + 4 || segundos > limite || performance.now() - wall0 > 90_000) {
+          resolve({ closest, passed: npc.position.x > mid + 4, refuses: npc.mind.refusesAlms(), level: npc.mind.aware.level,
+            room: npc.mind.playerRoom, velocidad: npc.walkSpeed, avance: npc.position.x - x0, segundos });
           return;
         }
         requestAnimationFrame(tick);

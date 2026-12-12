@@ -3,6 +3,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import * as THREE from 'three';
 import { PedestrianNavigation } from '../src/world/bogota/PedestrianNavigation.js';
 import { CrowdGrid } from '../src/entities/npc/crowd.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { AVOID, chooseSide, closestApproach, easeSide, passSide, sideStepRoom } from '../src/entities/npc/steering.js';
 import { StreetMinds, seededRandom } from '../src/entities/npc/mind.js';
 import { pathClear, solidAt } from '../src/entities/npc/room.js';
@@ -343,6 +344,51 @@ test('un empujón del jugador lo corre un poco y lo hace quejarse, sin repetir l
   const { PUSH_PHRASES } = await import('../src/entities/npc/mind.js');
   for (const text of said) assert.ok(PUSH_PHRASES.includes(text));
   a.dispose();
+});
+
+test('al recibir un empujón en una fila solo se corre hasta donde le deja el vecino de atrás', async () => {
+  const nav = sidewalk(), a = await walker([20, 0, 2], nav), b = await walker([20.55, 0, 2], nav);
+  a.wait = b.wait = 30;
+  const scene = street([a, b]), player = new THREE.Vector3(18.9, 0, 2);
+  scene.minds.beginFrame(.1, player);
+  player.x = 19.33;
+  scene.minds.beginFrame(.1, player);
+  a.update(.1, { player });
+  assert.ok(a.mind.pushCooldown > 0, 'reaccionó al hombro a 67 cm');
+  assert.ok(a.position.x > 20, 'tenía un centímetro libre detrás');
+  assert.ok(a.position.distanceTo(b.position) >= 2 * AVOID.body - 1e-8);
+  a.dispose(); b.dispose();
+});
+
+test('el que está en la calle no se corre ni se queja al pasar un corredor por el piso de arriba', async () => {
+  const nav = sidewalk(), a = await walker([20, 0, 2], nav);
+  a.wait = 30;
+  const scene = street([a]), player = new THREE.Vector3(16, 3.5, 2.1), start = a.position.clone();
+  for (let i = 0; i < 100; i++) {
+    player.x += 4 / 60;
+    scene.minds.beginFrame(1 / 60, player);
+    a.update(1 / 60, { player });
+    assert.deepEqual(a.position, start);
+    assert.ok(a.mind.pushCooldown <= 0);
+    assert.equal(a.mind.asideLeft, 0);
+  }
+  a.dispose();
+});
+
+test('un empujón se detiene ante el cilindro de un poste o el borde de un desnivel', async () => {
+  for (const edge of [false, true]) {
+    const nav = sidewalk(), collisions = new CollisionSystem(), p = await walker([20, 0, 2], nav, { collisions });
+    p.wait = 30;
+    if (edge) p.groundHeight = x => x > 20.02 ? -2 : 0;
+    else collisions.addFallObstacle(20.38, 1.9, 20.58, 2.1, 0, 5, .1);
+    const scene = street([p]), player = new THREE.Vector3(18.9, 0, 2);
+    scene.minds.beginFrame(.1, player); player.x = 19.33; scene.minds.beginFrame(.1, player);
+    p.update(.1, { player });
+    assert.ok(p.mind.pushCooldown > 0);
+    assert.ok(Math.abs(p.position.x - (edge ? 20 : 20.11)) < 1e-8);
+    assert.equal(p.position.y, 0);
+    p.dispose();
+  }
 });
 
 test('parado en el andén, se quita de lado cuando alguien viene corriendo derecho hacia él', async () => {

@@ -76,8 +76,11 @@ test('forzar un parqueado, manejar unos metros, chocar y bajarse', async ({ page
   await page.waitForTimeout(400);
   await foto(page, '1-aviso-junto-al-parqueado');
   const buscado = await page.evaluate(() => window.__game.steal.buscado);
-  await page.keyboard.press('KeyY');
-  await expect.poll(() => page.evaluate(() => window.__game.carjack.transition?.phase), { timeout: 3000 }).toBe('grab');
+  // La mano permanece en la puerta 450 ms. Observar cada cuadro desde antes de pulsar Y.
+  await Promise.all([
+    page.waitForFunction(() => window.__game.carjack.transition?.phase === 'grab', null, { polling: 'raf', timeout: 5000 }),
+    page.keyboard.press('KeyY')
+  ]);
   await page.waitForTimeout(150);
   await foto(page, '2-forzando-la-puerta');
   await expect.poll(() => page.evaluate(() => window.__game.carjack.driving && !window.__game.carjack.transition), { timeout: 5000 }).toBe(true);
