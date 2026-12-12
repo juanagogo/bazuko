@@ -542,6 +542,9 @@ test('sin plata de noche: radar y mapa llevan al Dealer, E abre su tienda y solo
     const game = window.__game;
     const { ITEMS, dealerOffer } = await import('/src/data/items.js');
     const { cop } = await import('/src/utils/money.js');
+    // Es de noche y el turno de almuerzo gratuito ya se gastó.
+    game.clock.hour = 22;
+    game.lastComedorTimestamp = Date.now();
     game.inventory.clear();
     game.inventory.add(ITEMS.pegante, 1);
     game.inventory.add(ITEMS.hierba, 2);

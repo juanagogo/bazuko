@@ -189,3 +189,22 @@ test('Comedor Comunitario figura en _getPOIs y en los servicios del mapa como lu
   assert.equal(hasTag(comedorPoi, 'agua'), true);
   assert.match(placeMeta(comedorPoi), /Almuerzo caliente gratis cada 5 minutos/);
 });
+
+test('el comedor sigue marcado sin ofrecer dos almuerzos durante los cinco minutos de espera', t => {
+  let ahora = 1_000_000;
+  t.mock.method(Date, 'now', () => ahora);
+  const game = Object.assign(Object.create(Game.prototype), {
+    clock: { hour: 12, day: 1 }, world: { active: { reserved: { comedor: { x: 1, z: 3 } } } },
+    stats: {}, inventory: { items: [] }, player: {}, _save() {}
+  });
+  const mapa = () => game._getPOIs(ahora).find(p => p.name === 'Comedor Comunitario');
+  assert.equal(mapa().prices.agua, 0);
+  assert.equal(game.serveComedor(), true);
+  assert.equal(mapa().espera, 5);
+  assert.equal(mapa().prices, undefined);
+  ahora += 299_000;
+  assert.equal(mapa().espera, 1);
+  ahora += 1_000;
+  assert.equal(mapa().prices.comida, 0);
+  assert.equal(mapa().prices.agua, 0);
+});

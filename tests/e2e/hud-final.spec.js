@@ -58,6 +58,10 @@ test('el radar dice qué hacer, con precio y a la vista, y con el dedo sin tecla
 
   await sinPlata();
   await expect(orden).toBeVisible();
+  await expect(orden).toContainText('Agua gratis');
+  await expect(page.locator('#minimap-info')).toContainText('Comedor Comunitario');
+  expect(await page.evaluate(() => window.__game.serveComedor())).toBe(true);
+  await sinPlata();
   await expect(orden).toContainText('Sin plata: pida limosna');
   await expect(orden.locator('kbd')).toHaveText('B');
 
