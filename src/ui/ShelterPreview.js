@@ -16,6 +16,7 @@ export function cloneFinishedShelter(shelter) {
   nodes.get(shelter.marker).visible = false;
   // Lo mismo que mostraría el cambuche con todo armado: piezas, patio y lo que va encima del modelo.
   for (const [node, visible] of shelter.visibles(TODO)) nodes.get(node).visible = visible;
+  shelter.colocarVela(nodes.get(shelter.pieces.vela), !!shelter.model);
   // La foto es de día: ni luces ni el resplandor de la noche.
   root.traverse(node => { if (node.isLight || node.userData.soloDeNoche) node.visible = false; });
   return root;

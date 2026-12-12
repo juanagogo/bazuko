@@ -1763,3 +1763,168 @@ test('los conductores cercanos giran el volante con ambas manos en las diez cabi
     car.dispose();
   }
 });
+
+// La coronilla puede ser piel, un rizo, el ala de un sombrero o un casco
+// rígido. Medir la malla vestida después de aplicar todos los movimientos.
+function dressedBounds(group, inspect) {
+  const p = new THREE.Vector3(), bounds = new THREE.Box3();
+  group.updateMatrixWorld(true);
+  group.traverseVisible(mesh => {
+    if (!mesh.isMesh) return;
+    mesh.skeleton?.update();
+    const { index, attributes } = mesh.geometry;
+    const ids = index ? new Set(index.array) : Array.from({ length: attributes.position.count }, (_, i) => i);
+    for (const id of ids) {
+      bounds.expandByPoint(mesh.getVertexPosition(id, p).applyMatrix4(mesh.matrixWorld));
+      inspect?.(p);
+    }
+  });
+  return bounds;
+}
+
+test('al cruzar el dintel del cambuche caben el pelo, el casco y el sombrero sin encoger al personaje', async t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'loadAsync', async () => new THREE.Texture());
+  const realista = await createRealisticCharacter({}, { andar: 'trote', acabadoCivil: true, costalJugador: true });
+  const ligero = createCharacter();
+  t.after(() => { realista.dispose(); ligero.dispose(); });
+  for (const [character, look] of [
+    [realista, { sexo: 'hombre', edad: 'adulto', ropa: 'chaqueta', pelo: 'crespo', calzado: 'tenis-rotos', talla: { alto: 1.06, ancho: .94 } }],
+    [realista, { sexo: 'mujer', edad: 'mayor', ropa: 'blusa', cabeza: 'boina', calzado: 'tenis', talla: { alto: .94, ancho: 1.1 } }],
+    [realista, { sexo: 'hombre', edad: 'joven', ropa: 'buzo', calzado: 'botas', accesorios: [{ id: 'casco' }], talla: { alto: 1.06, ancho: 1.1 } }],
+    [ligero, { cabeza: 'nada', pelo: 'crespo', estatura: 1.08 }],
+    [ligero, { cabeza: 'sombrero', estatura: 1.08 }],
+    [ligero, { cabeza: 'gorra-atras', estatura: .92 }]
+  ]) {
+    const light = character === ligero;
+    await character.setLook(light ? { v: 2, ...look } : { real: look });
+    if (light) character.group.scale.multiplyScalar(CHARACTER_SCALE);
+    const scale = character.group.scale.clone(), root = new THREE.Group();
+    root.position.set(8, .24, -2);
+    root.rotation.set(0, .78, 0, 'YXZ');
+    root.add(character.group);
+    const head = light ? character.ragdollRig.head : joint(character.group, 'Head');
+    const hips = light ? character.ragdollRig.hips : joint(character.group, 'Hips');
+    const motion = { movement: { grounded: true }, load: 1 };
+    const advance = options => {
+      for (let frame = 0; frame < 30; frame++) character.update(1 / 60, { ...motion, ...options });
+    };
+    const height = () => hips.getWorldPosition(new THREE.Vector3()).y;
+    advance({});
+    const standing = height();
+    for (const espacioLibre of [2.05, 1.62, 1.37, 1.2, 1.48]) for (const speed of [0, 1.1]) {
+      root.rotation.z = speed ? -.064 : 0;
+      root.rotation.x = speed ? .038 : 0;
+      advance({ speed, espacioLibre });
+      const { min, max } = dressedBounds(root);
+      const name = JSON.stringify(look) + ' ' + espacioLibre + ' m';
+      assert.ok(max.y - root.position.y <= espacioLibre, name + ' sobresale ' + (max.y - root.position.y - espacioLibre));
+      if (espacioLibre <= 1.37) {
+        assert.ok(min.y >= root.position.y - .002 && min.y < root.position.y + .03, name + ' suelo ' + (min.y - root.position.y));
+        assert.ok(height() < standing - .09, name + ' flexiona ambas piernas');
+        const forward = new THREE.Vector3().setFromMatrixColumn(head.matrixWorld, 2).normalize();
+        assert.ok(forward.y > -.54 && forward.y < .15, name + ' mantiene la vista hacia delante');
+      }
+      assert.deepEqual(character.group.scale, scale);
+      assert.deepEqual(root.position.toArray(), [8, .24, -2]);
+    }
+    root.rotation.set(0, .78, 0, 'YXZ');
+    advance({ espacioLibre: Infinity });
+    assert.ok(Math.abs(height() - standing) < .035, 'se incorpora por completo');
+    root.remove(character.group);
+  }
+});
+
+test('los pasos agachados conservan el apoyo de cada pie al girar a 30, 60 y 120 Hz', async t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'loadAsync', async () => new THREE.Texture());
+  for (const light of [false, true]) {
+    const character = light ? createCharacter() : await createRealisticCharacter({}, { andar: 'trote', acabadoCivil: true });
+    t.after(() => character.dispose());
+    if (light) character.group.scale.setScalar(CHARACTER_SCALE);
+    const root = new THREE.Group(), scale = character.group.scale.z;
+    root.add(character.group);
+    const feet = ['LeftFoot', 'RightFoot'].map(name => light ? character.ragdollRig[name[0].toLowerCase() + name.slice(1)]
+      : joint(character.group, name));
+    for (const hz of [30, 60, 120]) {
+      const advance = () => {
+        root.rotation.y += .33 / hz;
+        root.translateZ(1.24 / hz);
+        character.update(1 / hz, { speed: 1.24 / scale, espacioLibre: 1.29, movement: { grounded: true } });
+      };
+      for (let i = 0; i < hz; i++) advance();
+      const last = feet.map(foot => foot.getWorldPosition(new THREE.Vector3()));
+      const planted = [0, 0], raised = [0, 0], p = new THREE.Vector3();
+      for (let i = 0; i < 2 * hz; i++) {
+        advance();
+        for (const side of [0, 1]) {
+          const old = last[side];
+          feet[side].getWorldPosition(p);
+          const distance = Math.hypot(p.x - old.x, p.z - old.z);
+          assert.ok(distance * hz < 7, 'el pie cambia de apoyo sin saltar entre cuadros');
+          if (distance < .0015) planted[side]++;
+          if (p.y > (light ? .09 : .14)) raised[side]++;
+          old.copy(p);
+        }
+      }
+      assert.ok(planted.every(n => n > .68 * hz), hz + ' Hz, apoyos ' + planted);
+      assert.ok(raised.every(n => n > .16 * hz), hz + ' Hz, pasos ' + raised);
+    }
+  }
+});
+
+test('el borde de cartón y el colchón del cambuche permiten apoyar los pies a distintas alturas con y sin techo', async t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'loadAsync', async () => new THREE.Texture());
+  for (const light of [false, true]) {
+    const character = light ? createCharacter() : await createRealisticCharacter({}, { andar: 'trote', acabadoCivil: true });
+    t.after(() => character.dispose());
+    if (light) character.group.scale.setScalar(CHARACTER_SCALE);
+    const root = new THREE.Group();
+    root.add(character.group);
+    root.rotation.y = Math.PI / 2;
+    for (const gap of [.08, .26, .35]) for (const espacioLibre of [1.25, Infinity]) {
+      root.position.set(11, .2 + gap / 2, -3);
+      const apoyoCambuche = (x, z) => z < -3 ? .2 + gap : .2;
+      for (let i = 0; i < 40; i++) character.update(1 / 60, { espacioLibre, movement: { grounded: true, apoyoCambuche } });
+      const lows = [Infinity, Infinity];
+      const bounds = dressedBounds(root, ({ x, y, z }) => {
+        const side = z < -3 ? 0 : 1;
+        lows[side] = Math.min(lows[side], y - apoyoCambuche(x, z));
+      });
+      assert.ok(lows.every(h => h >= -.002 && h < .017), 'separación de las suelas ' + lows);
+      assert.ok(bounds.max.y <= root.position.y + espacioLibre);
+      assert.equal(root.position.y, .2 + gap / 2);
+    }
+  }
+});
+
+test('los pasos agachados suben y bajan la cobija sin saltos en los tobillos ni inversión de rodillas', async t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'loadAsync', async () => new THREE.Texture());
+  for (const light of [false, true]) {
+    const character = light ? createCharacter({ v: 2, estatura: 1.08, cabeza: 'sombrero' })
+      : await createRealisticCharacter({}, { andar: 'trote', acabadoCivil: true });
+    t.after(() => character.dispose());
+    if (light) character.group.scale.multiplyScalar(CHARACTER_SCALE);
+    const root = new THREE.Group(), p = new THREE.Vector3();
+    root.add(character.group);
+    const joints = ['LeftFoot', 'RightFoot', 'LeftLeg', 'RightLeg'].map(name => light
+      ? character.ragdollRig[name[0].toLowerCase() + name.slice(1)] : joint(character.group, name));
+    for (const dir of [1, -1]) {
+      const apoyoCambuche = (x, z) => .35 * THREE.MathUtils.smoothstep(z * dir, -.02, .02);
+      const last = joints.map(() => new THREE.Vector3());
+      for (let i = -60; i <= 60; i++) {
+        root.position.z = i * 1.24 / 60;
+        root.position.y = .35 * THREE.MathUtils.smoothstep(root.position.z * dir, -.16, .16);
+        const espacioLibre = Math.max(1.2, 1.51 - root.position.y);
+        character.update(1 / 60, { speed: 1.24 / character.group.scale.z, espacioLibre, movement: { grounded: true, apoyoCambuche } });
+        joints.forEach((joint, index) => {
+          joint.getWorldPosition(p);
+          if (i > -36) {
+            const distance = p.distanceTo(last[index]);
+            assert.ok(distance < (index < 2 ? .125 : .2), 'salto a 60 Hz de ' + distance + ' m en ' + index);
+          }
+          last[index].copy(p);
+        });
+        if (!(i % 20)) assert.ok(dressedBounds(root).max.y <= root.position.y + espacioLibre);
+      }
+    }
+  }
+});

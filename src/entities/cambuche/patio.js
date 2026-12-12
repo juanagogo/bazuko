@@ -3,8 +3,10 @@
 // tendida, lo reciclado), las capas del techo sobre el modelo (zinc, polisombra, llanta y piedras)
 // y la luz cálida de la noche. Medidas en metros del mundo, con el cambuche en el origen y la entrada en +Z.
 import * as THREE from 'three';
+import { RINCON } from '../../data/cambuche.js';
 import { Maqueta, PALETA as P } from './maqueta.js';
-import { acostado, cortina } from './piezas.js';
+import { acostado } from './piezas.js';
+import { MaquetaConCortina } from './cortina.js';
 
 /** Con cuántas piezas armadas aparece cada parte del patio: se va poblando a medida que se arma. */
 export const PATIO = Object.freeze({ rincon: 1, tendedero: 2, reciclaje: 4 });
@@ -19,12 +21,13 @@ export function rincon() {
     g.caja(.02, .05, .32, P.guacal, { en: [-.215, y, 0] }); g.caja(.02, .05, .32, P.guacal, { en: [.215, y, 0] });
   }
   for (let i = 0; i < 4; i++) g.caja(.085, .02, .34, P.guacal, { en: [-.165 + i * .11, .3, 0], tono: .12 });
-  m.suma(g, [.3, 0, 1.82], .35);
+  const { guacal, balde } = RINCON;
+  m.suma(g, [guacal.x, 0, guacal.z], guacal.giro);
   // Balde de pintura con agua.
-  m.cilindro(.115, .26, P.balde, { lados: 8, en: [.9, 0, 2.06], radioArriba: .14, tono: .05 });
-  m.cilindro(.125, .01, '#39485a', { lados: 8, en: [.9, .22, 2.06], tono: .03 });
-  m.cilindro(.147, .02, P.balde, { lados: 8, en: [.9, .25, 2.06], tono: .04 });
-  m.pon(new THREE.TorusGeometry(.14, .008, 3, 6, Math.PI), P.lata, { en: [.9, .26, 2.06], giro: [.9, .4, 0, 'YXZ'] });
+  m.cilindro(.115, .26, P.balde, { lados: 8, en: [balde.x, 0, balde.z], radioArriba: .14, tono: .05 });
+  m.cilindro(.125, .01, '#39485a', { lados: 8, en: [balde.x, .22, balde.z], tono: .03 });
+  m.cilindro(.147, .02, P.balde, { lados: 8, en: [balde.x, .25, balde.z], tono: .04 });
+  m.pon(new THREE.TorusGeometry(.14, .008, 3, 6, Math.PI), P.lata, { en: [balde.x, .26, balde.z], giro: [.9, .4, 0, 'YXZ'] });
   return m;
 }
 
@@ -86,7 +89,7 @@ export function alturasDelModelo(model, group, celda = .25) {
  * aparte, en `letreros.js`).
  */
 export function cubierta(alturas) {
-  const m = new Maqueta(101);
+  const m = new MaquetaConCortina(101);
   const techo = (x, z) => alturas(x, z, .14);
   const orilla = (u, v) => Math.min(u, 1 - u, v, 1 - v) < .001 ? .62 : 1;
   // Teja de zinc: rígida, así que va en un plano que libra todo lo que tiene debajo. Vieja: óxido en bandas y
@@ -130,7 +133,13 @@ export function cubierta(alturas) {
     for (const d of [-.36, .36]) m.palo([TABLA.en[0] + d, 1.53, z1 - .02], [TABLA.en[0] + d, TABLA.en[1] + TABLA.alto / 2 - .02, TABLA.en[2]], .006, P.cuerda, 4);
   }
   // La cobija de cortina, recogida a la izquierda de la entrada.
-  cortina(m, .04, .9, .74, x => Math.min(Math.max(alturas(x, .5, .12), 1.3), 1.5), .1);
+  const dintel = x => Math.min(Math.max(alturas(x, .5, .12), 1.3), 1.5);
+  m.cortina(.04, .9, .74, dintel, .1, .105);
+  // Travesaño corto amarrado al palo que sube en diagonal por la lona.
+  const apoyo = [.025, dintel(.04), .74], punta = [.925, dintel(.9), .74];
+  m.amarre([.025, apoyo[1], .36], apoyo, .013, P.palo, 5);
+  m.amarre(apoyo, punta, .009, P.tablaClara, 5);
+  m.amarre(punta, [.94, 1.84, .42], .006, P.cuerda, 4);
   return m;
 }
 

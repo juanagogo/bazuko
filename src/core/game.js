@@ -125,6 +125,8 @@ import { streetWetness } from '../character/streetMaterials.js';
 import { createClothingMoisture } from '../character/clothingMoisture.js';
 import { ITEMS, COSTAL_BONUS, isForSale } from '../data/items.js';
 import { SLEEP } from '../data/cambuche.js';
+import { dentroDelCambuche } from '../entities/cambuche/vista.js';
+import { apoyoCambuche } from '../entities/cambuche/apoyo.js';
 import { cop } from '../utils/money.js';
 import { makeParkedMotos, MOTO_SIZE } from '../world/bogota/motos.js';
 import { prepararDetalleMotos } from '../world/bogota/detalleMotos.js';
@@ -446,6 +448,7 @@ export class Game {
     if (this.cambuche) this.cambuche.group.position.y = district?.getGroundHeightUnder?.(this.cambuche.group)
       ?? district?.getGroundHeight?.(this.cambuche.position.x, this.cambuche.position.z) ?? 0;
     this.cambuche?.refreshRainCover?.();
+    this.cambuche?.bindCollisions?.(this.collisions);
     // Calcular los límites después de preparar los modelos y sus piezas móviles.
     this._registerRenderGroups();
 
@@ -689,6 +692,7 @@ export class Game {
   seguirConCamara(dt, speed, isRunning, motion) {
     const foco = this.carjack?.posicionVisual ?? this.player.position;
     const manejo = this.carjack?.driving && !this.carjack.transition && !this.photoMode?.active ? this.carjack : null;
+    if (motion) motion.cambuche = !manejo && !this.carjack?.transition ? dentroDelCambuche(this.cambuche, foco) : 0;
     this.cameraRig.follow(foco, dt, this.collisions, speed, isRunning, motion, manejo);
     const available = hasCabin(manejo);
     if (available !== !!this._hadCabin) {
@@ -957,8 +961,10 @@ export class Game {
       ?? district.getGroundHeight?.(bedX, bedZ) ?? 0;
     this.cambuche.setBuilt(this.built);
     district.bindRainShelter?.(this.cambuche);
+    this.cambuche.bindCollisions(this.collisions);
     this.interaction.register(this.cambuche);
     this.dog = new Dog(this.sceneMgr.scene, new THREE.Vector3(bedX + 2, 0, bedZ + 3));
+    this.dog.cambuche = this.cambuche;
     this.dog.navigation = new CompanionNavigation(district, this.collisions);
     this.dog.resetNear(this.dog.position);
     this.interaction.register(this.dog);
@@ -1940,7 +1946,7 @@ export class Game {
     for (const b of this.bicycles) b.update(dt, this.player, this.audio);
     this.player.updateBicyclePose();
     for (const { car } of this.traffic?.vehicles ?? []) car.update(dt);
-    this.cambuche?.update(dt);
+    this.cambuche?.update(dt, this.player);
     this.dealer?.update(dt);
     if (this.dog) this.dog.cambucheCerca = !!this.built.base && this._nearCambuche(DOG_GUARD_RANGE);
     this.dog?.update(dt, this.player.position, this.pickups, this.world.active?.npcs ?? [],
@@ -2097,9 +2103,12 @@ export class Game {
     // De espaldas a una pared la cámara queda dentro del cuerpo y lo único que se vería es su interior.
     const insideBody = (camera !== this.cameraRig.camera || this.cameraRig.insideBody) && this.player.root.visible;
     if (insideBody) this.player.root.visible = false;
+    const vista = !insideBody && !this.photoMode?.active && !this.carjack?.car && this.cambuche?.vista;
     try {
+      if (vista) vista.enfocar(this.cambuche, camera, this.player);
       this.renderer.render(this.sceneMgr.scene, camera, this.player.root, [this.sceneMgr.sun], showSilhouette && !insideBody, mirrors);
     } finally {
+      if (vista) vista.cerrar();
       if (insideBody) this.player.root.visible = true;
     }
   }
@@ -2197,11 +2206,12 @@ export class Game {
 
   _updatePlayerMovement(dt) {
     const district = this.world.active;
-    this.player.update(dt, this.cameraRig.camera, this.collisions, (x, z, context) =>
-      district?.getPlayerGroundSurface?.(x, z, context)
+    this.player.update(dt, this.cameraRig.camera, this.collisions, (x, z, context) => {
+      const surface = district?.getPlayerGroundSurface?.(x, z, context)
         ?? district?.getMovementGroundHeight?.(x, z, context.from.y)
-        ?? district?.getGroundHeight?.(x, z) ?? 0,
-    district?.trafficPedestrians ?? district?.npcs ?? [], (x, z) => district?.getWaterInfo?.(x, z) ?? null);
+        ?? district?.getGroundHeight?.(x, z) ?? 0;
+      return this.player.ridingBike || this.player.hasCart ? surface : apoyoCambuche(this.cambuche, x, z, surface);
+    }, district?.trafficPedestrians ?? district?.npcs ?? [], (x, z) => district?.getWaterInfo?.(x, z) ?? null);
   }
 
   _registerRenderGroups() {

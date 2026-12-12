@@ -35,6 +35,8 @@ Los modelos de vehículos contienen las ruedas y carrocería en una misma malla;
 
 El cambuche también es una sola malla con mobiliario integrado. Como trae techo, paredes y colchón, se muestra solo con las cuatro piezas de la estructura armadas (base, techo, paredes y colchón, `STRUCTURE` en `Cambuche.js`); antes se ven las piezas ya construidas, cada una por separado, y el anillo que señala el lugar, así que cada mejora cambia lo que se ve. El fogón y la vela se muestran según lo construido. El refugio se ubica en X=112.98, Z=94.64. El inicio y la reaparición quedan delante, en X=112.98, Z=97.84, para evitar aparecer dentro del modelo. Los refugios decorativos de los NPC son otros: van armados a mano en `props.js` (`shack`), con su lona doble y sus tablas, y no usan este modelo.
 
+En el refugio del jugador, `armarInterior.js` clona la geometría del modelo antes de tensar la lona y despejar el paso junto al colchón. El GLB y las demás instancias conservan sus vértices originales. El personaje consulta la altura de la lona que tiene encima para agacharse. La cámara oculta solo la parte de la pared o del techo que tapa al jugador. Se conservan las colisiones y el abrigo de la cubierta.
+
 Los modelos se cargan durante la pantalla de carga, antes de calcular los límites usados para el descarte de objetos fuera de cámara y preparar los shaders.
 
 Cada entrada al juego comienza delante del cambuche, también al cargar una partida guardada. El inventario, las construcciones y los demás datos se restauran. Antes de construir la base, unos cartones dentro del anillo señalan el lugar de construcción; al armar la base, esos cartones se sustituyen por ella.

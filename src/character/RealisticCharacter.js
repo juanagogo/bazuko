@@ -33,6 +33,7 @@ import { addHatClip, hatEdgeProfile } from './hatFit.js';
 import { animationDamping, SecondaryMotion } from './SecondaryMotion.js';
 import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { ActionPose } from './ActionPose.js';
+import { LowCeilingPose } from './LowCeilingPose.js';
 import { buildCombatClips, CombatPose } from './CombatClips.js';
 import { createWeaponGrip } from './WeaponGrip.js';
 import { ConversationGaze } from './ConversationGaze.js';
@@ -611,6 +612,7 @@ export function writeMotion(inst, weights, state) {
 export function disposeRealisticInstance(instance) {
   if (!instance || instance.disposed) return;
   instance.driverPose?.leave();
+  instance.lowCeiling?.restore();
   instance.disposed = true;
   instance.weaponGrip?.restore();
   instance.groundContact?.restore();
@@ -830,7 +832,7 @@ export async function createRealisticCharacter(look = {}, {
       if (inst.cigarette) inst.cigarette.object.visible = false;
       if (inst.basucoProps) inst.basucoProps.pipe.object.visible = inst.basucoProps.lighter.object.visible = false;
     },
-    update(dt, { speed = 0, running = false, action = null, load = 0, dirt, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, startle = 0, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, speaking = false, bench = null, pedestrianMotion = null } = {}) {
+    update(dt, { speed = 0, running = false, action = null, load = 0, dirt, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, startle = 0, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, speaking = false, bench = null, pedestrianMotion = null, espacioLibre = Infinity } = {}) {
       if (!inst) return;
       if (Number.isFinite(dirt)) inst.hygieneDirt.value = THREE.MathUtils.clamp(dirt, 0, 1);
       const a = inst.actions;
@@ -848,6 +850,9 @@ export async function createRealisticCharacter(look = {}, {
       const gaitDt = pedestrian?.elapsed ?? dt;
       // En el aire la zancada no se pierde: saltar corriendo sigue en el paso (ver la fase más abajo).
       const gaitSpeed = movement.swimming ? 0 : pedestrian ? pedestrian.distance / (gaitDt * group.scale.z) : speed;
+      const ceiling = (Number.isFinite(espacioLibre) || movement.apoyoCambuche) && !detached && !bench && !ko && !koRising && !rising && action !== 'dormir'
+        ? (inst.lowCeiling ??= new LowCeilingPose(inst.actionPose, group, inst.bodySource, inst.real.calzado, inst.groundContact)).plan(espacioLibre, speed, dt)
+        : null;
       const handsBlocked = detached || movement.landing > 0 || action === 'recibirGolpe' || action === 'dormir';
       const pipeAllowed = !handsBlocked && !attack && action !== 'golpear' && speed < .15 && pipeT != null;
       const smokeAllowed = !handsBlocked && !attack && action !== 'golpear' && !pipeAllowed;
@@ -910,6 +915,7 @@ export async function createRealisticCharacter(look = {}, {
           ? (gaitSpeed < .15 ? 0 : 1 / THREE.MathUtils.lerp(locomotion.walkDuration, locomotion.runDuration ?? locomotion.walkDuration, inst.runShare))
           : trot ? stageRate(gaitSpeed, locomotion, trot, inst.runShare) : locomotionRate(gaitSpeed, locomotion, inst.runShare);
         if (streetPose?.shorten > .002 && walking) rate /= 1 - streetPose.shorten;
+        if (ceiling && rate > 0 && walking) rate = gaitSpeed / ceiling.shorter(gaitSpeed / rate);
         if (streetPose?.sideRate && pedestrianMotion.elapsed > 0) {
           if (streetPose.lead && weights[LOCOMOTION] < .08) inst.phase = streetPose.lead > 0 ? .5 : 0;
           if (walking) {
@@ -948,6 +954,7 @@ export async function createRealisticCharacter(look = {}, {
       }
       // Las capas se retiran en orden inverso al de composición; ningún frame deja
       // offsets sobre la base que evaluará el mezclador o leerá un futuro ragdoll.
+      inst.lowCeiling?.restore();
       inst.conversationGaze?.restore();
       inst.cane?.restore();
       inst.bicyclePose?.restore();
@@ -1021,6 +1028,8 @@ export async function createRealisticCharacter(look = {}, {
         carryLoad = load;
         inst.carrySack.update(dt, carryLoad);
       }
+      ceiling?.apply(inst.phase, !freeToWalk || smoke || pipeAllowed || movement.reply?.hand,
+        stepSupport || movement.landing, movement.apoyoCambuche, inst.carrySack?.mesh);
       if (inst.cane) {
         const handFree = !handsBlocked && !poseAction && !attack && !point
           && (!stance || stance.startsWith('mirar-') || stance === 'cambiar-peso');

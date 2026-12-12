@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TILE_SIZE } from '../../utils/constants.js';
+import { RINCON } from '../../data/cambuche.js';
 import { streetWetness } from '../../character/streetMaterials.js';
 import { inLakeTerrain, lakeRadius, onLakeBridge } from './LakePark.js';
 import { onCalle72Landing } from './Calle72Landing.js';
@@ -10,8 +11,10 @@ import { pradoAtlas } from './PradoAtlas.js';
 const T = TILE_SIZE, ROW = 7, HIGH = 11, LOW = 7;
 // Medio ancho de hoja, inclinación, viento y flexión al pisar, en metros.
 const MARGIN = .34;
-// El rincón más alejado del patio con todas las mejoras alcanza 3,10 m.
-const PATIO = 3.12;
+// Conserva el claro del tendedero y cuenta la semidiagonal del guacal
+// y el borde del balde incluso si cambia el ángulo de la entrada.
+const PATIO = Math.max(3.12, Math.hypot(RINCON.guacal.x, RINCON.guacal.z) + .29,
+  Math.hypot(RINCON.balde.x, RINCON.balde.z) + .15);
 const MAX_SIDE = 2 * Math.ceil((HIGH + T / 2) / T) + 1;
 const CAPACITY = MAX_SIDE * MAX_SIDE * ROW * ROW + 512;
 

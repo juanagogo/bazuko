@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PALETTES, DEFAULT_LOOK, normalizeLook } from './look.js';
 import { animationDamping } from './SecondaryMotion.js';
 import { ActionPose } from './ActionPose.js';
+import { LowCeilingPose } from './LowCeilingPose.js';
 import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { BicyclePose } from './bicyclePose.js';
 import { BancaProcedural } from './bancaProcedural.js';
@@ -413,6 +414,7 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
   }
   const bicyclePose = new BicyclePose(actionPose, { hands });
   const benchPose = new BancaProcedural(bicyclePose, slots);
+  let lowCeiling;
   bicyclePose.wideBrim = look.cabeza === 'sombrero';
   let weapon = null, weaponId = null, disposed = false;
   function setWeapon(id) {
@@ -465,7 +467,7 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
     basucoProps = { pipe, lighter };
   }
 
-  function update(dt, { speed = 0, running = false, action = null, t, stance = null, bench = null, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, combatGuard = false, troncoDirigido = false, smoke = null, basuco: pipeT = null, point = 0 } = {}) {
+  function update(dt, { speed = 0, running = false, action = null, t, stance = null, bench = null, load = 0, dirt = 0, wet = 0, look: lookAt = 0, movement = {}, actionProgress, attack = null, combatGuard = false, troncoDirigido = false, smoke = null, basuco: pipeT = null, point = 0, espacioLibre = Infinity } = {}) {
     if (disposed) return;
     dt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
     speed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
@@ -480,6 +482,7 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
     const seated = stance === 'banca' && bench?.player && (bench.rise ?? 0) < 1 &&
       speed < .15 && !action && !handsBlocked && !attack && !combatGuard;
     bicyclePose.restore();
+    lowCeiling?.restore();
     benchPose.restore(seated);
     actionPose.restore();
     const pipeAllowed = !handsBlocked && !attack && action !== 'golpear' && speed < .15 && pipeT != null;
@@ -495,6 +498,9 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
     // En el aire sigue el paso; la fase se estira hasta la próxima pisada (como en el modelo completo).
     const airborne = movement.grounded === false && !movement.swimming;
     const gaitSpeed = movement.swimming ? 0 : speed;
+    const ceiling = (Number.isFinite(espacioLibre) || movement.apoyoCambuche) && !detached && !seated && action !== 'dormir'
+      ? (lowCeiling ??= new LowCeilingPose(actionPose, root, null, look.zapatos)).plan(espacioLibre, speed, dt)
+      : null;
     let stepFoot = 0;
     const target = { lean: 0, twist: 0, sway: 0, armLx: 0, armRx: 0, armLz: 0.12, armRz: -0.12, elbL: -0.2, elbR: -0.2, legL: 0, legR: 0, kneeL: 0, kneeR: 0, bob: 0, crouch: 0, lie: 0, headX: 0, headY: lookAt };
     const amp = Math.min(1, gaitSpeed / 3) * (running ? 1 : .78);
@@ -502,7 +508,7 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
       // La fase sigue la distancia, no el reloj: al frenar el pie no sigue dando pasos.
       // Una vuelta contiene dos apoyos; el corredor usa una zancada más larga.
       const stride = lerp(2.1, 3.4, Math.min(1, Math.max(0, (gaitSpeed - 3) / 3)));
-      let step = dt * gaitSpeed / stride * Math.PI * 2;
+      let step = dt * gaitSpeed / (ceiling ? ceiling.shorter(stride) : stride) * Math.PI * 2;
       const toGround = movement.timeToGround;
       if (airborne && toGround > 0 && Number.isFinite(toGround)) {
         // Cada pie llega adelante en π/2 (el derecho) y 3π/2 (el izquierdo): la pisada siguiente coincide
@@ -729,6 +735,8 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
 
     carryLoad = load;
     sack.update(dt, carryLoad);
+    ceiling?.apply((phase / (Math.PI * 2) + .25) % 1, action || attack || combatGuard || smoke || pipeAllowed || point || reply?.hand,
+      stepSupport || movement.landing, movement.apoyoCambuche, sack.mesh);
     const humedad = clothingMoisture?.wetness ?? wet;
     M.top.color.set(PALETTES.ropa[look.arribaColor]).multiplyScalar(1 - dirt * .35 - humedad * .15);
     if (bajos) {
@@ -778,6 +786,8 @@ export function createCharacter(initial = DEFAULT_LOOK, clothingMoisture = null)
     /** Cuánto baja la cadera visible respecto a la raíz por el salto (m) */
     get jumpHipDrop() { return actionPose.jumpHipDrop; },
     setLook(l) {
+      lowCeiling?.restore();
+      lowCeiling = null;
       // El calzado nuevo se construye alrededor del tobillo de pie.
       if (benchPose.active) {
         bicyclePose.restore();

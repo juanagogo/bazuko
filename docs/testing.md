@@ -340,6 +340,17 @@ Usa el mismo encuadre y hora en ambas capturas. En La Candelaria, la calle de es
 node --experimental-test-module-mocks --test --test-concurrency=1 tests/{agua-llantas,salpicaduras-llantas,salpicadura-jugador,npc-salpicadura,clothing-moisture,exposicion-lluvia,cubiertas-lluvia,pedalera}.test.js
 ```
 
+## Entrar al cambuche
+
+1. Construye la base, añade el techo, prueba con paredes y termina con el colchón. Llega desde el frente derecho, entre los postes. Entra con `W` y sal con `S`. Repite corriendo con `Shift` y cambia de modelo con `K`.
+2. Comprueba que el paso se acorta antes del alero. Bajo la lona, intenta saltar y gira la cámara una vuelta completa. Deben verse el personaje, la cobija y el cartón. El techo sigue protegiendo de la lluvia al girar.
+3. Hazte amigo de El Chato. Déjalo llegar al patio mientras estás dentro. Comprueba que `E` sigue mostrando **Mi cambuche** y que el perro te sigue al alejarte. La prueba en navegador usa el reloj del juego y teclado real durante ambos recorridos.
+
+```sh
+node --experimental-test-module-mocks --test --test-concurrency=1 tests/{cambuche-apoyo,cambuche-galibo,cambuche-interior,cambuche-obstaculos,cortina-cambuche,entrada-cambuche,dog-cambuche,prado-cercano}.test.js
+npx playwright test chato.spec.js --workers=1
+```
+
 ## Comedor y taller
 
 Para probar las dos paradas en escritorio, ejecuta las pruebas en serie desde la raíz del proyecto.

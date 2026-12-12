@@ -37,9 +37,9 @@ async function calle(t, { hz = 60, lejos = false, alVolante = false, paraguas = 
   const player = { position: new Vector3(lejos ? 0 : 8, 0, 4) };
   const car = { position: player.position, group: new Group(), length: 4.3, width: 1.8 };
   const game = { world: { active: district }, player, collisions, aguaLlantas: agua, carjack: alVolante ? { car, speed: 15 } : null };
-  const step = () => {
+  const step = (ctx = {}) => {
     minds.beginFrame(dt, player.position, game.traffic?.vehicles, game.carjack);
-    for (const n of district.npcs) n.update(dt, { player: player.position, isRaining: paraguas });
+    for (const n of district.npcs) n.update(dt, { player: player.position, isRaining: paraguas, ...ctx });
     agua.update(dt, game);
     return npc.character.pose;
   };
@@ -53,6 +53,7 @@ for (const hz of [30, 120]) test(`la salpicadura llega al caminante y le deja se
   const { npc, minds, step, spray, dt, e } = await calle(t, { hz, lejos, alVolante: !lejos });
   const at = npc.position.clone(), route = npc.route, health = npc.health, arrival = 1.6 / perfilSalpicadura(.62).lateral;
   const random = () => assert.fail('el gesto y la frase no sortean nada');
+  const splashes = t.mock.method(npc.clothingMoisture, 'splash');
   t.mock.method(Math, 'random', random);
   t.mock.method(npc.mind, 'random', random);
   t.mock.method(e, 'random', random);
@@ -65,7 +66,10 @@ for (const hz of [30, 120]) test(`la salpicadura llega al caminante y le deja se
     assert.equal(npc.target, route[0]);
     assert.ok(npc.moving && Math.abs(npc.position.x - at.x - elapsed * 1.2) < 1e-6);
     assert.equal(npc.position.z, at.z);
-    if (elapsed < arrival) assert.equal(npc._bubbleEl, null);
+    if (elapsed < arrival) {
+      assert.equal(npc._bubbleEl, null);
+      assert.equal(npc.clothingMoisture.damp, false);
+    }
     if (!said && npc._bubbleEl) {
       assert.ok(elapsed >= arrival && elapsed < arrival + dt);
       assert.match(npc._bubbleEl.textContent, /sopa|baño|mojé/);
@@ -76,6 +80,10 @@ for (const hz of [30, 120]) test(`la salpicadura llega al caminante y le deja se
     if (pose.speaking && pose.conversationEye?.z === 4.4) looked = true;
   }
   assert.ok(startled && looked && said);
+  assert.equal(splashes.mock.callCount(), 2, 'cada eje moja una vez');
+  assert.ok(npc.clothingMoisture.splashUniform.value.x > 0);
+  assert.equal(npc.clothingMoisture.splashUniform.value.y, 0);
+  assert.equal(npc.clothingMoisture.wetness, 0);
   assert.equal(npc._bubbleEl, null);
   assert.equal(e.target(), null);
   assert.equal(e.lastHello, -Infinity);
@@ -141,6 +149,74 @@ test('ni el otro costado, ni una pared, ni el puente ni el chorro corto alcanzan
   for (let i = 0; i < 60; i++) step();
   assert.equal(e.lastSplash, -Infinity);
   assert.equal(npc._bubbleEl, null);
+  assert.equal(npc.clothingMoisture.damp, false);
+});
+
+test('al pasar junto a dos personas, una sola recibe el agua aunque esté ocupada', async t => {
+  const { npc, game, district, minds, spray, dt, e } = await calle(t);
+  const other = new Npc(new Scene(), npc.position.clone().add(new Vector3(0, 0, .65)), {
+    arquetipo: 'estudiante', personRandom: seededRandom(64), facing: Math.PI / 2
+  });
+  t.after(() => other.dispose());
+  await other.ready;
+  other.navigation = npc.navigation;
+  other.moving = true;
+  district.npcs.unshift(other);
+  minds.beginFrame(dt, game.player.position);
+  npc.say('Buenas tardes');
+  spray();
+  // El paso abarca la llegada a ambas personas. La más cercana está ocupada.
+  game.aguaLlantas.update(.52, game);
+  assert.equal(game.aguaLlantas.enVuelo.length, 0);
+  assert.ok(npc.clothingMoisture.splashUniform.value.x > 0);
+  assert.equal(other.clothingMoisture.damp, false);
+  assert.equal(e.lastSplash, -Infinity);
+  assert.equal(other.mind.encounter.lastSplash, -Infinity);
+});
+
+test('el paraguas protege la camisa y cada rueda puede mojar una pierna sin cortar el paso', async t => {
+  const { npc, game, district, step, spray, e } = await calle(t, { paraguas: true });
+  const clothes = npc.clothingMoisture, legs = clothes.splashUniform.value;
+  district.coversRainAt = () => assert.fail('ya está protegido por el paraguas');
+  npc.say('¡Buenas!', 2);
+  spray();
+  for (let i = 0; i < 27; i++) step();
+  assert.ok(legs.x > 0 && legs.y === 0);
+  game.aguaLlantas.lanzar(null, npc.position.x, 0, 7.6, .62, 0, -1, -1);
+  for (let i = 0; i < 27; i++) step();
+  assert.ok(legs.x > 0 && legs.y > legs.x);
+  assert.equal(clothes.wetness, 0);
+  assert.equal(e.lastSplash, -Infinity);
+  assert.ok(npc.moving && npc.umbrellaOpen);
+  assert.equal(npc._bubbleEl.textContent, '¡Buenas!');
+});
+
+test('la ropa se moja fuera de cámara y se seca al entrar bajo el tablero aunque siga lloviendo', async t => {
+  const { npc, district, step } = await calle(t);
+  const clothes = npc.clothingMoisture;
+  const update = t.mock.method(clothes, 'update');
+  let covered = false;
+  district.coversRainAt = t.mock.fn((x, z, y) => {
+    assert.equal(y, .12);
+    assert.equal(z, 6);
+    return covered;
+  });
+  step();
+  assert.equal(update.mock.callCount(), 0);
+  assert.equal(district.coversRainAt.mock.callCount(), 0);
+  const rainy = { isRaining: true, rain: .6, frustum: { intersectsSphere: () => false } };
+  for (let i = 0; i < 60; i++) step(rainy);
+  assert.equal(npc.root.visible, false);
+  assert.equal(update.mock.callCount(), 60);
+  const wet = clothes.wetness;
+  assert.ok(wet > .09 && wet < .1, wet);
+  covered = true;
+  for (let i = 0; i < 60; i++) step(rainy);
+  assert.ok(clothes.wetness < wet && clothes.wetness > .95 * wet);
+  const before = clothes.wetness;
+  step();
+  assert.ok(clothes.wetness < before);
+  assert.equal(district.coversRainAt.mock.callCount(), 120);
 });
 
 test('respeta charla, avisos, acciones y cruces al llegar el agua, sin gastar el gesto', async t => {

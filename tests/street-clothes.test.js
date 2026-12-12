@@ -10,6 +10,8 @@ import { GARMENTS, streetMaterialSeed, streetWetness } from '../src/character/st
 import { createClothingMoisture } from '../src/character/clothingMoisture.js';
 import { STREET_CANE_GRIP, STREET_CANE_LENGTH } from '../src/character/streetCane.js';
 import { DEFAULT_LOOK, PALETTES } from '../src/character/look.js';
+import { Npc } from '../src/entities/Npc.js';
+import { seededRandom } from '../src/entities/npc/mind.js';
 import { Player } from '../src/entities/Player.js';
 import { nightEffects } from '../src/systems/Shelter.js';
 import { ARCHETYPES, personLook } from '../src/character/archetypes.js';
@@ -551,6 +553,58 @@ function checkSplashSides(player, kind, clothes) {
   }
   assert.equal(legs.size, 2, kind);
 }
+
+test('dos obreros con la misma ropa conservan su propia humedad y el lado del salpique al cambiar de detalle', async t => {
+  const scene = new THREE.Scene(), weather = streetWetness.value;
+  const spawn = () => new Npc(scene, new THREE.Vector3(), {
+    arquetipo: 'obrero', sexo: 'hombre', personRandom: seededRandom(3), facing: Math.PI / 2
+  });
+  const first = spawn(), other = spawn();
+  t.after(() => { first.dispose(); other.dispose(); streetWetness.value = weather; });
+  await first.ready;
+  const clothes = first.clothingMoisture;
+  const look = structuredClone(first.look);
+  first.person.paraguas = null;
+  first.wait = 0;
+  first._updateConduct(4, { isRaining: true, rain: .7 });
+  first.reactToSplash(0, -1, .64);
+  first.root.rotation.y = -Math.PI / 2;
+  assert.ok(clothes.wetness > .3 && clothes.wetness < .5);
+  assert.deepEqual(clothes.splashUniform.value.toArray(), [.8, 0]);
+  // El modelo completo se carga cuando la ropa ya está mojada.
+  await first.preload();
+  await other.preload();
+  streetWetness.value = 1;
+  assert.deepEqual(first.look, look);
+  assert.deepEqual(first.look, other.look);
+  assert.notEqual(clothes, other.clothingMoisture);
+  let previous = .8;
+  for (const model of ['fullChar', 'lodChar']) {
+    first._updateDetail(model === 'fullChar' ? 3 : 14);
+    assert.equal(first.character, first[model]);
+    for (const kind of ['fabric', 'shoes']) {
+      checkSplashSides(first.character, kind, clothes);
+      const [a, b] = [first, other].map(n => meshesOf(n[model], kind)[0]);
+      assert.equal(a.geometry.attributes.position, b.geometry.attributes.position);
+      assert.equal(a.material.map, b.material.map);
+      assert.notEqual(a.material, b.material);
+      assert.equal(a.material.customProgramCacheKey(), b.material.customProgramCacheKey());
+      const wet = compiled(a.material), dry = compiled(b.material);
+      assert.equal(wet.fragmentShader, dry.fragmentShader);
+      assert.equal(wet.uniforms.uStreetWet.value, clothes.wetness);
+      assert.equal(wet.uniforms.uStreetSplash.value.x, previous);
+      assert.equal(dry.uniforms.uStreetWet.value, 0);
+      assert.equal(dry.uniforms.uStreetSplash.value.lengthSq(), 0);
+      const version = a.material.version;
+      first._updateConduct(.5, {});
+      assert.equal(a.material.version, version);
+      assert.ok(wet.uniforms.uStreetSplash.value.x < previous);
+      previous = wet.uniforms.uStreetSplash.value.x;
+      assert.equal(wet.uniforms.uStreetSplash.value.y, 0);
+      assert.equal(streetWetness.value, 1);
+    }
+  }
+});
 
 test('la misma prenda puede estar mojada en el jugador, seca en el creador y bajo la lluvia en la calle', async () => {
   const weather = streetWetness.value;

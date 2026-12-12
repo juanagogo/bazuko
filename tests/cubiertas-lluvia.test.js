@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -9,18 +8,9 @@ import { buildShopGeometry } from '../src/entities/shopModel.js';
 import { SellPoint } from '../src/entities/SellPoint.js';
 import { buildRainCover } from '../src/world/RainCover.js';
 import { rng } from '../src/world/bogota/textures.js';
+import { modeloDelCambuche } from './helpers/modelo-cambuche.js';
 
 const { Bogota, CollisionSystem } = await import('./helpers/traffic-world.js');
-
-// Se carga la geometría de la partida con el lector real, sin descodificar imágenes en Node.
-async function modeloDelCambuche() {
-  const bytes = await readFile(new URL('../public/models/cambuche.opt.glb', import.meta.url));
-  const loader = new GLTFLoader().register(() => ({
-    name: 'materialPlano',
-    loadMaterial: async () => new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
-  }));
-  return loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
-}
 
 test('quitar una lona conserva las otras capas y el alto original del tablero', () => {
   const slab = new THREE.Mesh(new THREE.BoxGeometry(6, .2, 6), new THREE.MeshBasicMaterial());
@@ -149,8 +139,16 @@ test('cobertura de lluvia en las calles de Bogotá y al construir', async t => {
       assert.equal(rain.heightAt(x, z), null);
       home.setBuilt({ base: true, techo: true });
       check(x, z, y, true);
-      check(x, z, y + .1, false);
-      check(x, z + .48, y, false); // lona demasiado baja para la cabeza
+      // Medir la separación de la cabeza a la pieza que quedó tras
+      // levantar el lado de la cama y dejar la caída sobre la puerta.
+      const altura = new THREE.Raycaster(new THREE.Vector3(x, y + 3, z), new THREE.Vector3(0, -1, 0))
+        .intersectObject(home.pieces.techo)[0].point.y;
+      const arriba = altura - 1.6 + .05;
+      check(x, z, arriba, false);
+      const esquina = home.group.localToWorld(new THREE.Vector3(1.42, .085, .84));
+      check(esquina.x, esquina.z, esquina.y, false);
+      const agachado = home.espacioLibre(esquina.x, esquina.y, esquina.z);
+      assert.equal(city.coversRainAt(esquina.x, esquina.z, esquina.y, agachado), true);
       check(x, z + 3.2, y, false);
       const version = texture.version;
       home.setBuilt({ base: true, techo: true, paredes: true, cama: true, vela: true });
@@ -158,10 +156,10 @@ test('cobertura de lluvia en las calles de Bogotá y al construir', async t => {
       assert.equal(texture.version, version, 'la vela, el colchón y las paredes no cambian el techo');
       home.position.y += .2;
       home.refreshRainCover();
-      check(x, z, y + .1, true);
+      check(x, z, arriba, true);
       home.position.y = y;
       home.refreshRainCover();
-      check(x, z, y + .1, false);
+      check(x, z, arriba, false);
       assert.equal(spy.mock.callCount(), 0);
     } finally { spy.mock.restore(); }
   });

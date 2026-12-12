@@ -1,6 +1,11 @@
 // src/data/cambuche.js
-// Piezas del cambuche (refugio). Se arman en orden: primero la base.
+// Coordenadas locales del patio, en metros. La entrada da hacia +Z.
+export const RINCON = Object.freeze({
+  guacal: { x: 2.14, z: 2.02, giro: -.36 },
+  balde: { x: 1.56, z: 2.08 }
+});
 
+// Piezas del cambuche (refugio). Se arman en orden: primero la base.
 export const CAMBUCHE = [
   {
     id: 'base', name: 'Base de cartón', icon: 'package', req: { carton: 8 },

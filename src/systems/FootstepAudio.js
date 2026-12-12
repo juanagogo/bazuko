@@ -114,7 +114,7 @@ export class FootstepAudio {
     const pos = puddles && !landing && player.position ? support(player, puddles) : player?.position;
     groundType ??= terrain(city, pos, raised);
     const surface = GROUND[groundType] ?? GROUND.sidewalk;
-    const cubierta = wet && pos && bajoCubierta(city, pos);
+    const cubierta = wet && pos && bajoCubierta(city, pos, player?.movement?.espacioLibre);
     const puddle = wet && puddles && pos && (!cubierta || puddles.material?.visible)
       && puddles.surfaceAt?.(pos.x, pos.y, pos.z);
     if (cubierta && !puddle) wet = 0;

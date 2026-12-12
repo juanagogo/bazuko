@@ -10,6 +10,7 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 ## Características
 
+- Entra al [cambuche](docs/choques-peleas-peatones.md#escampar-en-casa) caminando. El personaje se agacha bajo la lona y El Chato busca dónde echarse junto a la entrada.
 - Cuando una rueda pisa un [charco junto al andén](docs/choques-peleas-peatones.md#salpicaduras-en-la-candelaria), el agua puede alcanzarte a ti o a un vecino. Busca un [techo para escampar](docs/clima.md#dónde-escampar) y deja que la ropa se seque.
 - Entra al carro con `Y` y cambia a la cabina con `V`. Las gotas y las plumillas siguen la lluvia. Mira el cruce en los espejos o mantén `Shift` para ver la calle detrás de ti. El [GPS](docs/gps-en-carro.md) te da una ruta para conducir y otra para llegar a pie desde donde te bajas.
 - Los vecinos comparten las bancas del parque. Si El Chato te acompaña, busca un sitio a tu lado y se echa mientras recuperas fuerzas. [Descanso en el parque](docs/choques-peleas-peatones.md#descansar-en-el-parque).
@@ -21,7 +22,6 @@ Este proyecto es un fork de [juanagogo/bazuko](https://github.com/juanagogo/bazu
 
 - Carreta de reciclaje con madera envejecida, llantas de caucho y carga detallada, conservando su manejo. [Comparación visual](docs/carreta-visual.md).
 
-- Integración experimental en `pruebas-integracion`: carriles rojos con SOLO BUS, estación, semáforos que regulan el tráfico, inventario por casillas y modelos de bolsas, canecas, lámparas, carros, taxi, TransMilenio y cambuche del fork de [mreyeswilson](https://github.com/mreyeswilson/bazuko). [Detalles de integración y procedencia](docs/modelos-importados.md).
 - Identidad de cartón y marcador: letra propia, dibujos de la misma mano, HUD por zonas, inventario y fabricación coherentes, carga impresa en una tinta y creador adaptable. [Sistema visual](docs/identidad-visual.md).
 
 - Diez tipos de vehículo de los que más se ven en Colombia, sin marcas ni logos: citadino, sedán familiar, hatchback, sedán bajo, camioneta, pick-up, caja de los 70, sedán de los 90, furgoneta y buseta, más motos parqueadas contra el andén. Ruedas con dirección, stops y direccionales, limpiaparabrisas con lluvia. [Vehículos y comprobación](docs/vehiculos-bogota.md).
@@ -400,7 +400,7 @@ La Caracas alterna edificios de dos a seis pisos y tiene una pasarela en Z 8, co
 
 La Torre Colpatria estilizada mide 112 metros de alto y tiene una planta de 24 × 26 metros en X 81, Z 168. La acompaña un anexo gris de 22 metros de alto, con columnas y locales. Sus franjas amarillas, azules y rojas se iluminan de noche sin añadir luces dinámicas. El viaducto rodea el conjunto y deja libres los edificios.
 
-Cada entrada a la partida comienza a las 22:00 y con llovizna, también al continuar un guardado. Se conserva el día y el progreso; después el reloj y el clima siguen sus ciclos normales.
+Al empezar una partida nueva amanece a las 6:00 con el cielo despejado. Al continuar vuelves al frente del cambuche con el día, la hora y el progreso que tenías guardados.
 
 ### Estación Portal del Centro
 

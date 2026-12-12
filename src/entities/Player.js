@@ -8,6 +8,7 @@ import {
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
 import { alResguardo, humedadAlPisar } from '../systems/ExposicionLluvia.js';
+import { EntradaCambuche } from './cambuche/entrada.js';
 import { advanceStride, groundStride, OnFootMotion, stopAtContact } from '../character/OnFootMotion.js';
 import { HitLean } from '../character/HitLean.js';
 import { StreetResponse } from '../character/StreetResponse.js';
@@ -59,6 +60,7 @@ export class Player {
     this.waterMovement = new WaterMovement();
     this.melee = new MeleeCombat();
     this.guardia = new Guardia();
+    this._entrada = new EntradaCambuche();
     this.isSwimming = false;
     this.inWater = false;
     this.waterDepth = 0;
@@ -735,6 +737,9 @@ export class Player {
   }
 
   resetGrounding() {
+    this._entrada.reset();
+    this.movement.espacioLibre = Infinity;
+    this.movement.apoyoCambuche = null;
     this._resetStride();
     this.guardia?.reset(this.movement);
     this._basket?.interrupt();
@@ -829,7 +834,8 @@ export class Player {
     // Recién salido de un borde todavía se puede saltar (coyote); un salto pedido justo antes de tocar el
     // suelo se recuerda y sale al apoyar (búfer). Un salto ya dado no deja coyote, y mientras algo impide
     // saltar (nadar, pegar, aturdido, la zorra, pedalear, buscar) no se guarda nada que salga después.
-    const jumpBlocked = this.isSwimming || this.melee.active || this.isStunned || this.hasCart || this.sorting || !!this.ridingBike;
+    const techoBajo = this._entrada.preparar(this);
+    const jumpBlocked = techoBajo || this.isSwimming || this.melee.active || this.isStunned || this.hasCart || this.sorting || !!this.ridingBike;
     this._coyote = jumpBlocked ? 0 : wasGrounded ? JUMP.coyoteTime : Math.max(0, this._coyote - dt);
     this._jumpBuffer = jumpBlocked ? 0 : Math.max(0, this._jumpBuffer - dt);
     const onFoot = this.isGrounded || this._coyote > 0;
@@ -861,7 +867,7 @@ export class Player {
     const { x = 0, z = 0 } = this.basuco && !this.basuco.stowed ? {} : (this.input?.axis ?? {});
     const stunned = this._impactTime > 0;
     const moving = !this._impactHeavy && (x !== 0 || z !== 0);
-    const running = Boolean(!this.guardia.active && this.input?.isRunning && moving);
+    let running = Boolean(!this.guardia.active && this.input?.isRunning && moving);
     let speed = running ? this.speedRun : this.speedWalk;
     if (this.ridingBike) {
       speed = running ? 13.5 : 8.5;
@@ -888,6 +894,10 @@ export class Player {
     // El teclado diagonal se limita a 1; un stick parcial conserva su intensidad.
     const inputStrength = Math.min(1, Math.hypot(x, z));
     if (moving) dir.normalize().multiplyScalar(inputStrength);
+    if (this._entrada.techo) {
+      speed = this._entrada.velocidad(this, dir, speed);
+      if (speed <= this.speedWalk) running = false;
+    }
     if (this.melee.active) {
       // Solo al insistir hacia delante entre dos puños que se enlazan se recupera
       // la marcha normal. La misma colisión del paso a pie conserva la separación.
@@ -962,6 +972,7 @@ export class Player {
     } else {
       this.position.add(delta);
     }
+    this._entrada.limitarPaso(this, before);
     const cart = this.hasCart && wasGrounded && !this.isSwimming && !stunned ? this.game?.cart : null;
     let vehicleYaw = null;
     if (cart?.isAttached || this.ridingBike?.limitPlayerMove) {
@@ -1247,6 +1258,7 @@ export class Player {
     m.overWater = airborne && water?.surfaceY > groundY && water.depth >= WATER_MOVEMENT.swimEnterDepth;
     m.landingTime = this.landingTime; m.landingImpact = this.landingImpact; m.landingSpeed = this.landingSpeed;
     m.footSupport = surface?.footSupport;
+    m.apoyoCambuche = surface?.apoyoCambuche;
     m.footSupportHeight = groundY;
     // Aturdido (un golpe, un carro) la pose suelta los pies clavados del aterrizaje.
     m.stunned = stunned;
@@ -1276,10 +1288,12 @@ export class Player {
     // El impacto se dibuja incluso cuando un cuadro largo alcanza a entrar en la recuperación.
     const ataqueVisible = hit && ataque ? { ...ataque, phase: 'active', t: 0, progress: 0 } : this.attack;
 
+    m.espacioLibre = this._entrada.postura(this, dt);
     // Animación del personaje (velocidad en metros del modelo, no del mundo)
     this.character.update(dt, {
       stance,
       style: this.bodyStyle,
+      espacioLibre: m.espacioLibre,
       speed: (stunned && !moving) || riding ? 0 : this.speed / this.modelScale,
       running: running && !riding,
       action: reacting ? 'recibirGolpe' : stunned || riding || this.isSwimming ? null

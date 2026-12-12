@@ -12,6 +12,13 @@ import { baseCarton, cartonesSueltos, materialCarton } from './cambuche/carton.j
 import * as piezas from './cambuche/piezas.js';
 import { PATIO, TABLA, alturasDelModelo, cubierta, reciclaje, rendijas, resplandor, rincon, tendedero } from './cambuche/patio.js';
 import { crearTinta, rotulos } from './cambuche/letreros.js';
+import { crearGalibo, espacioBajoTecho } from './cambuche/galibo.js';
+import { enlazarObstaculos } from './cambuche/obstaculos.js';
+import { actualizarCortina } from './cambuche/cortina.js';
+import { prefiereMovimientoReducido } from '../utils/movimientoReducido.js';
+import { VistaCambuche } from './cambuche/vista.js';
+import { armarInterior } from './cambuche/armarInterior.js';
+import { crearInterior } from './cambuche/interior.js';
 
 /** Las piezas que trae el modelo completo: con las cuatro armadas, el modelo las reemplaza. */
 export const STRUCTURE = ['base', 'techo', 'paredes', 'cama'];
@@ -43,6 +50,8 @@ export class Cambuche {
       depthWrite: false, toneMapped: false, fog: false, side: THREE.DoubleSide });
     this._luz.color.setScalar(0);
     this._tinta = crearTinta();
+    this.vista = new VistaCambuche();
+    for (const material of [this._tela, this._tinta.material, this._luz]) this.vista.preparar(material);
     const malla = (maqueta, sombra = true, material = this._material) => {
       const mesh = new THREE.Mesh(maqueta.geometria(), material);
       mesh.castShadow = sombra;
@@ -99,6 +108,7 @@ export class Cambuche {
     this.fireGlow = fireGlow();
     fogon.add(this.fireLight);
     fogon.position.set(1.0, 0, 1.3);
+    fogon.rotation.y = Math.PI / 2;
     pieces.fogon = fogon;
 
     // Vela y estampa en su cajón, con una matica al lado: adentro, a la vista desde la entrada
@@ -106,8 +116,7 @@ export class Cambuche {
     this.flame = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffc46b').multiplyScalar(5) }));
     this.flame.position.set(...piezas.LLAMA_VELA);
     vela.add(malla(piezas.vela(), false), this.flame);
-    vela.position.set(0.6, 0, 0.3);
-    vela.rotation.y = -0.12;
+    this.colocarVela(vela, false);
     pieces.vela = vela;
 
     Object.values(pieces).forEach((p) => {
@@ -142,6 +151,21 @@ export class Cambuche {
 
   get position() { return this.group.position; }
 
+  /** Altura útil sobre los pies en el mundo. El patio y la vista previa quedan fuera. */
+  espacioLibre(x, y, z) {
+    const dx = x - this.position.x, dz = z - this.position.z;
+    if (dx * dx + dz * dz > 3.2 ** 2 || this._disposed) return Infinity;
+    const terminado = !!this.model?.visible;
+    const techo = terminado ? this.model : this.pieces.techo.visible ? this.pieces.techo : null;
+    if (!techo) return Infinity;
+    if (this._techoGalibo !== techo) {
+      this._galibo = crearGalibo(this.group, techo, terminado ? this.encima : null);
+      this._techoGalibo = techo;
+    }
+    const c = Math.cos(this.group.rotation.y), s = Math.sin(this.group.rotation.y);
+    return espacioBajoTecho(this._galibo, c * dx - s * dz, y - this.position.y, s * dx + c * dz, terminado);
+  }
+
   /** Apoyo bajo la cadera y sentido de la cabeza. El colchón escaneado va atravesado en el fondo. */
   sleepAnchor() {
     const imported = !!this.model?.visible;
@@ -159,16 +183,20 @@ export class Cambuche {
   }
 
   preloadModel() {
-    return this._modelPromise ??= createImportedModel('cambuche').then(model => {
+    return this._modelPromise ??= createImportedModel('cambuche', { ownMaterials: true }).then(model => {
       if (this._disposed) { disposeImportedInstance(model); return; }
       this.model = model;
+      for (const material of model.userData.ownedMaterials ?? []) this.vista.preparar(material);
       // Ligera separación del suelo para evitar planos superpuestos.
       model.position.y = 0.025;
       this.group.add(model);
+      this._retirarInterior = armarInterior(this.group, model);
+      const interior = crearInterior();
+      this.vista.preparar(interior.material, interior.geometry);
       // Las capas del techo se apoyan en las alturas del propio modelo.
       this.encima.add(this._malla(cubierta(alturasDelModelo(model, this.group)), true, this._tela), this._pintado([
         { tinta: 'nombre', ancho: TABLA.ancho * .92, alto: TABLA.alto * .9, en: [TABLA.en[0], TABLA.en[1], TABLA.en[2] + .014], giro: [0, 0, TABLA.caida] },
-      ]));
+      ]), interior);
       this.setBuilt(this.built);
     });
   }
@@ -189,14 +217,34 @@ export class Cambuche {
     return list;
   }
 
+  /** El cajón va al lado de la estiba mientras se construye. En el modelo
+   * completo y en su foto se apoya sobre la repisa del frente. */
+  colocarVela(vela, completo) {
+    if (completo) vela.position.set(-.75, .34, .37).divideScalar(CHARACTER_SCALE);
+    else vela.position.set(-1.26, .045, .12);
+    vela.rotation.y = completo ? Math.PI : Math.PI / 2;
+    vela.scale.setScalar(completo ? .69 : 1);
+  }
+
   /** Muestra las piezas construidas: { base: true, techo: true, ... } */
   setBuilt(built) {
     this.built = { ...built };
     for (const [obj, visible] of this.visibles(this.built)) obj.visible = visible;
     // La luz de adentro es la de la vela, y solo se nota si hay paredes que la encierren.
     const assembled = !!this.model && STRUCTURE.every((id) => built[id]);
+    this.colocarVela(this.pieces.vela, assembled);
     this._conLuz = !!built.vela && (assembled || !!built.paredes);
+    this.marker.visible = !built.base;
     this.refreshRainCover();
+    if (this._collisions) this.bindCollisions(this._collisions);
+  }
+
+  /** La vista previa no registra paredes. En el parque el modelo completo
+   * tiene una planta distinta, así que sustituye los apoyos de la maqueta. */
+  bindCollisions(collisions) {
+    this._retirarParedes?.();
+    this._collisions = collisions;
+    this._retirarParedes = collisions ? enlazarObstaculos(this, collisions) : null;
   }
 
   /** Solo el cambuche del mundo se conecta a la lluvia, nunca su vista previa. */
@@ -224,7 +272,8 @@ export class Cambuche {
       : roof ? this._rainCover.attach([roof]) : null;
   }
 
-  update(dt) {
+  update(dt, jugador = null) {
+    actualizarCortina(this, dt, jugador, jugador?.game?.cameraRig?.reducedMotion ?? prefiereMovimientoReducido());
     this.t += dt;
     const t = this.t;
     stepFlames(t);
@@ -248,7 +297,10 @@ export class Cambuche {
 
   dispose() {
     this._disposed = true;
+    this._galibo = this._techoGalibo = null;
+    this.bindCollisions(null);
     this.bindRainCover(null);
+    this._retirarInterior?.();
     if (this.model) disposeImportedInstance(this.model);
     this.scene.remove(this.group);
     this.group.traverse((o) => {

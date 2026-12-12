@@ -17,6 +17,7 @@ export function createClothingMoisture() {
     wetUniform,
     splashUniform: { value: spray },
     get wetness() { return wetUniform.value; },
+    get damp() { return wetUniform.value > 0 || spray.x > 0 || spray.y > 0; },
 
     /** Exposición de 0 (a cubierto) a 1 (tormenta), independiente del pavimento. */
     update(dt, exposure = 0) {

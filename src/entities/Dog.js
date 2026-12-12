@@ -10,6 +10,7 @@ import { DogTrail } from './dogTrail.js';
 import { DogPet } from './dogPet.js';
 import { DogAlarm } from './dogAlarm.js';
 import { DogBench } from './dogBench.js';
+import { DogShelter } from './dogShelter.js';
 import { DogRide, DOG_CATCH_UP } from './dogRide.js';
 import { finishDogMesh } from './dogCoat.js';
 
@@ -91,6 +92,7 @@ export class Dog {
     this._pet = null;
     this._alarm = null;
     this._bench = null;
+    this._shelter = null;
     this._happy = 0;
     this._hop = 0;
     this._greeting = 0;
@@ -223,6 +225,7 @@ export class Dog {
    */
   guard(position = this.home) {
     if (!this.isFriend || !position || this.riding) return false;
+    this._syncShelter();
     this._leaveBench();
     this._alarm = null;
     if (this._pet) this._pet = this._pet.release();
@@ -236,6 +239,21 @@ export class Dog {
   }
 
   stopGuarding() { this.guarding = null; this._trail.reset(); }
+
+  _syncShelter() {
+    const casa = this.cambuche;
+    if (casa?.built?.base && !casa._disposed) {
+      if (this._shelter?.matches(casa)) return;
+      this._shelter = new DogShelter(casa);
+    } else if (this._shelter) this._shelter = null;
+    else return;
+    this.navigation?.setShelter?.(this._shelter);
+    this._trail.reset();
+  }
+
+  interactDistance(p) {
+    return this._shelter?.ownsPrompt(p) ? Infinity : this.position.distanceTo(p);
+  }
 
   watchFight(player, other) { DogAlarm.fight(this, player, other); }
 
@@ -260,6 +278,7 @@ export class Dog {
   }
 
   update(dt, playerPosition, pickups = [], npcs = [], { patrols = [], wanted = 0, carjack = null, bench = null } = {}) {
+    this._syncShelter();
     this.time += dt;
     this._petCooldown = Math.max(0, this._petCooldown - dt);
     this._happy = Math.max(0, this._happy - dt * .25);
@@ -277,12 +296,16 @@ export class Dog {
       !this._alarm && !this._pet && !carjack?.car && !this._ride.car &&
       Math.hypot(playerPosition.x - bench.x, playerPosition.z - bench.z) < .4;
     if (this._bench && (!seated || !this._bench.matches(bench, this.look.tamano))) this._leaveBench();
+    const porch = this._shelter;
+    const atHome = porch && this.isFriend && playerPosition && !this.sleeping && !this._pet &&
+      !this._alarm && !seated && !carjack?.car && !this._ride.car;
+    if (!atHome && (porch?.waiting || porch?.leaving)) porch.cancel();
     if (this.sleeping) {
       this.state = 'sleep';
     } else if (this.isFriend && this.guarding) {
       // Cuidando: vuelve a su puesto y mira a quien se arrima.
       const dist = Math.hypot(this.guarding.x - this.position.x, this.guarding.z - this.position.z);
-      if (dist > 1.2) { goal = this.guarding; desiredSpeed = dist > 6 ? 3.6 : 1.5; this.state = 'guard'; }
+      if (dist > (porch ? .16 : 1.2)) { goal = this.guarding; desiredSpeed = dist > 6 ? 3.6 : 1.5; this.state = 'guard'; }
       else {
         this.state = 'idle';
         const near = npcs.find(npc => npc?.position && !npc.koState && npc.position.distanceTo(this.position) < 4);
@@ -301,7 +324,7 @@ export class Dog {
       }
       const dist = Math.hypot(playerPosition.x - this.position.x, playerPosition.z - this.position.z);
       // Si quedó muy atrás (bus, viaducto, ruta imposible), aparece cerca del jugador.
-      if (dist > DOG_CATCH_UP && !bench) {
+      if (dist > DOG_CATCH_UP && !bench && !porch?.inside(playerPosition)) {
         this.resetNear(this._delta.copy(this.position).sub(playerPosition).setY(0).setLength(STOP_DIST + .3).add(playerPosition));
         return this._animate(dt);
       }
@@ -358,15 +381,20 @@ export class Dog {
       gap = this._pet.gap;
       desiredSpeed = Math.min(1.95, .55 + 3 * gap);
       this.state = 'follow';
+    } else if (atHome && porch.steer(this, dt, playerPosition, npcs)) {
+      goal = porch.goal;
+      gap = Infinity;
+      desiredSpeed = goal ? Math.min(3.15, .4 + 1.65 * this.position.distanceTo(goal)) : 0;
+      this.state = goal ? (this.guarding ? 'guard' : 'follow') : 'idle';
     }
     if (this._alarm) this._alarm.walk(this, dt, playerPosition, npcs, patrols, carjack);
     else this.speed = this._trail.advance(this, dt, goal, desiredSpeed, gap, patrols);
     if (this._trail.waitFor && !this._lookAt) this._lookAt = this._trail.waitFor;
     if (this._sniffLeft > 0 && !this._pet) {
-      if (this._lookAt && this._lookAt !== playerPosition && this._lookAt !== this._bench?.park) this._sniffLeft = 0;
+      if (this._lookAt && this._lookAt !== playerPosition && this._lookAt !== this._bench?.park && this._lookAt !== porch?.park) this._sniffLeft = 0;
       else this._lookAt = this._scent;
     }
-    this._still = !goal && !this._pet && !this._alarm && (!this._bench || this._bench.settled) &&
+    this._still = !goal && !this._pet && !this._alarm && (!this._bench || this._bench.settled) && (!porch?.waiting || porch.settled) &&
       this.speed < .2 && this._hop <= 0 ? this._still + dt : 0;
     this._groundAndPlace();
     this._animate(dt);
@@ -415,8 +443,8 @@ export class Dog {
         this._scent = found.position;
         this._sniffLeft = 1.6;
         // Puede avisar de una bolsa desde el suelo. Solo las amenazas lo
-        // obligan a levantarse si ya se acomodó al lado de la banca.
-        if (!this._bench?.settled) this._still = 0;
+        // obligan a levantarse si ya se acomodó junto a la banca o en casa.
+        if (!this._bench?.settled && !this._shelter?.settled) this._still = 0;
       }
     }
     for (const npc of npcs) {
@@ -466,8 +494,9 @@ export class Dog {
     const watch = this._alarm?.watch ?? 0, flinch = this._alarm?.flinch ?? 0;
     const backstep = this._alarm?.moving ?? false;
     const beside = this._bench?.settled;
-    const resting = !this.riding && (this.sleeping || (beside ? this._still % 22 > 9 : this._still > 14));
-    const sitting = !resting && (this.riding || this._still > (beside ? 1.15 : 2.5));
+    const shade = this._shelter?.settled;
+    const resting = !this.riding && (this.sleeping || (beside || shade ? this._still % 22 > 9 : this._still > 14));
+    const sitting = !resting && (this.riding || this._still > (beside || shade ? 1.15 : 2.5));
     p.lie = smooth(p.lie, resting ? 1 : 0, 3, dt);
     p.sit = smooth(p.sit, sitting ? 1 : 0, 4, dt);
     const scent = (this._sniffLeft > 0 && !this._pet) || (this.state === 'wander' && Math.sin(this.time * .7) > .6);
@@ -482,6 +511,9 @@ export class Dog {
       this._pet.turn(this, dt);
     } else if (beside && (this._lookAt === this._bench.park || this._lookAt === this._bench.player || sniff)) {
       this._bench.face(this, dt);
+    } else if (shade || (this._shelter?.leaving && !this._shelter.goal)) {
+      const diff = wrapAngle(this._shelter.heading - this.group.rotation.y);
+      this.group.rotation.y += THREE.MathUtils.clamp(diff * -Math.expm1(-8 * dt), -5 * dt, 5 * dt);
     } else if (this._lookAt && this.state === 'idle' && p.lie < .5) {
       const heading = Math.atan2(this._lookAt.x - this.position.x, this._lookAt.z - this.position.z);
       const diff = wrapAngle(heading - this.group.rotation.y);
@@ -626,14 +658,16 @@ export class Dog {
     for (const material of materials) material.dispose();
   }
 
-  resetNear(position) {
+  resetNear(position, exact = false) {
+    this._syncShelter();
+    this._shelter?.cancel();
     this._leaveBench();
     this._alarm = null;
     if (this._pet) this._pet = this._pet.release();
     const wasTraveling = !!this._ride.car;
     this._ride.reset();
     const height = position.y;
-    const nearest = this.navigation?.nearest?.(position) ?? -1;
+    const nearest = exact ? -1 : this.navigation?.nearest?.(position) ?? -1;
     this.position.copy(nearest >= 0 ? this.navigation.point(nearest) : position);
     this.position.y = dogGround(this.navigation?.district, this.position.x, this.position.z, height);
     this.group.position.copy(this.position);
@@ -653,7 +687,16 @@ export class Dog {
   restAt(position) {
     // Cuidando el cambuche se queda en su puesto, aunque el jugador duerma en otra parte.
     if (!this.isFriend || this.guarding) return;
-    this.resetNear(position.clone().add(new THREE.Vector3(1, 0, 0)));
+    this._syncShelter();
+    const porch = this._shelter, district = this.navigation?.district;
+    const spot = porch && position.distanceToSquared(porch.center) < 3 ** 2 &&
+      porch.choose(this, district?.trafficPedestrians ?? district?.npcs ?? [], null);
+    if (spot) {
+      // Durante el fundido no avanza la simulación. No redondear el
+      // punto de descanso a una baldosa dentro de la cama o de la pared.
+      this.resetNear(this.position.distanceToSquared(spot) < .03 ** 2 ? this.position : spot, true);
+      this.group.rotation.y = porch.heading;
+    } else this.resetNear(position.clone().add(new THREE.Vector3(1, 0, 0)));
     this.sleeping = true;
     this._hop = this._greeting = 0;
     this._headPitch = this._headYaw = 0;

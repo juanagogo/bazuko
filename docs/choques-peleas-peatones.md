@@ -67,6 +67,18 @@ En esta secuencia el sedán va a 11,9 m/s. El agua tarda 0,45 s en recorrer los 
 
 Prueba a pasar bajo un toldo después del aguacero. [La ropa tarda en secarse](clima.md#dónde-escampar) aunque ya no te caiga agua.
 
+## Escampar en casa
+
+Al volver al parque, entra por el hueco entre los postes, a la derecha del letrero. Basta con caminar. Incluso si vienes corriendo, el personaje acorta el paso, baja la cabeza y aparta la cortina. Al salir se endereza. Puedes probarlo con los dos modelos del personaje pulsando `K`.
+
+Con la base sola todavía te mojas. Desde que pones el techo ya puedes escampar debajo de la lona. En una noche de aguacero se corta el frío al entrar, pero la ropa tarda en secarse. Al terminar las paredes y poner el colchón puedes caminar junto a la cama y girar la cámara para mirar la repisa.
+
+Si El Chato viene contigo, se acomoda en el costado libre del patio. Desde dentro, `E` abre **Mi cambuche**. Cuando sales, El Chato se levanta y te sigue. Para que se quede cuidando, acércate a él afuera y pulsa `E` cuando veas el aviso.
+
+| Paso bajo la lona | Al lado de la entrada | De noche con la vela |
+| --- | --- | --- |
+| ![El jugador se agacha entre la cama y la pared](images/reacciones/casa-paso.webp) | ![El Chato echado a la izquierda deja libre el camino](images/reacciones/casa-chato.webp) | ![La cobija, la almohada y la repisa junto al colchón](images/reacciones/casa-cobija.webp) |
+
 ## El comedor del parque
 
 Busca el letrero rojo de **Comedor comunitario** en el parque Tercer Milenio y acércate por el lado de la olla. Pulsa `E` cuando aparezca «Almorzar». La carta calcula cuánto recuperas con tus barras actuales. Elige **Recibir almuerzo** para que don Álvaro te sirva sancocho, arroz con tajada y aguapanela con limón. Puedes cerrar la carta con `Esc` en cuanto recibes la ración.

@@ -34,7 +34,8 @@ function soleVertices(mesh) {
 
 /** Apoyo de ambos pies en el espacio del personaje, tras mezclar el paso y su estilo. */
 export function createGaitGroundContact(root, hips, meshes) {
-  const transforms = new Map([[root, new Matrix4()]]);
+  const basis = new Matrix4();
+  const transforms = new Map([[root, basis]]);
   const chain = [], vertices = [[], []];
   const local = new Matrix4();
   function transform(bone) {
@@ -70,27 +71,40 @@ export function createGaitGroundContact(root, hips, meshes) {
     apply(enabled, supports = null) {
       this.restore();
       if (!enabled) return;
+      const min = this.minimum(supports);
+      // Un margen de 4 mm cubre la piel entre los puntos muestreados. Las fases de vuelo quedan libres.
+      if (min < .004) {
+        savedY = hips.position.y;
+        hips.position.y += .004 - min;
+      }
+    },
+    minimum(supports, heights, world = null) {
       // El paso solo necesita la cadena cadera–pie; no actualiza matrices del mundo ni las prendas.
+      if (world) {
+        // En un giro, el cuerpo se inclina, pero las dos suelas pisan el mismo plano.
+        basis.copy(world);
+        basis.elements[13] = 0;
+      }
       for (const { bone, parent, matrix } of chain) {
         matrix.multiplyMatrices(parent, local.compose(bone.position, bone.quaternion, bone.scale));
       }
       let min = Infinity;
       for (let side = 0; side < 2; side++) {
         const floor = supports?.[side].floor ?? 0;
+        let low = Infinity;
         for (const vertex of vertices[side]) {
           let y = -floor;
           for (const { point, weight, matrix } of vertex) {
             const e = matrix.elements;
             y += e[1] * point.x + e[5] * point.y + e[9] * point.z + e[13] * weight;
           }
-          min = Math.min(y, min);
+          low = Math.min(y, low);
         }
+        if (heights) heights[side] = low;
+        min = Math.min(min, low);
       }
-      // Un margen de 4 mm cubre la piel entre los puntos muestreados. Las fases de vuelo quedan libres.
-      if (min < .004) {
-        savedY = hips.position.y;
-        hips.position.y += .004 - min;
-      }
+      if (world) basis.identity();
+      return min;
     }
   };
 }

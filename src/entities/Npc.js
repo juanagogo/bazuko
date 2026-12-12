@@ -8,6 +8,7 @@
 // ve menos. Fuera de cámara no se dibuja ni se anima, y la animación se actualiza menos seguido a media distancia.
 import * as THREE from 'three';
 import { createRealisticCharacter, loadCatalog, normalizeReal, REALISTIC_SCALE } from '../character/RealisticCharacter.js';
+import { createClothingMoisture } from '../character/clothingMoisture.js';
 import { KO_PLANS, RISE_TIME, smooth } from '../character/BodyLanguage.js';
 import { HitLean } from '../character/HitLean.js';
 import { apuntarPuno } from '../character/contactoPuno.js';
@@ -21,6 +22,7 @@ import { pasoDeRespuesta, seInterponeAlguien, tramoSinVecinos } from '../systems
 import { enRecorrido, prepararPuno, resolverPuno } from '../systems/TrayectoriaPuno.js';
 import { ATTACK_ENERGY, PUNCH_RANGE_EPSILON } from '../systems/MeleeCombat.js';
 import { canGreet } from '../systems/StreetVoices.js';
+import { bajoCubierta } from '../systems/ExposicionLluvia.js';
 import { acabarFrase, empezarFrase } from '../ui/frases.js';
 import { esElJugador, vocesDelJuego } from '../systems/voces/acceso.js';
 import { CONVERSATION_FLOOR_GAP, onSidewalk } from './npc/conversationSpace.js';
@@ -277,6 +279,7 @@ export class Npc {
     this._raining = false;
     this._rain = 0;
     this.umbrellaOpen = false;
+    this.clothingMoisture = null;
     this._playerDist = Infinity;
     this._noseTimer = 0;
     this._noseCooldown = this.idleRandom() * 3;
@@ -392,6 +395,12 @@ export class Npc {
 
   _createModel(lod) {
     const options = { lod, andar: this.andar, buildVisual: this.buildVisual };
+    // La humedad sigue a la persona entre sus dos mallas. Los puestos y
+    // los modelos de otros sistemas conservan su acabado habitual.
+    if (this.person && !this.isVendor) {
+      this.clothingMoisture ??= createClothingMoisture();
+      options.clothingMoisture = this.clothingMoisture;
+    }
     const create = () => this.createModel(this.look, options);
     return this.buildVisual ? this.buildVisual(create) : create();
   }
@@ -1043,6 +1052,10 @@ export class Npc {
     this.wait = 0;
   }
 
+  _atShelter() {
+    return (this.fijo?.techo && !this.fijo.out) || (this.walkVisit?.sheltered && this._atVisit());
+  }
+
   /** La postura de este momento: la nariz y la lluvia mandan sobre lo que estuviera haciendo de pie. */
   _stanceNow() {
     if (this.isDead || (this._counter && this._counter.phase !== 'wait')) return null;
@@ -1052,7 +1065,7 @@ export class Npc {
     if (this._noseTimer > 0 && person.nariz) return 'nariz';
     // Conversando ya en su sitio: gesticula al hablar y escucha a su manera. Con paraguas bajo la lluvia, lo conserva.
     const talk = this.talk;
-    const sheltered = (this.fijo?.techo && !this.fijo.out) || (this.walkVisit?.sheltered && this._atVisit());
+    const sheltered = this._atShelter();
     if (talk?.ready && !(this._raining && person.paraguas !== null && !sheltered)) return talk.stance ?? null;
     if (this._raining && !this.isVendor && !sheltered) {
       if (person.paraguas !== null) return 'paraguas';
@@ -1153,6 +1166,22 @@ export class Npc {
     // que se cruzan necesitan saberlo antes de caminar, incluso fuera de cámara.
     this.umbrellaOpen = (this.stance === 'paraguas' || this._raining && this.person.paraguas != null) &&
       !this.koState && !this._witness && (this.poseParams?.stance ?? this._stanceNow()) === 'paraguas';
+    // Una sola vez por paso de simulación, también lejos o fuera de cámara.
+    const clothes = this.clothingMoisture;
+    if (clothes) {
+      const exposed = this._rain > 0 && !this.umbrellaOpen && !this._atShelter() &&
+        !bajoCubierta(this.mind?.system?.district, this.position);
+      if (exposed || clothes.damp) clothes.update(dt, exposed ? this._rain : 0);
+    }
+  }
+
+  /** El paraguas cubre los hombros. La rueda alcanza la pierna aunque esté hablando o cruzando. */
+  reactToSplash(x, z, strength) {
+    if (!(strength > 0) || !Number.isFinite(strength) || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+    const yaw = this.root.rotation.y;
+    const flank = (x - this.position.x) * Math.cos(yaw) - (z - this.position.z) * Math.sin(yaw);
+    this.clothingMoisture?.splash(flank < 0 ? -1 : 1, strength);
+    return this.mind?.encounter?.splashed(x, z);
   }
 
   /** Giro de cabeza hacia el jugador cercano, solo con el modelo completo. */

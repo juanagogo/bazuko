@@ -40,6 +40,7 @@ test('la lona corta las gotas y cubre la cabeza en el mismo andén del centro, d
   try {
     city.build(scene, new CollisionSystem());
     await Promise.all(city.npcs.map(npc => npc.ready));
+    for (const npc of city.npcs) assert.equal(!!npc.clothingMoisture, !npc.isVendor, npc.stableId);
     const areas = new Set(), nav = city.pedestrianNavigation;
     assert.ok(city.rainShelters.length > 20);
     const field = city.rainCover.texture.image;
@@ -76,7 +77,10 @@ test('el caminante entra desde su andén, espera durante la llovizna final y vue
   assert.ok(npc._atVisit());
   assert.equal(npc.moving, false);
   assert.equal(npc._stanceNow(), npc.walkVisit.stance);
+  const wet = npc.clothingMoisture.wetness;
+  assert.ok(wet > 0, 'la ropa se moja camino a la lona');
   tick(.3, 3);
+  assert.ok(npc.clothingMoisture.wetness < wet, 'ya bajo la lona va secándose aunque siga lloviznando');
   assert.equal(slot.occupant, npc);
   const start = npc.position.clone();
   tick(0, .1);

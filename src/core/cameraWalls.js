@@ -20,13 +20,15 @@ function face(distance, reach, t, a, b, minA, maxA, minB, maxB, width, vertical)
   return Math.min(distance, stop + (reach - stop) * fade);
 }
 
-export function wallDistance(origin, direction, reach, margin, approach, collisions) {
+export function wallDistance(origin, direction, reach, margin, approach, collisions, corte = 0) {
   const endX = origin.x + direction.x * reach, endZ = origin.z + direction.z * reach;
   const pad = approach + margin;
   const nearby = collisions?.queryStatic?.(Math.min(origin.x, endX) - pad, Math.min(origin.z, endZ) - pad,
     Math.max(origin.x, endX) + pad, Math.max(origin.z, endZ) + pad) ?? collisions?.colliders ?? [];
   let distance = reach;
-  for (const { box, obb } of nearby) {
+  for (const { box, obb, cambuche } of nearby) {
+    if (cambuche && corte >= 1) continue;
+    const previa = distance;
     let p = origin, d = direction;
     if (obb) {
       // La caja mundial de una baranda inclinada también ocupa parte del
@@ -37,7 +39,11 @@ export function wallDistance(origin, direction, reach, margin, approach, collisi
       bounds.max.copy(obb.halfSize);
     } else bounds.copy(box);
     const { min, max } = bounds.expandByScalar(margin);
-    if (bounds.containsPoint(p)) return 0;
+    if (bounds.containsPoint(p)) {
+      if (!cambuche || !corte) return 0;
+      distance = Math.min(distance, corte * reach);
+      continue;
+    }
     if ((d.y >= 0 && p.y >= max.y) || (d.y <= 0 && p.y <= min.y)) continue;
     if (d.x) {
       const t = ((d.x > 0 ? min.x : max.x) - p.x) / d.x;
@@ -51,6 +57,7 @@ export function wallDistance(origin, direction, reach, margin, approach, collisi
       const t = ((d.y > 0 ? min.y : max.y) - p.y) / d.y;
       distance = face(distance, reach, t, p.x + d.x * t, p.z + d.z * t, min.x, max.x, min.z, max.z, approach, false);
     }
+    if (cambuche && corte > 0) distance = Math.min(previa, distance + (reach - distance) * corte);
   }
   return distance;
 }

@@ -68,16 +68,19 @@ export class AguaLlantas {
     const cantidad = grid.query(c.x, c.z, c.alcance + 1, this.cercanos);
     let elegido, cerca = Infinity;
     for (let i = 0; i < cantidad; i++) {
-      const persona = grid.agents[this.cercanos[i]], encuentro = persona?.mind?.encounter;
-      if (!encuentro?.canReactToSplash?.()) continue;
+      const persona = grid.agents[this.cercanos[i]];
+      if (!persona?.mind?.encounter || !persona.reactToSplash || persona.isDead || persona._disposed) continue;
       const p = persona.position;
       const distancia = (c.x - p.x) ** 2 + (c.z - p.z) ** 2;
       if (distancia < cerca && this._toca(c, p, dt, collisions)) {
-        elegido = encuentro;
+        elegido = persona;
         cerca = distancia;
       }
     }
-    return elegido?.splashed(c.x, c.z);
+    if (!elegido) return false;
+    // El primero que recibe el agua detiene el chorro. Solo la queja tiene tiempo de espera.
+    elegido.reactToSplash(c.x, c.z, Math.min(1, c.alcance / 3.4));
+    return true;
   }
 
   update(dt, juego) {

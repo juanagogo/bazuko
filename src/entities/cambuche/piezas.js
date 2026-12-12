@@ -5,11 +5,13 @@
 // desde la cámara del juego se le ve la cara de arriba.
 import * as THREE from 'three';
 import { Maqueta, PALETA as P } from './maqueta.js';
+import { MaquetaConCortina } from './cortina.js';
 
 const X0 = -1.6, X1 = 1.6, Z0 = -1.2, Z1 = .78;
 
-/** Altura del techo armado a mano sobre el punto (x, z). */
-export const techoArmado = (x, z) => 1.44 + .05 * x - .2 * z;
+/** El palo alto está en la esquina del colchón. La lona baja hacia la
+ * entrada, con caída también al costado opuesto al de la cama. */
+export const techoArmado = (x, z) => 1.62 - .082 * x - .159 * z;
 
 /** Giro que acuesta algo plano sobre una superficie de alturas (llanta, lámina). */
 export function acostado(h, x, z, d = .25) {
@@ -62,7 +64,7 @@ export function techo() {
 }
 
 export function paredes() {
-  const m = new Maqueta(37), r = m.r, h = techoArmado;
+  const m = new MaquetaConCortina(37), r = m.r, h = techoArmado;
   const tabla = (x, z, w, girada, color = [P.tablaVieja, P.tabla, P.tabla, P.tablaClara][Math.floor(r() * 4)], alto = h(x, z) - .06 - r() * .1) =>
     m.tabla(girada ? .035 : w, alto, girada ? w : .035, color, { en: [x, 0, z], giro: [0, 0, girada ? 0 : (r() - .5) * .05] });
   // Fondo: tablas y dos cajas grandes abiertas.
@@ -84,20 +86,9 @@ export function paredes() {
   m.tabla(.8, h(-1.2, Z1) - .1, .02, P.carton, { en: [-1.18, 0, Z1 + .01], tono: .05 });
   tabla(-.62, Z1, .27, false); tabla(-.33, Z1, .27, false); tabla(-.04, Z1, .26, false);
   // La cobija de cortina, recogida a un lado para que se vea adentro.
-  cortina(m, .12, .95, Z1 + .04, x => h(x, Z1) - .05, .07);
+  m.cortina(.12, .95, Z1 + .04, x => h(x, Z1) - .05, .07);
+  m.amarre([.05, h(.05, Z1) - .05, Z1 + .04], [X1, h(X1, Z1) - .05, Z1 + .03], .007, P.cuerda, 4);
   return m;
-}
-
-/** Cobija colgada de `x0` a `x1` y recogida hacia `x0` con un nudo a media altura; lleva dos rayas claras. */
-export function cortina(m, x0, x1, z, arriba, abajo) {
-  return m.tela(10, 14, (u, v) => {
-    // Ancha arriba, apretada en el nudo y otra vez suelta abajo; los pliegues se marcan más hacia el ruedo.
-    const ancho = 1 - .62 * Math.sin(Math.PI * Math.min(1, v / .62) / 2) + .3 * Math.max(0, v - .62) / .38;
-    const top = arriba(x0 + (x1 - x0) * u) - .06 * Math.sin(Math.PI * u);
-    const ruedo = v > .93 ? .03 * Math.sin(u * 23) : 0;
-    return [x0 + (x1 - x0) * u * ancho, top - (top - abajo) * v + ruedo, z + Math.sin(u * Math.PI * 5 + v * 2) * .04 * (.3 + v)];
-  }, (u, v) => (v > .1 && v < .2) || (v > .8 && v < .88) ? P.raya : P.cobija,
-  { tono: .12, sombra: (u, v) => (1 - .45 * Math.max(0, v - .7) / .3) * (.86 + .14 * Math.cos(u * Math.PI * 10 + v * 4)) });
 }
 
 export function cama() {

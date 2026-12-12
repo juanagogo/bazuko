@@ -189,3 +189,63 @@ test('fichado y con El Chato al lado, avisa de la patrulla que tiene cerca y se 
   expect(await deLaPatrulla()).toHaveLength(1);
   expect(errors).toEqual([]);
 });
+
+test('se entra a pie, El Chato deja la puerta libre y al salir vuelve a seguir', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await start(page);
+  // Solo se prepara la llegada. El cruce, la postura, el resguardo y el
+  // recorrido de El Chato dependen del teclado y del reloj del juego.
+  await page.evaluate(async () => {
+    const g = window.__game, { player, cambuche, dog, cameraRig } = g;
+    await cambuche.preloadModel();
+    g.built = { base: true, techo: true, paredes: true, cama: true, fogon: true, vela: true };
+    cambuche.setBuilt(g.built);
+    g.clock.hour = 22;
+    g.weather.setWeather('aguacero', false);
+    g.stats.calor = 0;
+    const frente = cambuche.group.localToWorld(player.position.clone().set(.63, 0, 3.55));
+    frente.y = g.world.active.getMovementGroundHeight(frente.x, frente.z, 0);
+    player.position.copy(frente);
+    player.root.position.copy(frente);
+    player.velocity.set(0, 0, 0);
+    player.resetGrounding();
+    cameraRig.yaw = cambuche.group.rotation.y;
+    cameraRig._snap = true;
+    dog.befriend();
+    dog.resetNear(frente);
+  });
+  await expect.poll(() => page.evaluate(() => window.__game.stats.isFreezing)).toBe(true);
+  async function cruzar(tecla, entrar) {
+    await page.keyboard.down(tecla);
+    try {
+      await page.waitForFunction(entrar => {
+        const { player, cambuche } = window.__game;
+        const { z } = cambuche.group.worldToLocal(player.position.clone());
+        return entrar ? z < .05 : z > 3.32;
+      }, entrar, { timeout: 30_000 });
+    } finally {
+      await page.keyboard.up(tecla);
+    }
+  }
+  await cruzar('w', true);
+  await expect(tecla(page)).toContainText('Mi cambuche');
+  await expect.poll(() => page.evaluate(() => !!window.__game.dog._shelter?.settled), { timeout: 30_000 }).toBe(true);
+  const dentro = await page.evaluate(() => {
+    const { player, dog, stats, cameraRig, cambuche } = window.__game;
+    return { frio: stats.isFreezing, altura: player.movement.espacioLibre, camara: cameraRig.insideBody,
+      perro: cambuche.group.worldToLocal(dog.position.clone()).z, modelo: cambuche.model?.visible };
+  });
+  expect(dentro.modelo).toBe(true);
+  expect(dentro.frio).toBe(false);
+  expect(dentro.altura).toBeLessThan(1.8);
+  expect(dentro.camara).toBe(false);
+  expect(dentro.perro).toBeGreaterThan(1.2);
+  await cruzar('s', false);
+  await page.waitForFunction(() => {
+    const { stats, player, dog } = window.__game;
+    return stats.isFreezing && player.movement.espacioLibre === Infinity &&
+      !dog._shelter.waiting && !dog._shelter.leaving && dog.position.distanceTo(player.position) < 3;
+  }, null, { timeout: 30_000 });
+  expect(errors).toEqual([]);
+});

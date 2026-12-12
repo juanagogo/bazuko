@@ -500,6 +500,9 @@ export class CameraRig {
     this._look.y = this.followHeight(targetPos.y, dt, motion) + this.lookOffset.y;
     // Al sentarse baja el punto de mira, sin mover el suelo usado por las colisiones.
     if (this.mode === 'third-person' && !manejo && motion?.benchWeight) this._look.y -= .43 * motion.benchWeight;
+    if (this.mode === 'third-person' && !manejo && motion?.espacioLibre < 1.92) {
+      this._look.y -= (1.92 - motion.espacioLibre) * .88;
+    }
     if (!calm && !manejo && this.mode === 'third-person' && dt > 0 && speed > 0.4) {
       this._bobTime += dt * (isRunning ? 13 : 8.5);
       const targetBob = isRunning ? 0.038 : 0.018;
@@ -515,11 +518,13 @@ export class CameraRig {
       else this.camera.position.lerp(this._desired, 1 - Math.exp(-this.lerpSpeed * dt));
     } else {
       const dx = Math.sin(this.yaw), dz = Math.cos(this.yaw);
-      const ceiling = this._pitchBelowCeilings(targetPos, collisions, dx, dz);
+      const patio = motion?.cambuche || 0;
+      const ceiling = this._pitchBelowCeilings(targetPos, collisions, dx, dz) * (1 - .68 * patio);
       // Proteger también las esquinas del plano cercano en monitores ultrapanorámicos.
       const half = Math.tan(this.camera.fov * Math.PI / 360);
       const margin = Math.max(.2, this.camera.near * Math.sqrt(1 + half * half * (1 + this.camera.aspect ** 2)));
-      const reach = this._deck.limit(this.world?.active, this._look, dx, dz, this.distance, ceiling, margin);
+      const brazo = THREE.MathUtils.lerp(this.distance, Math.min(2.25, this.distance), patio);
+      const reach = this._deck.limit(this.world?.active, this._look, dx, dz, brazo, ceiling, margin);
       const pitch = this._deck.pitch, horizontal = Math.cos(pitch);
       // Anticipar solo el barrido lateral. Ir recto por un pasillo estrecho
       // no debe hacer que la vista se acerque por cada columna a los lados.
@@ -531,7 +536,7 @@ export class CameraRig {
       this._sweep = approach;
       this._direction.set(dx * horizontal, Math.sin(pitch), dz * horizontal);
       this._ray.set(this._look, this._direction);
-      let distance = wallDistance(this._look, this._direction, reach, margin, Math.max(.35, approach), collisions);
+      let distance = wallDistance(this._look, this._direction, reach, margin, Math.max(.35, approach), collisions, patio);
       distance = this._distanceBeforeCovers(distance, collisions?.cameraOccluders);
       // Al despejarse la vista, recuperar desde reposo. La respuesta del resorte
       // es la misma a cada frecuencia y nunca puede rebasar un nuevo obstáculo.

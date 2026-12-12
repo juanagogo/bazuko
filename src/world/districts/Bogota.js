@@ -1997,8 +1997,8 @@ export class Bogota {
   }
 
   /** Cualquier cubierta real sobre la cabeza, también un tablero a otro nivel. */
-  coversRainAt(x, z, groundY = 0) {
-    const head = groundY + 1.6;
+  coversRainAt(x, z, groundY = 0, altura = 1.6) {
+    const head = groundY + altura;
     return this.rainCover?.coversPoint?.(x, head, z) ??
       ((this.rainCover?.heightAt?.(x, z) ?? -Infinity) > head || this.isRoofedAt(x, z, groundY));
   }
