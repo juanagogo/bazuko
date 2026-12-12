@@ -136,6 +136,80 @@ test('saltar bajo el tablero o una rampa no cambia a la capa superior', () => {
   }
 });
 
+test('la cabeza toca la losa visible y el cuerpo cae a la calle incluso soltando Espacio en un cuadro largo', () => {
+  const x = 78.5, z = 23.5, floor = city.getMovementGroundHeight(x, z, .02);
+  const ray = new THREE.Raycaster(new THREE.Vector3(x, floor, z), new THREE.Vector3(0, 1, 0));
+  const ceiling = ray.intersectObjects(bridge.children.filter(mesh => mesh.name === 'Tablero de concreto'), false)[0].point.y;
+  assert.ok(Math.abs(ceiling - 1.926) < .001);
+  const head = new THREE.Box3();
+  let heightAtTenth;
+  for (const fps of [10, 30, 60, 120]) for (const held of [true, false]) {
+    const { player, input, tick } = fixture(x, floor, z);
+    player.setLook({});
+    tick(1 / fps);
+    input.isDown = () => held;
+    input.jump = true;
+    let peak = 0;
+    for (let i = 0; i < fps; i++) {
+      tick(1 / fps);
+      player.root.updateMatrixWorld(true);
+      peak = Math.max(peak, head.setFromObject(player.character.ragdollRig.head, true).max.y);
+      assert.equal(player.groundSurface.layer, 'ground');
+      if (i + 1 === fps / 10) {
+        heightAtTenth ??= player.position.y;
+        assert.ok(Math.abs(player.position.y - heightAtTenth) < 1e-7, `altura tras 0,1 s a ${fps} FPS`);
+      }
+    }
+    assert.ok(peak <= ceiling + .002 && peak > ceiling - .025, `coronilla ${peak}, techo ${ceiling}`);
+    assert.equal(player.isGrounded, true);
+    assert.equal(player.position.y, floor);
+  }
+});
+
+test('el cielo raso del Portal deja pasar el salto del cuerpo bajo y frena la talla que lo alcanza', () => {
+  const x = 75, z = -29, floor = city.getGroundHeight(x, z);
+  const { ceilingY } = city.getPlayerGroundSurface(x, z);
+  assert.equal(floor, .92);
+  assert.equal(ceilingY, 3.42);
+  assert.equal(city.getPlayerGroundSurface(78.5, z).ceilingY, undefined);
+  for (const scale of [1, 1.15]) {
+    const { player, input, tick } = fixture(x, floor, z);
+    player.character.group.scale.setScalar(scale);
+    input.jump = true;
+    let peak = 0;
+    for (let i = 0; i < 100; i++) { tick(1 / 120); peak = Math.max(peak, player.position.y); }
+    const expected = Math.min(floor + .7794, ceilingY - 1.605 * scale);
+    assert.ok(Math.abs(peak - expected) < .001);
+    assert.equal(player.isGrounded, true);
+  }
+});
+
+test('la cuña frena al caminar y saltar hacia ella, admite retroceder y deja salir de una posición encajada', () => {
+  const x = 78.5, floor = .02;
+  for (const jump of [false, true]) {
+    const { player, input, tick } = fixture(x, floor, 24.6);
+    input.axis.z = -1; input.isRunning = true; input.jump = jump;
+    for (let i = 0; i < 90; i++) {
+      tick();
+      const roof = city.getPlayerGroundSurface(player.position.x, player.position.z, { from: player.position }).ceilingY;
+      assert.ok(player.position.y + 1.605 * player.character.group.scale.y <= roof + 1e-6);
+      assert.equal(player.groundSurface.layer, 'ground');
+    }
+    assert.ok(player.position.z > 23 && player.position.z < 23.5);
+    input.axis.z = 1;
+    for (let i = 0; i < 60; i++) tick();
+    assert.ok(player.position.z > 26);
+    assert.equal(player.isGrounded, true);
+  }
+  const embedded = fixture(x, floor, 18.5);
+  embedded.input.axis.z = 1;
+  for (let i = 0; i < 180; i++) {
+    embedded.tick();
+    assert.equal(embedded.player.groundSurface.layer, 'ground');
+  }
+  assert.ok(embedded.player.position.z > 25);
+});
+
 for (const [name, startZ, uphill] of [['norte', 25, 1], ['sur', 300, -1]]) {
   for (const direction of [uphill, -uphill]) {
     for (const dt of [1 / 60, .1]) {

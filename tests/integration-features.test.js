@@ -26,25 +26,33 @@ beforeEach(() => {
 
 test('los perfiles respetan su límite de resolución incluso después de la adaptación automática', () => {
   const renderer = Object.assign(Object.create(Renderer.prototype), {
-    resolution: new AdaptiveResolution(2), culling: { apply() {}, restore() {} }, silhouette: { render() {} },
+    resolution: new AdaptiveResolution(2), _screenDensity: 2, culling: { apply() {}, restore() {} }, silhouette: { render() {} },
     instance: { shadowMap: {}, info: { reset() {} }, render() {}, setPixelRatio(value) { this.ratio = value; } }
   });
   // El lienzo solo cambia de resolución al dibujar el cuadro siguiente.
   const drawnRatio = () => { renderer.render(new THREE.Scene(), new THREE.PerspectiveCamera()); return renderer.instance.ratio; };
-  for (const [quality, cap] of [['baja', 0.85], ['media', 1.25], ['alta', 1.5]]) {
+  for (const [quality, cap] of [['baja', 0.85], ['media', 1.25], ['alta', 2]]) {
     renderer.setQuality(quality);
     assert.equal(drawnRatio(), cap);
     for (let i = 0; i < 300; i++) renderer.adaptResolution(40);
-    assert.ok(drawnRatio() < cap);
+    if (quality === 'alta') {
+      assert.equal(drawnRatio(), cap, 'alta conserva la resolución nativa bajo carga');
+      assert.equal(renderer.effectiveQuality, 'alta');
+    } else assert.ok(drawnRatio() < cap);
     for (let i = 0; i < 4000; i++) renderer.adaptResolution(10);
     assert.ok(drawnRatio() <= cap);
     assert.equal(renderer.instance.shadowMap.enabled, quality !== 'baja');
     assert.equal(localStorage.getItem('bazuko.graphics_quality'), quality);
   }
+  window.devicePixelRatio = 1;
+  assert.equal(drawnRatio(), 1, 'al cambiar a un monitor 1× el siguiente dibujo usa su resolución');
+  window.devicePixelRatio = 2;
+  assert.equal(drawnRatio(), 2, 'al volver al monitor 2× recupera la nitidez aunque no haya resize');
 });
 
 test('el ciclo de iluminación mantiene la calidad elegida y libera el mapa de sombras al redimensionarlo', () => {
   const manager = new SceneManager(); let disposed = 0;
+  assert.equal(manager.sun.shadow.camera.projectionMatrix.elements[0], 2 / 90, 'la primera sombra ya usa el ancho de la zona iluminada');
   manager.sun.shadow.map = { dispose() { disposed++; } };
   manager.setQuality('media');
   assert.equal(disposed, 1);
@@ -58,7 +66,7 @@ test('el ciclo de iluminación mantiene la calidad elegida y libera el mapa de s
   assert.equal(manager.sun.castShadow, false);
   assert.ok(manager.scene.fog.far <= 130);
   manager.setQuality('alta');
-  assert.equal(manager.sun.shadow.mapSize.x, 2048);
+  assert.equal(manager.sun.shadow.mapSize.x, 4096);
   assert.equal(manager.sun.castShadow, true);
   assert.ok(manager.scene.fog.far > 160);
   assert.equal(manager.sun.shadow.normalBias, .035);
@@ -503,4 +511,34 @@ test('El Chato cuidando o durmiendo al lado espanta al ladrón de la noche: ni p
     // Con paredes no entra nadie: El Chato no tiene a quién espantar.
     assert.deepEqual(noche({ perro: 'cuida', paredes: true }).toasts, []);
   } finally { random.mock.restore(); mock.timers.reset(); }
+});
+
+test('El Chato consulta una vez por tramo, no revisa las cajas lejanas y planea un rodeo antes de llegar al poste', () => {
+  const collisions = new CollisionSystem();
+  const district = {
+    map: Array.from({ length: 12 }, () => Array(12).fill('walkable')),
+    isWalkableAt: () => true,
+    getGroundHeight: () => 0
+  };
+  collisions.addFallObstacle(4.9, 3.9, 5.1, 4.1, 0, 2.4, .1);
+  let far = 0;
+  const box = new THREE.Box3(new THREE.Vector3(120, 0, 100), new THREE.Vector3(130, 6, 103));
+  collisions.colliders.push({ get box() { far++; return box; } });
+  const navigation = new CompanionNavigation(district, collisions);
+  const from = new THREE.Vector3(2, 0, 4), to = new THREE.Vector3(14, 0, 4);
+  const queries = mock.method(collisions, 'queryStatic');
+  far = 0;
+  assert.equal(navigation.clearLine(from, to), false);
+  assert.equal(queries.mock.callCount(), 1);
+  const route = navigation.route(from, to);
+  assert.ok(route.length > 0 && route.some(p => p.z !== 4));
+  assert.equal(far, 0);
+  let prev = from;
+  for (const point of route) { assert.ok(navigation.clearLine(prev, point)); prev = point; }
+  assert.ok(prev.equals(to));
+  assert.equal(navigation.isOpen(Infinity, 4), false);
+  // La consulta incluye la caja al otro lado de la celda, aunque el centro no haya cruzado el borde.
+  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(16.05, 0, 2), new THREE.Vector3(17, 2, 3)) });
+  assert.equal(navigation.isOpen(15.88, 2.5), false);
+  assert.equal(navigation.isOpen(15.75, 2.5), true);
 });

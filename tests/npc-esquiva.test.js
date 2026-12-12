@@ -3,11 +3,13 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import * as THREE from 'three';
 import { PedestrianNavigation } from '../src/world/bogota/PedestrianNavigation.js';
 import { CrowdGrid } from '../src/entities/npc/crowd.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { AVOID, chooseSide, closestApproach, easeSide, passSide, sideStepRoom } from '../src/entities/npc/steering.js';
 import { StreetMinds, seededRandom } from '../src/entities/npc/mind.js';
 import { pathClear, solidAt } from '../src/entities/npc/room.js';
 import { NpcConversations } from '../src/systems/NpcConversations.js';
 import { npcSexo } from '../src/systems/StreetVoices.js';
+import { PLAYER_RADIUS, PLAYER_SPEED_RUN, PLAYER_SPEED_WALK } from '../src/utils/constants.js';
 
 // Esquivarse en la calle: la cuenta del máximo acercamiento, el lado, la rejilla y dos peatones de verdad (Npc real,
 // red real) que se cruzan. El cuerpo es una sustitución: solo se mira lo que se le pide.
@@ -141,6 +143,32 @@ test('en un gentío de más de 32 el jugador siempre entra en la consulta de vec
   // Lejos del jugador la consulta no lo mete por meterlo.
   const far = minds.grid.query(40, 40, 3, minds.neighbors);
   assert.ok(!Array.from(minds.neighbors.subarray(0, far), i => minds.grid.agents[i]).includes(minds._playerAgent));
+});
+
+test('al ceder sin avanzar cuenta el paso lateral, mueve los hombros y apoya hacia atrás si le toca retroceder', async () => {
+  const nav = sidewalk(), a = await walker([20, 0, 2], nav), b = await walker([20.54, 0, 2], nav);
+  straight(a, 20, 44, 2); straight(b, 20.54, 0, 2);
+  a.style = {}; b.style = {};
+  a.root.rotation.y = Math.PI / 2; b.root.rotation.y = -Math.PI / 2;
+  const s = street([a, b]), player = new THREE.Vector3(22, 0, 8);
+  let side = 0, back = 0, min = 0, max = 0, lastX = 20, lastZ = 2;
+  await a.preload();
+  a.lodChar.update = a.fullChar.update = (_dt, pose) => {
+    const sample = pose.pedestrianMotion;
+    if (!a.moving && a.mind.stepping) {
+      const travel = Math.hypot(a.position.x - lastX, a.position.z - lastZ);
+      assert.ok(travel > 0 && Math.abs(travel - sample.distance) < 1e-6);
+      side++;
+    }
+    if (a.mind.backOff && pose.movement?.guardBacking) back++;
+    min = Math.min(min, sample.yaw); max = Math.max(max, sample.yaw);
+    assert.equal(sample.jog, 0);
+    lastX = a.position.x; lastZ = a.position.z;
+  };
+  run(s, 5, player);
+  assert.ok(side > 8 && back > 0 && min < -.15 && max > .08);
+  assert.ok(a.position.x > b.position.x && Math.abs(a._pedestrianMotion.yaw) < .01);
+  a.dispose(); b.dispose(); s.minds.dispose();
 });
 
 test('dos peatones de frente por el mismo andén se cruzan con su espacio, cada uno corriéndose su parte, sin zigzag', async () => {
@@ -343,6 +371,172 @@ test('un empujón del jugador lo corre un poco y lo hace quejarse, sin repetir l
   const { PUSH_PHRASES } = await import('../src/entities/npc/mind.js');
   for (const text of said) assert.ok(PUSH_PHRASES.includes(text));
   a.dispose();
+});
+
+test('el impulso que conserva el jugador al frenar se reparte en un paso, incluso si la rejilla ya lo ve quieto', async () => {
+  for (const hz of [20, 60, 120]) for (const speed of [2.2, 5.6]) {
+    const a = await walker([20, 0, 2], sidewalk()), scene = street([a]);
+    const player = new THREE.Vector3(19.33, 0, 2);
+    a.wait = 60; a.target = null; a.route = []; a.stance = null;
+    let complaints = 0;
+    scene.minds.beginFrame(1 / hz, player);
+    a.mind.onPushed = () => { complaints++; };
+    let previous = Infinity;
+    for (let i = 0; i < hz / 2; i++) {
+      if (i < 3) a.mind.playerContact(speed);
+      const x = a.position.x;
+      scene.minds.beginFrame(1 / hz, player);
+      a.update(1 / hz, { player });
+      const step = a.position.x - x;
+      assert.ok(step >= -1e-7 && step <= previous + 1e-7 && step <= 2.4 / hz);
+      if (i < hz * .2) assert.ok(step > 0, 'sigue apoyando el pie');
+      else assert.ok(step < 1e-7, 'ya recuperó el equilibrio');
+      previous = step;
+    }
+    assert.equal(complaints, 1);
+    assert.ok(Math.abs(a.position.x - 20 - (speed > 5 ? .22 : .15488)) < 1e-6);
+    assert.equal(a.mind.stepping, false);
+    a.dispose();
+  }
+});
+
+test('el peatón distingue una pasada muy cerca del hombro y un contacto que caducó mientras estaba ocupado', async () => {
+  const a = await walker([20, 0, 2], sidewalk()), scene = street([a]);
+  const player = new THREE.Vector3(18.9, 0, 2);
+  a.wait = 60; a.target = null; a.route = []; a.stance = null;
+  scene.minds.beginFrame(.1, player);
+  player.x = 19.315;
+  scene.minds.beginFrame(.1, player);
+  a.update(.1, { player });
+  assert.ok(a.mind.pushCooldown <= 0, 'aún hay 15 mm de espacio');
+  a.mind.playerContact(4);
+  player.x = 19.33;
+  scene.minds.beginFrame(.1, player);
+  scene.minds.beginFrame(.1, player);
+  a.update(.1, { player });
+  assert.ok(a.mind.pushCooldown <= 0);
+  assert.equal(a.position.x, 20);
+  a.dispose();
+});
+
+test('al recibir un empujón en una fila solo se corre hasta donde le deja el vecino de atrás', async () => {
+  const nav = sidewalk(), a = await walker([20, 0, 2], nav), b = await walker([20.55, 0, 2], nav);
+  a.wait = b.wait = 30;
+  const scene = street([a, b]), player = new THREE.Vector3(18.9, 0, 2);
+  scene.minds.beginFrame(.1, player);
+  player.x = 19.33;
+  scene.minds.beginFrame(.1, player);
+  a.update(.1, { player });
+  assert.ok(a.mind.pushCooldown > 0, 'reaccionó al hombro a 67 cm');
+  assert.ok(a.position.x > 20, 'tenía un centímetro libre detrás');
+  assert.ok(a.position.distanceTo(b.position) >= 2 * AVOID.body - 1e-8);
+  a.dispose(); b.dispose();
+});
+
+test('un segundo empujón lo hace dejarle más distancia al jugador y el recelo se pasa sin acusaciones', async () => {
+  const a = await walker([20, 0, 2], sidewalk()), scene = street([a]);
+  const player = new THREE.Vector3(18.9, 0, 2);
+  a.wait = 60; a.target = null; a.route = []; a.stance = null;
+  a.root.rotation.y = Math.PI / 2;
+  const bump = () => {
+    player.x = a.position.x - 1.1;
+    scene.minds.beginFrame(.1, player);
+    player.x = a.position.x - .67;
+    scene.minds.beginFrame(.1, player);
+    a.update(.1, { player });
+    assert.ok(a.mind.startledUntil > scene.minds.time);
+    run(scene, 1.2, player);
+    assert.ok(a.mind.encounter.target()?.isPlayer);
+    assert.ok(Math.sin(a.root.rotation.y) < -.7, 'se volvió a mirar a quien lo empujó');
+    return a.mind.playerRoom;
+  };
+  const first = bump();
+  run(scene, 4.1, player);
+  const second = bump();
+  assert.ok(first > 1 && second > first);
+  assert.equal(a.mind.refusesAlms(), false);
+  assert.equal(a.mind.aware.memory.strongest(scene.minds.time), null);
+  assert.equal(a.fleeTimer, 0);
+  run(scene, 19, player);
+  assert.equal(a.mind.playerRoom, 0);
+  a.dispose(); scene.minds.dispose();
+});
+
+test('abre paso al jugador que se acerca caminando, elige el lado libre y respeta la pared y el asiento', async () => {
+  for (const scenario of ['libre', 'poste', 'pared', 'sentado', 'pasa lejos', 'celular']) {
+    const nav = sidewalk(7), barriers = [];
+    if (scenario === 'poste') barriers.push(pole(19.46, 6));
+    if (scenario === 'pared') barriers.push(pole(20, 5));
+    const a = await walker([20, 0, 6], nav, { collisions: solids(barriers) });
+    a.wait = 60; a.target = null; a.route = []; a.stance = scenario === 'sentado' ? 'banca' : null;
+    if (scenario === 'celular') a.stance = 'celular';
+    const player = new THREE.Vector3(scenario === 'pasa lejos' ? 21.1 : 20, 0, 2), scene = street([a]);
+    let closest = Infinity, movedAt = null;
+    run(scene, scenario === 'pared' ? 1.9 : 4, player, () => {
+      if (scenario === 'celular' && a.mind.asideLeft > 0) assert.equal(a._stanceNow(), null);
+      if (Math.abs(a.position.x - 20) > .03 && movedAt === null) movedAt = 6 - player.z;
+      closest = Math.min(closest, player.distanceTo(a.position));
+      player.z += 1.5 / 60;
+    });
+    if (scenario === 'libre' || scenario === 'poste' || scenario === 'celular') {
+      assert.ok(movedAt > 1, 'abrió paso antes del contacto');
+      assert.ok(closest > .75, `${scenario}, ${closest} m`);
+      assert.ok(scenario === 'poste' ? a.position.x > 20.8 : a.position.x < 19.2, 'eligió un lado libre');
+      if (scenario === 'celular') assert.equal(a._stanceNow(), 'celular', 'retomó lo que hacía');
+    } else assert.ok(a.position.distanceTo(a.home) < .01, scenario);
+    a.dispose(); scene.minds.dispose();
+  }
+});
+
+test('distingue la marcha normal con teclado de la carrera incluso cuando pasan por el mismo lugar', async () => {
+  for (const speed of [PLAYER_SPEED_WALK, PLAYER_SPEED_RUN]) {
+    for (const lateral of [0, .9]) {
+      const a = await walker([20, 0, 6], sidewalk(8));
+      a.wait = 15; a.target = null; a.route = []; a.stance = null; a.root.rotation.y = Math.PI;
+      const scene = street([a]), player = new THREE.Vector3(20 + lateral, 0, 0);
+      let closest = Infinity, startled = false;
+      run(scene, 12 / speed, player, () => {
+        closest = Math.min(closest, a.position.distanceTo(player));
+        if (a.mind.startledUntil > scene.minds.time) startled = true;
+        player.z += speed / 60;
+      });
+      assert.ok(closest > .75, `a ${speed} m/s pasó a ${closest} m`);
+      assert.equal(startled, speed === PLAYER_SPEED_RUN);
+      if (lateral && speed === PLAYER_SPEED_WALK) assert.equal(a.position.distanceTo(a.home), 0);
+      a.dispose(); scene.minds.dispose();
+    }
+  }
+});
+
+test('el que está en la calle no se corre ni se queja al pasar un corredor por el piso de arriba', async () => {
+  const nav = sidewalk(), a = await walker([20, 0, 2], nav);
+  a.wait = 30;
+  const scene = street([a]), player = new THREE.Vector3(16, 3.5, 2.1), start = a.position.clone();
+  for (let i = 0; i < 100; i++) {
+    player.x += 4 / 60;
+    scene.minds.beginFrame(1 / 60, player);
+    a.update(1 / 60, { player });
+    assert.deepEqual(a.position, start);
+    assert.ok(a.mind.pushCooldown <= 0);
+    assert.equal(a.mind.asideLeft, 0);
+  }
+  a.dispose();
+});
+
+test('un empujón se detiene ante el cilindro de un poste o el borde de un desnivel', async () => {
+  for (const edge of [false, true]) {
+    const nav = sidewalk(), collisions = new CollisionSystem(), p = await walker([20, 0, 2], nav, { collisions });
+    p.wait = 30;
+    if (edge) p.groundHeight = x => x > 20.02 ? -2 : 0;
+    else collisions.addFallObstacle(20.38, 1.9, 20.58, 2.1, 0, 5, .1);
+    const scene = street([p]), player = new THREE.Vector3(18.9, 0, 2);
+    scene.minds.beginFrame(.1, player); player.x = 19.33; scene.minds.beginFrame(.1, player);
+    p.update(.1, { player });
+    assert.ok(p.mind.pushCooldown > 0);
+    assert.ok(Math.abs(p.position.x - (edge ? 20 : 20.11)) < 1e-8);
+    assert.equal(p.position.y, 0);
+    p.dispose();
+  }
 });
 
 test('parado en el andén, se quita de lado cuando alguien viene corriendo derecho hacia él', async () => {
@@ -845,6 +1039,41 @@ test('con el paraguas abierto pide 25 cm más: dos con paraguas se cruzan más a
   assert.ok(withUmbrella >= without + .3, `sin paraguas a ${without.toFixed(2)} m, con paraguas a ${withUmbrella.toFixed(2)} m`);
 });
 
+test('fuera de cámara la lluvia abre los paraguas para la esquiva y al entrar bajo techo deja de contarlos', async t => {
+  const pass = async wet => {
+    const nav = sidewalk(3), dt = 1 / 60;
+    const a = await walker([8, 0, 2], nav), b = await walker([24, 0, 2], nav);
+    const { minds } = street([a, b]);
+    t.after(() => { a.dispose(); b.dispose(); minds.dispose(); });
+    straight(a, 8, 36, 2);
+    straight(b, 24, 4, 2);
+    a.person.paraguas = b.person.paraguas = 0;
+    const ctx = { player: new THREE.Vector3(16, 0, 12), isRaining: wet, frustum: { intersectsSphere: () => false } };
+    let closest = Infinity;
+    for (let i = 0; i < 600; i++) {
+      minds.beginFrame(dt, ctx.player);
+      a.update(dt, ctx); b.update(dt, ctx);
+      closest = Math.min(closest, a.position.distanceTo(b.position));
+      assert.ok(!a.root.visible && !b.root.visible && !a.umbrella && !b.umbrella);
+      assert.equal(a.umbrellaOpen, wet);
+    }
+    assert.ok(a.position.x > b.position.x + 6);
+    if (wet) {
+      a.fijo = { techo: true, out: false };
+      a._updateConduct(dt, ctx);
+      assert.ok(!a.umbrellaOpen);
+      a.fijo.out = true;
+      a._updateConduct(dt, ctx);
+      assert.ok(a.umbrellaOpen);
+      a._updateConduct(dt, { ...ctx, isRaining: false });
+      assert.ok(!a.umbrellaOpen);
+    }
+    return closest;
+  };
+  const dry = await pass(false), rain = await pass(true);
+  assert.ok(rain > 1.3 && rain > dry + .45, JSON.stringify({ dry, rain }));
+});
+
 test('la gente que está en district.npcs entra en la rejilla aunque no esté en trafficPedestrians, y quien no está en la calle no', async () => {
   // Como con la gente que PedestrianCrowd muestra y esconde: `trafficPedestrians` se copió una sola vez al empezar.
   const nav = sidewalk(3);
@@ -883,13 +1112,13 @@ test('el paso que mira los sólidos deja salir de una caja en la que ya está, y
 /**
  * Gente en un andén. `movers` ({ from, to, z = 2, speed }) andan en línea recta, en el orden de la calle (de ahí sale
  * el número); `stills` ({ kind: 'jugador' | 'peatón', x, z }) están quietos, o andan muy despacio hacia `to` a `speed`.
- * Quien llega a su destino sale de la calle. `playerStep(player, time)` mueve al jugador en cada cuadro.
+ * Quien llega a su destino sale de la calle. `playerStep(player, time, npcs)` mueve al jugador en cada cuadro.
  * Devuelve lo más cerca que estuvieron dos que andan (`between`) y uno que anda de un quieto (`toStill`), y de cada
  * caminante: cuándo llegó, cuánto se devolvió, si cambió de ruta, su parada más larga y cuánto pasó a menos de 0,6 m
  * de un quieto.
  */
-async function crowd({ rows = 3, isWalkable, movers, stills = [], seconds = 40, onFrame = () => {}, playerStep = null }) {
-  const nav = sidewalk(rows), opts = { isWalkable };
+async function crowd({ rows = 3, isWalkable, collisions, movers, stills = [], seconds = 40, dt = 1 / 60, onFrame = () => {}, playerStep = null }) {
+  const nav = sidewalk(rows), opts = { isWalkable, collisions };
   const walkers = [];
   for (const m of movers) {
     const z = m.z ?? 2, npc = await walker([m.from, 0, z], nav, opts);
@@ -910,20 +1139,20 @@ async function crowd({ rows = 3, isWalkable, movers, stills = [], seconds = 40, 
   const scene = street([...walkers.map(w => w.npc), ...quiet.filter(q => q.pin || q.slow)]);
   let between = Infinity, toStill = Infinity, time = 0;
   run(scene, seconds, player, () => {
-    time += 1 / 60;
-    if (playerStep) playerStep(player, time);
+    time += dt;
+    if (playerStep) playerStep(player, time, scene.district.npcs);
     for (const q of quiet) if (q.pin) q.position.set(q.pin.x, 0, q.pin.z);
     const walking = walkers.filter(w => w.at === null);
     for (const w of walking) {
       const p = w.npc.position.x * w.dir;
       w.best = Math.max(w.best, p); w.back = Math.max(w.back, w.best - p);
       if (w.npc.route !== w.route) w.turned = true;
-      w.stopped = w.npc.mind.paceFactor() < .05 ? w.stopped + 1 / 60 : 0;
+      w.stopped = w.npc.mind.paceFactor() < .05 ? w.stopped + dt : 0;
       w.longestStop = Math.max(w.longestStop, w.stopped);
       let near = Infinity;
       for (const q of quiet) near = Math.min(near, Math.hypot(w.npc.position.x - q.position.x, w.npc.position.z - q.position.z));
       toStill = Math.min(toStill, near);
-      if (near < .6) w.close += 1 / 60;
+      if (near < .6) w.close += dt;
       for (const o of walking) if (o !== w) between = Math.min(between, w.npc.position.distanceTo(o.npc.position));
     }
     onFrame(walkers, time);
@@ -934,8 +1163,9 @@ async function crowd({ rows = 3, isWalkable, movers, stills = [], seconds = 40, 
       const i = scene.district.npcs.indexOf(w.npc);
       scene.district.npcs.splice(i, 1); scene.district.trafficPedestrians.splice(scene.district.trafficPedestrians.indexOf(w.npc), 1);
     }
-  });
+  }, dt);
   for (const w of walkers) w.npc.dispose();
+  scene.minds.dispose();
   for (const q of quiet) q.dispose?.();
   return { between, toStill, walkers };
 }
@@ -944,6 +1174,93 @@ async function crowd({ rows = 3, isWalkable, movers, stills = [], seconds = 40, 
 const orderAt20 = (names, order = [], seen = new Set()) => Object.assign(walkers => {
   walkers.forEach((w, k) => { if (!seen.has(k) && (w.npc.position.x - 20) * w.dir > .3) { seen.add(k); order.push(names[k]); } });
 }, { order });
+
+function stepTowardWalker(collisions, dt, start, speed) {
+  const contact = {}, step = new THREE.Vector3(0, 0, speed * dt);
+  return function move(player, time, npcs) {
+    if (time < start || time >= start + .4) return;
+    collisions.resolveMove(player, step, PLAYER_RADIUS, player, npcs, contact);
+    if (contact.resident) {
+      move.touched ??= contact.resident;
+      contact.resident.mind.playerContact(Math.max(0, contact.nz * speed));
+    }
+  };
+}
+
+test('si el jugador cierra el lado elegido, ambos peatones siguen su ruta incluso junto a la esquina de un puesto', async () => {
+  const cases = [];
+  for (const hz of [20, 60, 120]) for (const dir of [-1, 1]) {
+    cases.push({ hz, dir, from: 32, offset: .2, start: 8.7 }, { hz, dir, from: 32, offset: .1, start: 8.85, booth: true });
+  }
+  // Al salir dos metros más atrás, ambos llegan a la altura del jugador
+  // justo al mismo tiempo. Frenada al límite y cambio de quién pasa primero.
+  cases.push({ hz: 60, dir: -1, from: 34, offset: .1, start: 9.3 }, { hz: 120, dir: 1, from: 34, offset: .1, start: 9.75 });
+  for (const { hz, dir, from, offset, start, booth } of cases) {
+    const dt = 1 / hz, collisions = new CollisionSystem();
+    const playerStep = stepTowardWalker(collisions, dt, start, dir * 2.5);
+    if (booth) collisions.add({ position: new THREE.Vector3(19.6, 0, 2 + dir * 1.55) }, new THREE.Vector3(1.4, 2, .9));
+    const scenario = `${hz} Hz, lado ${dir} a ${start} s, ${booth ? 'con puesto' : 'andén libre'}`;
+    let inside = false;
+    const r = await crowd({
+      dt, seconds: 18, collisions, movers: [{ from: 6, to: 36 }, { from, to: 4 }],
+      stills: [{ kind: 'jugador', x: 20, z: 2 - dir * offset }],
+      playerStep,
+      onFrame(walkers) {
+        for (const { npc: { position: p } } of walkers) if (solidAt(collisions, p.x, p.y, p.z)) inside = true;
+      }
+    });
+    const [a, b] = r.walkers;
+    if (from === 32) {
+      assert.ok(playerStep.touched === b.npc, `${scenario}, el jugador le corta el paso al segundo`);
+      assert.ok(r.between >= AVOID.squeeze, scenario);
+    } else assert.ok(!playerStep.touched, `${scenario}, frenan antes de tocar al jugador`);
+    assert.ok(!inside && !a.turned && !b.turned, scenario);
+    assert.ok(r.toStill >= PLAYER_RADIUS + AVOID.body - 1e-7 && r.between >= 2 * AVOID.body, scenario);
+    assert.ok(a.npc.position.x > 23 && b.npc.position.x < 14, scenario);
+    for (const w of r.walkers) {
+      assert.ok(w.back < .22 && w.longestStop < 1.2, scenario);
+      assert.ok(Math.abs(w.npc.position.z - 2) < .025, scenario);
+    }
+  }
+});
+
+test('cuando el jugador lo arrima a un puesto el peatón recupera espacio y cambia de lado sin repetir la espera', async () => {
+  // Un caminante más rápido llega por fuera del paso habitual. Su lado quedaba
+  // cerrado por el puesto y el otro peatón le cedía de nuevo cada ocho segundos.
+  const dt = 1 / 30, collisions = new CollisionSystem();
+  collisions.add({ position: new THREE.Vector3(20.01, 0, .24) }, new THREE.Vector3(1.56, 2, .9));
+  const playerStep = stepTowardWalker(collisions, dt, 7.36, -1.84);
+  const { walkers: [a, b], between, toStill } = await crowd({
+    dt, seconds: 16, collisions, movers: [{ from: 6, to: 36, speed: 1.28 }, { from: 32, to: 4, speed: 1.55 }],
+    stills: [{ kind: 'jugador', x: 20, z: 2.15 }], playerStep,
+    onFrame(walkers) {
+      for (const { npc: { position: p } } of walkers) assert.ok(!solidAt(collisions, p.x, p.y, p.z));
+    }
+  });
+  assert.ok(playerStep.touched === b.npc && !a.turned && !b.turned);
+  assert.ok(b.back > .1 && b.back <= AVOID.backMax);
+  assert.ok(between >= AVOID.enough && toStill >= PLAYER_RADIUS + AVOID.body - 1e-7);
+  assert.ok(a.longestStop < 1 && b.longestStop < 1);
+  assert.ok(a.npc.position.x > 22 && b.npc.position.x < 17);
+});
+
+test('si el contacto recorta el último paso conserva el destino hasta llegar', async () => {
+  const a = await walker([19.96, 0, 2], sidewalk()), scene = street([a]);
+  straight(a, 18, 20, 2);
+  const target = a.target, player = new THREE.Vector3(20.532, 0, 2.35);
+  scene.minds.beginFrame(.05, player);
+  a.update(.05, { player });
+  assert.ok(a.position.x > 19.96 && a.position.x < 19.99);
+  assert.ok(a.position.distanceTo(player) >= PLAYER_RADIUS + AVOID.body);
+  assert.equal(a.target, target);
+  player.z = 5;
+  scene.minds.beginFrame(.05, player);
+  a.update(.05, { player });
+  assert.equal(a.position.x, 20);
+  assert.equal(a.target, null);
+  a.dispose();
+  scene.minds.dispose();
+});
 
 test('quien cede un paso angosto deja pasar también al que viene en fila detrás, y no se le echa encima al quieto', async () => {
   // `a` va de 6 a 36; `b` viene de 34 a 4 y `c` lo sigue 2 o 3 m detrás; hay alguien quieto en x = 20, a 0,2-0,6 m de

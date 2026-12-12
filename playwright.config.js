@@ -19,7 +19,10 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5188 --strictPort',
+    // Las pruebas de jugabilidad entran directamente. intro.spec.js ejercita
+    // la apertura completa con ?intro=auto y su repetición con ?intro=1.
+    env: { VITE_INTRO_INICIAL: '0' },
+    command: 'npm run dev -- --host 127.0.0.1 --port 5188 --strictPort --no-open',
     url: 'http://127.0.0.1:5188',
     reuseExistingServer: false,
     timeout: 120_000

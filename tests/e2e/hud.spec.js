@@ -150,6 +150,50 @@ test('la ayuda de los controles no pisa el radar', async ({ page }) => {
   await page.locator('#needs-toggle').click({ timeout: 3000 });
 });
 
+test('en PC la interacción deja libres los accesos y los avisos del mapa dejan leer la cabecera', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await readyGame(page);
+  await page.evaluate(() => {
+    // El Chato da un verbo y una segunda línea de ayuda. Se queda al lado durante las mediciones.
+    const g = window.__game;
+    g.interaction.update = () => {};
+    g.interaction.currentTarget = g.dog;
+    g.interaction.currentTargetType = 'dog';
+  });
+  await expect(page.locator('#interaction-prompt')).toContainText('El Chato');
+  const pantallas = [[1024, 768], [1280, 720], [1366, 768], [1920, 1080]];
+  for (const [width, height] of pantallas) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => {
+      const controles = [...document.querySelectorAll('#panel-dock button, #camera-toggle, #controls-help-toggle, #hud-dock')];
+      const piezas = [...document.querySelectorAll('#interaction-prompt .cx')].map(el => el.getBoundingClientRect());
+      return controles.filter(el => {
+        const r = el.getBoundingClientRect();
+        return piezas.some(p => p.left < r.right && p.right > r.left && p.top < r.bottom && p.bottom > r.top);
+      }).map(el => el.id);
+    }), { message: `Accesos a ${width} × ${height}` }).toEqual([]);
+  }
+
+  await page.keyboard.press('m');
+  const torre = page.locator('.map-view__place').filter({ hasText: 'Torre Colpatria' });
+  for (const [width, height] of pantallas) {
+    await page.setViewportSize({ width, height });
+    await sinAvisos(page);
+    await torre.click();
+    await expect(page.locator('.loot-toast', { hasText: 'Torre Colpatria' })).toBeVisible();
+    await avisar(page, ['Se despeja el cielo: sale el sol sobre Monserrate.'], 'info');
+    const franjaLibre = await page.evaluate(() => {
+      const solapas = document.querySelector('.pause-tabs').getBoundingClientRect();
+      const titulo = document.getElementById('menu-title').getBoundingClientRect();
+      const avisos = [...document.querySelectorAll('.loot-toast')].map(el => el.getBoundingClientRect());
+      return avisos.length >= 2 && avisos.every(r => r.top >= solapas.bottom && r.bottom < titulo.top);
+    });
+    expect(franjaLibre, `Avisos a ${width} × ${height}`).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Continuar jugando', exact: true }).click();
+  await expect(page.locator('#menu')).toBeHidden();
+});
+
 /** Las cajas de «Ayuda», el ojo de la cámara y la barra de paneles: enteras en pantalla y sin montarse. */
 const choquesAbajo = () => {
   const cajas = { ayuda: 'controls-help-toggle', ojo: 'camera-toggle', barra: 'panel-dock' };
@@ -173,6 +217,49 @@ async function pistaSinRadar(page) {
   expect(pista.right).toBeLessThanOrEqual(page.viewportSize().width);
   await page.evaluate(() => document.activeElement?.blur());
 }
+
+test('las tres acciones del carro caben bajo el personaje con el costal equipado', async ({ page }) => {
+  const errores = [];
+  page.on('pageerror', err => errores.push(err.message));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await readyGame(page, '/?intro=0');
+  const aviso = page.locator('#interaction-prompt');
+  await page.evaluate(() => {
+    const g = window.__game;
+    g._running = false;
+    document.getElementById('quickbar').classList.add('visible');
+    g.hud._pintarPrompt('[E] Robar retrovisor del carro · [Q] Cuidarlo (propina del dueño) · [Y] Forzar la puerta y robarme el carro', g.interaction);
+  });
+  await expect(aviso.locator('.cx__verbo > [aria-hidden]')).toHaveText(['Robar retrovisor', 'Cuidar (propina)', 'Robar carro']);
+  await expect(aviso.locator('.solo-lector')).toHaveText(['Robar retrovisor del carro', 'Cuidarlo (propina del dueño)', 'Forzar la puerta y robarme el carro']);
+  for (const [width, height] of [[900, 600], [1024, 640], [1280, 800], [1440, 900], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => aviso.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const r = el.getBoundingClientRect();
+      const piezas = [...el.querySelectorAll('[data-tecla]')];
+      const controles = document.querySelectorAll('#panel-dock, #camera-toggle, #controls-help-toggle, #hud-dock, #quickbar');
+      return {
+        teclas: piezas.map(p => p.dataset.tecla),
+        cabe: r.top > innerHeight * .77 && r.bottom <= innerHeight && r.height <= (innerWidth < 1280 ? 100 : 60),
+        cruces: [...controles].filter(c => {
+          const b = c.getBoundingClientRect();
+          return piezas.some(p => {
+            const a = p.getBoundingClientRect();
+            return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+          });
+        }).map(c => c.id)
+      };
+    }), { message: `Carro a ${width} × ${height}` })
+      .toEqual({ teclas: ['KeyE', 'KeyQ', 'KeyY'], cabe: true, cruces: [] });
+    const etiqueta = page.locator('#inventory-open .dock-label');
+    if (width < 1640) await page.locator('#inventory-open').hover();
+    await expect(etiqueta).toBeVisible();
+  }
+  await page.evaluate(() => window.__game.hud._pintarPrompt('[Y] Forzar la puerta y robarme el carro'));
+  await expect(aviso.locator('.cx__verbo')).toHaveText('Forzar la puerta y robarme el carro');
+  expect(errores).toEqual([]);
+});
 
 test('la ayuda y el ojo de la cámara quedan enteros a la izquierda de la barra de paneles', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -428,7 +515,7 @@ test('con el celular acostado (568 × 320), dos avisos largos van a la derecha, 
   for (const c of cajas) expect(c.b).toBeLessThanOrEqual(320);
 });
 
-test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubiera cargado en ese tamaño', async ({ page, browser, baseURL }) => {
+test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubiera cargado en ese tamaño', async ({ context, browser, baseURL }) => {
   const textos = REALES.slice(2);
   const medir = (p) => p.evaluate(() => {
     const caja = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
@@ -439,18 +526,22 @@ test('al pasar de 1280 a 320 y volver, el HUD y los avisos quedan como si hubier
   });
   const recienCargado = async (width, height) => {
     const aparte = await browser.newContext({ baseURL, viewport: { width, height } });
-    const otra = await aparte.newPage();
-    await readyGame(otra);
-    await sinAvisos(otra);
-    await avisar(otra, textos);
-    await dosCuadros(otra);
-    const m = await medir(otra);
-    await aparte.close();
-    return m;
+    try {
+      const otra = await aparte.newPage();
+      await readyGame(otra);
+      await sinAvisos(otra);
+      await avisar(otra, textos);
+      await dosCuadros(otra);
+      return await medir(otra);
+    } finally {
+      await aparte.close();
+    }
   };
   const de320 = await recienCargado(320, 568);
   expect(de320.avisos).toHaveLength(1);
 
+  // La referencia anterior ya se cerró. Mantener una única pestaña de juego.
+  const page = await context.newPage();
   await page.setViewportSize({ width: 1280, height: 800 });
   await readyGame(page);
   await sinAvisos(page);

@@ -29,6 +29,13 @@
 #minimap-container.hidden :is(.radar__screen, .radar__calle) { display: none; }
 #minimap-container.hidden .radar__show { display: inline-flex; }
 
+/* En cabina la referencia cercana aprovecha la columna de la flecha vacía.
+   Al activar el GPS vuelve a quedar sitio para el giro. */
+@media (min-width: 900px) and (min-height: 501px) {
+  body.en-cabina .radar__destino:has(.radar__flecha:empty) { grid-template-columns: 0 minmax(0, 1fr) auto; }
+  body.en-cabina .radar__nombre { text-wrap: balance; overflow-wrap: anywhere; }
+}
+
 /* En el celular las herramientas salen al tocar el radar. */
 @media (max-width: 899px), (max-height: 500px) and (orientation: landscape) {
   .radar__screen { display: block; }
