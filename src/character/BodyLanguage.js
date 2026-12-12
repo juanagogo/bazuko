@@ -52,11 +52,12 @@ export class BodyLanguage {
    * `library` es lo que hornea `bakeStances` para este cuerpo; `lod` no gasta en los dedos; `lean`
    * es cuántos radianes inclina el tronco el andar de esta persona.
    */
-  constructor(bones, library, { lod = false, seed = 0, lean = 0 } = {}) {
+  constructor(bones, library, { lod = false, seed = 0, lean = 0, neighbor = false } = {}) {
     this.bones = bones;
     this.library = library;
     this.lod = lod;
     this.lean = lean;
+    this.neighbor = neighbor;
     this.time = seed;
     this.hips = [...bones.values()].find(bone => /hips$/i.test(bone.name));
     this.slots = new Map();
@@ -71,9 +72,10 @@ export class BodyLanguage {
     this.gaitWeight = 0;
     this.stoopNow = 0; this.headNow = 0;
     this.snapNext = false;
+    this.posed = 0; this.posedHip = 0;
     this.koSlots = null;
     this.stoopSlots = null; this.headSlots = null; this.swaySlots = null;
-    this.backSlots = null; this.armSlots = null; this.kneeSlot = null;
+    this.backSlots = null; this.openSlots = null; this.armSlots = null; this.kneeSlot = null;
   }
 
   /** Espacio de una instancia para un hueso, con su valor antes de que la capa lo toque. */
@@ -130,13 +132,13 @@ export class BodyLanguage {
   }
 
   /** ¿Hay algo que aplicar o que retirar? */
-  get active() { return this.layers.length > 0 || this.styleWeight > 0 || this.carryWeight > 0; }
+  get active() { return this.layers.length > 0 || this.styleWeight > 0 || this.carryWeight > 0 || this.posed > 0; }
 
   /** Cuánto pesa ahora una postura que mueve la cadera: 0 de pie, 1 del todo en ella. */
   get hipWeight() {
     let weight = 0;
     for (let i = 0; i < this.layers.length; i++) if (this.layers[i].stance.hipDrop > LOW_HIP_DROP) weight = Math.max(weight, smooth(this.layers[i].weight));
-    return weight;
+    return Math.max(weight, this.posedHip);
   }
 
   /** La siguiente vez entra en su postura de golpe: para quien cambió de postura sin que nadie lo viera. */
@@ -169,13 +171,21 @@ export class BodyLanguage {
    * @param {boolean} blocked     otra capa es dueña de todo el cuerpo: saltar, nadar, dormir, golpe recibido
    * @param {boolean} handsBusy   otra capa es dueña de las manos: pegar, fumar con pipa, señalar
    * @param {boolean} rising      se está parando del piso de afán: la postura baja se retira en RISE_TIME
+   * @param {number|null} benchRise tramo 0..1 de la salida de una banca, con el apoyo de las piernas horneado
+   * @param {string} benchSupport apoyo horneado para el asiento y el calzado
+   * @param {object|null} playerSeat recorrido de ida y vuelta ajustado a la talla del jugador
+   * @param {Array<[string, number]>|null} poses posturas con su peso ya decidido por quien las pide, en orden: van encima
+   *   de `stance` sin transición propia, para un movimiento que lleva su propio reloj (bajarse de un carro)
    */
-  apply(dt, { stance = null, stanceWeight = 1, style = null, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, speed = 0, phase = 0, blocked = false, handsBusy = false, rising = false } = {}) {
+  apply(dt, { stance = null, stanceWeight = 1, style = null, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, speed = 0, phase = 0, blocked = false, handsBusy = false, rising = false, poses = null, benchRise = null, benchSupport = 'parque', playerSeat = null } = {}) {
     const hasStyle = !!style && !blocked;
     // Aunque no haya nada que hacer, la orden se gasta: si no, la próxima postura entraría de un cuadro.
     const snap = this.snapNext;
     this.snapNext = false;
-    if (!stance && !this.layers.length && !hasStyle && this.styleWeight === 0 && this.carryWeight === 0 && ko <= 0) return;
+    this.posed = this.posedHip = 0;
+    const posing = !blocked && ko <= 0 && poses?.length > 0;
+    const benchPath = benchRise != null && ko <= 0 && (playerSeat?.path ?? this.library.knockout?.benchExit?.[benchSupport]);
+    if (!stance && !this.layers.length && !hasStyle && this.styleWeight === 0 && this.carryWeight === 0 && ko <= 0 && !posing && !benchPath) return;
     this.time += dt;
     const stepOf = seconds => (snap ? 1 : dt / seconds);
 
@@ -183,14 +193,24 @@ export class BodyLanguage {
     this.styleWeight = ramp(this.styleWeight, hasStyle && ko <= 0 ? 1 : 0, blocked ? stepOf(RETIRE_TIME) : stepOf(STYLE_TIME));
     this.gaitWeight = ramp(this.gaitWeight, speed >= QUIET_SPEED ? 1 : 0, stepOf(.25));
     const styleWeight = smooth(this.styleWeight);
+    // Los brazos y la columna deben usar la misma inclinación incluso al cambiar de modelo.
+    if (styleWeight > 0) {
+      const damp = snap ? 1 : 1 - Math.exp(-dt * 4);
+      this.stoopNow += ((style?.stoop ?? 0) * styleWeight - this.stoopNow) * damp;
+      this.headNow += ((style?.headDown ?? 0) * styleWeight - this.headNow) * damp;
+    } else if (this.stoopNow || this.headNow) { this.stoopNow = 0; this.headNow = 0; }
 
     if (styleWeight > 0 || this.carryWeight > 0) this._applyArmStyle(style, styleWeight, handsBusy, blocked, stepOf);
     // Con lo que recogió ya en la mano, de subida el brazo va tomando su postura: no llega abajo con el paraguas de lado.
     const backUp = koRising && 1 - ko >= KO_HAND_DOWN && !!stance && !!this._resolve(stance)?.walk;
     this._applyStance(stance, stanceWeight, speed, blocked || handsBusy || (ko > 0 && !backUp), rising, ko, koRising ? null : koFrom, dt, stepOf);
+    if (posing) this._applyPoses(poses);
+    if (benchPath) {
+      this._applyPosePath(benchPath, benchRise, playerSeat);
+      if (playerSeat) this.posedHip = 1 - benchRise;
+    }
     if (ko > 0) this._applyKnockout(ko, koRising, koPlan);
-    if (styleWeight > 0) this._applyBodyStyle(style, styleWeight, phase, dt, snap);
-    else if (this.stoopNow || this.headNow) { this.stoopNow = 0; this.headNow = 0; }
+    if (styleWeight > 0) this._applyBodyStyle(style, styleWeight, phase, playerSeat?.freeTorso);
   }
 
   _applyStance(stance, stanceWeight, speed, retired, rising, ko, koFrom, dt, stepOf) {
@@ -218,6 +238,17 @@ export class BodyLanguage {
     }
   }
 
+  /** Posturas con peso dado, una sobre otra en el orden en que vienen. */
+  _applyPoses(poses) {
+    for (let i = 0; i < poses.length; i++) {
+      const stance = this._resolve(poses[i][0]), weight = clamp01(poses[i][1]);
+      if (!stance || weight <= 0) continue;
+      this._applyLayer(stance, weight);
+      this.posed++;
+      if (stance.hipDrop > LOW_HIP_DROP) this.posedHip = Math.max(this.posedHip, weight);
+    }
+  }
+
   _applyLayer(stance, weight) {
     if (weight <= 0) return;
     const entries = stance.entries;
@@ -228,17 +259,34 @@ export class BodyLanguage {
       const goal = swing > 0 && entry.alt ? _alt.copy(entry.quaternion).slerp(entry.alt, swing) : entry.quaternion;
       entry.slot.bone.quaternion.slerp(goal, weight * entry.peso);
     }
-    if (stance.anchored && this.gaitWeight > 0) this._leanBack(weight);
+    if (stance.anchored) this._anchorArms(stance, weight);
     if (stance.hip) this._moveHip(stance.hip, weight);
   }
 
-  /** Manos en la cadera: el tronco que se inclina al andar no se las lleva hacia delante. */
-  _leanBack(weight) {
-    const angle = this.lean * HIP_ANCHOR * smooth(this.gaitWeight) * weight;
-    if (angle < .001) return;
-    this.backSlots ??= this._axes(this.library.style.leanBack);
-    for (let i = 0; i < this.backSlots.length; i++) {
-      const item = this.backSlots[i];
+  /** Los brazos compensan el giro de la columna cuando las manos están en la cadera. */
+  _anchorArms(stance, weight) {
+    const walking = smooth(this.gaitWeight);
+    let angle = Math.max(0, this.lean) * HIP_ANCHOR * walking * weight;
+    if (this.neighbor && walking < 1 && !this.carryWeight) {
+      // Al escuchar, la postura encorvada llevaría los dedos hasta detrás
+      // del pantalón. Entrar en los bolsillos desde delante de la cintura.
+      const rest = (1 - walking) * weight;
+      if (stance.name === 'bolsillos') angle -= this.stoopNow * rest * (.28 + .9 * (1 - weight));
+      // Primero rodear los costados, después juntar las manos por detrás
+      // del saco. La apertura desaparece en ambos extremos del gesto.
+      if (stance.name === 'manos-atras') {
+        const arc = weight * (1 - weight);
+        angle += rest * (.05 + weight * arc);
+        if (arc > 0) this._turnArms(this.openSlots ??= this._axes(this.library.style.openArms),
+          (1 - walking) * arc * (3 - 3.6 * arc));
+      }
+    }
+    if (Math.abs(angle) >= .001) this._turnArms(this.backSlots ??= this._axes(this.library.style.leanBack), angle);
+  }
+
+  _turnArms(slots, angle) {
+    for (let i = 0; i < slots.length; i++) {
+      const item = slots[i];
       this._touch(item.slot);
       item.slot.bone.quaternion.premultiply(_delta.setFromAxisAngle(item.axis, angle));
     }
@@ -262,14 +310,20 @@ export class BodyLanguage {
 
   /** Por dónde va del camino de `KO_PLANS` y a qué pose se acerca: nada de esto guarda estado. */
   _applyKnockout(ko, rising, planName) {
-    const data = this.library.knockout, plan = KO_PLANS[planName] ?? KO_PLANS.espalda;
-    const path = rising ? plan.rise : plan.fall, t = rising ? 1 - ko : ko;
+    const plan = KO_PLANS[planName] ?? KO_PLANS.espalda;
+    this._applyPosePath(rising ? plan.rise : plan.fall, rising ? 1 - ko : ko);
+  }
+
+  _applyPosePath(path, t, playerSeat = null) {
+    const data = playerSeat ?? this.library.knockout;
     let i = 0;
     while (i < path.length - 2 && t >= path[i + 1][1]) i++;
     const raw = clamp01((t - path[i][1]) / (path[i + 1][1] - path[i][1]));
-    const s = raw + (smooth(raw) - raw) * .5; // sin frenar del todo en cada pose
     const from = path[i][0] && data.keys[path[i][0]], to = path[i + 1][0] && data.keys[path[i + 1][0]];
-    const slots = this.koSlots ??= data.bones.map(item => (this.lod && item.dedo ? null : this._slot(item.boneName)));
+    // El jugador avanza con el reloj de la banca. Frenar en cada clave deslizaría las suelas.
+    const s = playerSeat ? (to ? raw : smooth(raw)) : raw + (smooth(raw) - raw) * .5;
+    const slots = playerSeat ? (playerSeat.slots ??= data.bones.map(item => this._slot(item.boneName)))
+      : (this.koSlots ??= data.bones.map(item => (this.lod && item.dedo ? null : this._slot(item.boneName))));
     for (let n = 0; n < slots.length; n++) {
       const slot = slots[n];
       if (!slot) continue;
@@ -303,12 +357,9 @@ export class BodyLanguage {
   }
 
   /** Encorvar, bajar la cabeza, mecerse y cojear: productos pequeños sobre columna y cuello. */
-  _applyBodyStyle(style, weight, phase, dt, snap) {
+  _applyBodyStyle(style, weight, phase, freeTorso = 1) {
     const list = this.library.style;
-    const damp = snap ? 1 : 1 - Math.exp(-dt * 4);
-    this.stoopNow += ((style?.stoop ?? 0) * weight - this.stoopNow) * damp;
-    this.headNow += ((style?.headDown ?? 0) * weight - this.headNow) * damp;
-    if (Math.abs(this.stoopNow) > .002) this._bend(this.stoopSlots ??= this._axes(list.stoop), this.stoopNow * .5);
+    if (Math.abs(this.stoopNow) > .002) this._bend(this.stoopSlots ??= this._axes(list.stoop), this.stoopNow * .5 * freeTorso);
     if (Math.abs(this.headNow) > .002) this._bend(this.headSlots ??= this._axes(list.head), this.headNow * .6);
     const gait = smooth(this.gaitWeight) * weight;
     if (gait <= 0) return;

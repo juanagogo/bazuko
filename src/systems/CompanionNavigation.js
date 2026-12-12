@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 
+const RADIUS = .24;
+const DX = [-1, 1, 0, 0], DZ = [0, 0, -1, 1];
+
 /** Una cuadrícula compartida con el mapa; BFS solo al cambiar de destino, sin física extra. */
 export class CompanionNavigation {
   constructor(district, collisions) {
     this.district = district;
     this.collisions = collisions;
+    this.nearby = [];
     this.step = 2;
     this.width = district.map?.[0]?.length ?? 0;
     this.height = district.map?.length ?? 0;
@@ -18,19 +22,39 @@ export class CompanionNavigation {
     }
   }
 
-  isOpen(x, z) {
+  // Una consulta al índice de la ciudad por tramo, en lugar de recorrer todas las cajas cada 30 cm.
+  _solids(ax, az, bx, bz) {
+    return this.collisions?.queryStatic?.(Math.min(ax, bx) - RADIUS, Math.min(az, bz) - RADIUS,
+      Math.max(ax, bx) + RADIUS, Math.max(az, bz) + RADIUS, this.nearby) ?? this.collisions?.colliders ?? this.nearby;
+  }
+
+  _free(x, z, solids) {
     if (!this.district.isWalkableAt(x, z)) return false;
-    return !(this.collisions?.colliders ?? []).some(({ box }) =>
-      x > box.min.x - .24 && x < box.max.x + .24 && z > box.min.z - .24 && z < box.max.z + .24);
+    for (let i = 0; i < solids.length; i++) {
+      const { min, max } = solids[i].box;
+      if (x > min.x - RADIUS && x < max.x + RADIUS && z > min.z - RADIUS && z < max.z + RADIUS) return false;
+    }
+    return true;
+  }
+
+  isOpen(x, z) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+    return this._free(x, z, this._solids(x, z, x, z));
   }
 
   clearLine(from, to) {
-    const count = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / .3));
+    if (!Number.isFinite(from.x + from.z + to.x + to.z)) return false;
+    return this._clear(from.x, from.z, to.x, to.z);
+  }
+
+  _clear(ax, az, bx, bz) {
+    const solids = this._solids(ax, az, bx, bz);
+    const count = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / .3));
     for (let i = 0; i <= count; i++) {
       const t = i / count;
-      if (!this.isOpen(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t)) return false;
+      if (!this._free(ax + (bx - ax) * t, az + (bz - az) * t, solids)) return false;
     }
-    return true;
+    return !this.collisions?.postBlocksGroundPath?.(ax, az, bx, bz, this.district.getGroundHeight?.(ax, az) ?? 0, RADIUS);
   }
 
   nearest(position) {
@@ -59,16 +83,15 @@ export class CompanionNavigation {
     let head = 0, tail = 1;
     while (head < tail && previous[target] < 0) {
       const id = queue[head++], x = id % this.width, z = Math.floor(id / this.width);
-      const neighbors = [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]];
       for (let direction = 0; direction < 4; direction++) {
-        const [nx, nz] = neighbors[direction];
+        const nx = x + DX[direction], nz = z + DZ[direction];
         if (nx < 0 || nz < 0 || nx >= this.width || nz >= this.height) continue;
         const next = nz * this.width + nx;
         if (!this.walkable[next] || previous[next] >= 0) continue;
         const bit = 1 << direction;
         if (!(this.checked[id] & bit)) {
           this.checked[id] |= bit;
-          if (this.clearLine(this.point(id), this.point(next))) this.edges[id] |= bit;
+          if (this._clear(x * this.step, z * this.step, nx * this.step, nz * this.step)) this.edges[id] |= bit;
         }
         if (!(this.edges[id] & bit)) continue;
         previous[next] = id; queue[tail++] = next;

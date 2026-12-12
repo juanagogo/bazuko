@@ -5,8 +5,10 @@
 // cuerpo), con una sola consulta por trecho y sin cierres ni listas nuevas por llamada.
 
 import { hypot } from './hypot.js';
+import { pedestrianContact } from '../../systems/pedestrianContact.js';
 
 const _solids = [];
+const _hit = {};
 const BODY = .2;   // m de radio del cuerpo, el de Npc al huir
 const WALK_STEP = .25; // m entre dos puntos de la red que se miran a lo largo del trecho
 
@@ -30,6 +32,22 @@ export function pathClear(npc, x, z, dx, dz) {
   const steps = Math.max(1, Math.ceil(hypot(dx, dz) / WALK_STEP));
   for (let k = 1; k <= steps; k++) if (!npc.isWalkable(x + dx * k / steps, z + dz * k / steps)) return false;
   return !crossesSolid(npc.collisions, npc.position, x, z, dx, dz);
+}
+
+/** Un paso imprevisto también puede acercarlo al mobiliario que queda fuera de la ruta por el andén. */
+export function reactionClear(npc, dx, dz, radius) {
+  const p = npc.position, collisions = npc.collisions;
+  if (!pathClear(npc, p.x, p.z, dx, dz)) return false;
+  if (!collisions?.queryFallObstacles) return true;
+  const near = collisions.queryFallObstacles(Math.min(p.x, p.x + dx) - radius, Math.min(p.z, p.z + dz) - radius,
+    Math.max(p.x, p.x + dx) + radius, Math.max(p.z, p.z + dz) + radius, _solids);
+  for (const entry of near) {
+    if (entry.box.max.y < p.y + .25 || entry.box.min.y > p.y + 1.6) continue;
+    if (!pedestrianContact(p, dx, dz, radius, entry, _hit)) continue;
+    // Permite rozar el límite o salir de un hueco donde lo dejaron empujado.
+    if (_hit.time < 1 - 1e-8 && dx * _hit.nx + dz * _hit.nz < -1e-10) return false;
+  }
+  return true;
 }
 
 /**

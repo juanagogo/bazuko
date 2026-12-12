@@ -7,7 +7,7 @@ import { metros } from './formato.js';
 import { pasarTexto, dibujo } from './pictos.js';
 import { iconChar } from './icons.js';
 import { modoEntrada, teclaVisible } from '../core/modoEntrada.js';
-import { CARTON, CARTON_MOJADO, CINTA, MARCADOR, ROJO, flechaJugador, hornearPlano, rutaRoja, xRoja } from './planoRadar.js';
+import { CARTON, CARTON_MOJADO, CINTA, MARCADOR, ROJO, flechaJugador, hornearPlano, rutaRoja, tramoAPie, xRoja } from './planoRadar.js';
 
 const ZOOM_KEY = 'bazuko.minimap_zoom';
 const SIZE_KEY = 'bazuko.minimap_size';
@@ -39,8 +39,74 @@ export function formatDistance(m) {
 /** La distancia como se lee en el cartón: 109 m, 1,2 km. */
 export const metrosALaVista = metros;
 
+const cercaDeLaBajada = (gps, distancia) => gps.driving && gps.dropOff && distancia <= 5;
+
+function entradaAlTaller(gps, distancia) {
+  for (const { remaining, right, approach = Infinity } of gps.workshopTurns ?? []) {
+    const hastaGiro = distancia - remaining;
+    if (hastaGiro > Math.min(12, approach)) return 'Acceso en carro';
+    if (hastaGiro > 2) return (right ? 'Der.' : 'Izq.') + ' en ' + formatDistance(hastaGiro);
+    if (hastaGiro > -6) return right ? 'Gire a la der.' : 'Gire a la izq.';
+  }
+  return 'Frene bajo techo';
+}
+
+/** Lectura compartida por radar, pausa y mapa. El destino guardado sigue siendo la puerta del local. */
+export function resumenDeRuta(gps, posicion) {
+  if (!gps?.route?.length || !posicion) return gps?.driving ? 'Sin ruta en carro' : 'Sin ruta a pie';
+  const falta = gps.remainingDistance(posicion);
+  if (!gps.driving) return formatDistance(falta) + ' a pie';
+  if (gps.toWorkshop) return formatDistance(falta) + ' en carro. ' + entradaAlTaller(gps, falta);
+  const pie = formatDistance(gps.walkingDistance ?? 0);
+  if (cercaDeLaBajada(gps, falta)) return gps.walkingDistance < 2 ? 'Bájate aquí' : 'Bájate aquí y sigue ' + pie + ' a pie';
+  const carro = formatDistance(falta) + ' en carro';
+  return gps.walkingDistance < 2 ? carro : carro + ' y ' + pie + ' a pie';
+}
+
 const PRIMERO = 1e12;
 const llaveDe = (poi) => poi.x * 4099 + poi.z;
+const densidad = () => Math.min(2, globalThis.window?.devicePixelRatio || 1);
+
+// Con el plano reducido se pierde el relleno tenue de las vías, sobre todo en el
+// Portal. Repasar sus dos bordes una sola vez, sin rayas entre carriles o cruces.
+function perfilarCalzadas({ canvas, worldWidth }, { ancho, desdeZ, hastaZ, T, tipo }) {
+  const ctx = canvas.getContext('2d');
+  const paso = canvas.width / worldWidth * T;
+  const alto = hastaZ - desdeZ + 1;
+  const arriba = new Uint8Array(ancho + 1);
+  const vertical = new Int32Array(ancho + 1).fill(-1);
+  ctx.save();
+  ctx.setTransform(paso, 0, 0, paso, 0, 0);
+  ctx.beginPath();
+  // La última columna y fila, vacías, cierran los tramos abiertos hacia el borde.
+  for (let y = 0; y <= alto; y++) {
+    let izquierda = 0, horizontal = -1;
+    for (let x = 0; x <= ancho; x++) {
+      const suelo = y < alto && x < ancho ? tipo(x, y + desdeZ) : null;
+      const calle = suelo === 'road' || suelo === 'busway' ? 1 : 0;
+      if (calle !== izquierda) {
+        if (vertical[x] < 0) vertical[x] = y;
+      } else if (vertical[x] >= 0) {
+        ctx.moveTo(x, vertical[x]);
+        ctx.lineTo(x, y);
+        vertical[x] = -1;
+      }
+      if (calle !== arriba[x]) {
+        if (horizontal < 0) horizontal = x;
+      } else if (horizontal >= 0) {
+        ctx.moveTo(horizontal, y);
+        ctx.lineTo(x, y);
+        horizontal = -1;
+      }
+      arriba[x] = izquierda = calle;
+    }
+  }
+  ctx.lineWidth = .85 / T;
+  ctx.strokeStyle = MARCADOR;
+  ctx.globalAlpha = .58;
+  ctx.stroke();
+  ctx.restore();
+}
 
 export class Minimap {
   constructor() {
@@ -67,9 +133,8 @@ export class Minimap {
     this.raster = null;
     this.plano = null;
     this.setSize(this.size, false);
-    this._bindControls();
-
-    this._lastUpdate = 0;
+    this._vista = {};
+    this._lastUpdate = -Infinity;
     this._cachedNearest = '';
     this._letra = false;
     this._puestos = [];
@@ -77,6 +142,7 @@ export class Minimap {
     this._escritosAhora = new Set();
     this._cerca = [];
     this._hayTrazo = false;
+    this._bindControls();
 
     // game.js maneja las teclas N y +/− de forma centralizada
   }
@@ -121,12 +187,16 @@ export class Minimap {
     // El lienzo sigue el tamaño CSS (tamaño elegido y pantalla) con la densidad de píxeles real.
     if (this.canvas && typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(([entry]) => {
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const dpr = densidad();
         const { width, height } = entry.contentRect;
         if (!width || !height) return;
-        this.canvas.width = Math.round(width * dpr);
-        this.canvas.height = Math.round(height * dpr);
-        this._lastUpdate = 0;
+        const w = Math.round(width * dpr), h = Math.round(height * dpr);
+        if (this.canvas.width === w && this.canvas.height === h) return;
+        // Cambiar una dimensión borra el lienzo. El observador se dispara después
+        // del cuadro al entrar en cabina, desplegar el radar o volver a la calle.
+        if (this.canvas.width !== w) this.canvas.width = w;
+        if (this.canvas.height !== h) this.canvas.height = h;
+        if (this.visible && this.ctx && this._vista.playerPos) this._dibujar(this._vista);
       }).observe(this.canvas);
     }
   }
@@ -149,7 +219,9 @@ export class Minimap {
   /** El plano se hornea una sola vez, aquí, a partir de los tiles que trae el raster de la ciudad. */
   setRaster(raster) {
     this.raster = raster;
-    this.plano = hornearPlano(raster?.tiles?.());
+    const tiles = raster?.tiles?.();
+    this.plano = hornearPlano(tiles);
+    if (this.plano) perfilarCalzadas(this.plano, tiles);
   }
 
   toggle() {
@@ -197,26 +269,38 @@ export class Minimap {
   update(playerPos, cameraYaw = 0, pois = [], now = performance.now(), { gps = null, running = false, needs = null } = {}) {
     if (!this.visible || !this.ctx || !this.canvas || !playerPos) return;
 
+    // Guardar también los giros entre refrescos, sin crear otra lista de lugares.
+    const vista = this._vista;
+    vista.playerPos = playerPos;
+    vista.cameraYaw = cameraYaw;
+    vista.pois = pois;
+    vista.gps = gps;
+    vista.needs = needs;
     // Actualizar a ~20 FPS para eficiencia
     if (now - this._lastUpdate < 50) return;
     const dt = Math.min(.25, (now - this._lastUpdate) / 1000);
     this._lastUpdate = now;
 
-    const suggestion = !gps?.waypoint && needs?.need ? suggestPlace(pois, playerPos, needs) : null;
-    const suggested = suggestion?.poi ?? null;
-
     const target = this.zoomBase * (running ? RUN_ZOOM : 1);
     this.range += (target - this.range) * Math.min(1, dt * 2.5);
+    this._dibujar(vista);
+  }
+
+  // Redibujar por un cambio de tamaño no adelanta el reloj ni modifica el alcance.
+  _dibujar({ playerPos, cameraYaw, pois, gps, needs }) {
+    const suggestion = !gps?.waypoint && needs?.need ? suggestPlace(pois, playerPos, needs) : null;
+    const suggested = suggestion?.poi ?? null;
 
     const ctx = this.ctx;
     const w = this.canvas.width;
     const h = this.canvas.height;
-    const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
+    const dpr = densidad();
+    const cabina = globalThis.document?.body?.classList?.contains?.('en-cabina');
     const cx = w / 2;
     const cy = h * .6; // el jugador va algo abajo para ver más hacia el frente
     const scale = (h * .5) / this.range;
     const sin = Math.sin(cameraYaw), cos = Math.cos(cameraYaw);
-    const pad = 11 * dpr;
+    const pad = 13 * dpr;
     const px = playerPos.x, pz = playerPos.z;
     // Proyección relativa a la cámara: arriba es el frente de la vista.
     const projectX = (x, z) => cx + ((x - px) * cos - (z - pz) * sin) * scale;
@@ -244,26 +328,37 @@ export class Minimap {
     if (plano) ctx.drawImage?.(plano.canvas, plano.originX, plano.originZ, plano.worldWidth, plano.worldHeight);
     const route = gps?.waypoint ? gps.remainingRoute(playerPos) : [];
     rutaRoja(ctx, route, scale / dpr);
+    tramoAPie(ctx, gps, scale / dpr);
     ctx.restore();
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     const letra = this._letraLista();
-    const [nx, ny] = clamp(projectX(px, pz - 100000), projectY(px, pz - 100000));
-    const destino = gps?.waypoint ? clamp(projectX(gps.waypoint.x, gps.waypoint.z), projectY(gps.waypoint.x, gps.waypoint.z)) : null;
+    let [nx, ny] = clamp(projectX(px, pz - 100000), projectY(px, pz - 100000));
+    const objetivo = gps?.waypoint ?? suggested;
+    const marca = objetivo ? clamp(projectX(objetivo.x, objetivo.z), projectY(objetivo.x, objetivo.z)) : null;
+    // Si la equis o el aro caen al norte, apartar la letra por el mismo borde.
+    // El destino y la ruta conservan su posición exacta.
+    const hueco = 20 * dpr;
+    if (marca && (nx - marca[0]) ** 2 + (ny - marca[1]) ** 2 < hueco ** 2) {
+      const alLado = (norte, punto, limite, distanciaAlBorde) => {
+        const margen = Math.sqrt(hueco ** 2 - distanciaAlBorde ** 2);
+        const a = punto - margen, b = punto + margen;
+        return a >= pad && (norte <= punto || b > limite - pad) ? a : Math.min(b, limite - pad);
+      };
+      if (nx <= pad + .01 || nx >= w - pad - .01) ny = alLado(ny, marca[1], h, nx - marca[0]);
+      else nx = alLado(nx, marca[0], w, ny - marca[1]);
+    }
 
     // Lo que no se tapa nunca reserva su sitio antes de escribir los dibujos.
-    const size = 17 * dpr;
+    const compacto = cabina && h < 132 * dpr;
+    const size = (compacto ? 15 : 17) * dpr;
     const puestos = this._puestos;
     puestos.length = 0;
     puestos.push(nx, ny);
-    if (destino) puestos.push(destino[0], destino[1]);
-    let sugeridoX = 0, sugeridoY = 0;
-    if (suggested) {
-      [sugeridoX, sugeridoY] = clamp(projectX(suggested.x, suggested.z), projectY(suggested.x, suggested.z));
-      puestos.push(sugeridoX, sugeridoY);
-    }
+    if (cabina) puestos.push(cx, cy);
+    if (marca) puestos.push(marca[0], marca[1]);
 
     // Dibujos del mundo: los de más cerca primero; si dos se pisan, se escribe solo uno. El que ya estaba escrito conserva
     // su sitio, para que al girar no se turnen dos dibujos vecinos.
@@ -278,7 +373,7 @@ export class Minimap {
       const d2 = (poi.x - px) ** 2 + (poi.z - pz) ** 2;
       // En un empate gana el último: los lugares fijos van después de puestos y fogatas.
       if (d2 <= nearestDist) { nearestDist = d2; nearestPoi = poi; }
-      if (poi !== suggested && d2 < lejos) cerca.push([poi, escritos.has(llaveDe(poi)) ? d2 - PRIMERO : d2]);
+      if (letra && poi !== suggested && d2 < lejos) cerca.push([poi, escritos.has(llaveDe(poi)) ? d2 - PRIMERO : d2]);
     }
     nearestDist = Math.sqrt(nearestDist);
     if (letra) {
@@ -312,13 +407,14 @@ export class Minimap {
     // Los lugares fijos que quedan lejos no se escriben: un trazo corto en el borde dice hacia dónde quedan.
     // Se pinta en una sola pasada, sin letra y sin reacomodar nada: al girar, cada trazo corre por el borde.
     this._hayTrazo = false;
+    const mitadTrazo = (compacto ? 3 : 4.5) * dpr;
     for (const poi of pois) {
       if (!poi.fijo || poi === suggested || ahora.has(llaveDe(poi))) continue;
       if (gps?.waypoint && gps.waypoint.x === poi.x && gps.waypoint.z === poi.z) continue;
       const [ax, ay, afuera] = clamp(projectX(poi.x, poi.z), projectY(poi.x, poi.z));
       if (!afuera) continue;
       const vx = ax - cx, vy = ay - cy, largo = Math.hypot(vx, vy) || 1;
-      const ux = vx / largo * 4.5 * dpr, uy = vy / largo * 4.5 * dpr;
+      const ux = vx / largo * mitadTrazo, uy = vy / largo * mitadTrazo;
       if (!this._hayTrazo) { this._hayTrazo = true; ctx.beginPath(); }
       ctx.moveTo(ax - ux, ay - uy);
       ctx.lineTo(ax + ux, ay + uy);
@@ -326,10 +422,10 @@ export class Minimap {
     if (this._hayTrazo) {
       ctx.lineCap = 'round';
       ctx.strokeStyle = cara;
-      ctx.lineWidth = 7 * dpr;
+      ctx.lineWidth = (compacto ? 5 : 7) * dpr;
       ctx.stroke();
       ctx.strokeStyle = MARCADOR;
-      ctx.lineWidth = 3.4 * dpr;
+      ctx.lineWidth = (compacto ? 2.4 : 3.4) * dpr;
       ctx.stroke();
       ctx.lineCap = 'butt';
     }
@@ -355,8 +451,8 @@ export class Minimap {
 
     // El norte en el borde, siempre visible.
     if (letra) {
-      ctx.font = `800 ${13 * dpr}px ${LETRA}`;
-      ctx.strokeStyle = cara;
+      ctx.font = `800 ${(cabina ? 16 : 14) * dpr}px ${LETRA}`;
+      ctx.strokeStyle = CINTA;
       ctx.lineWidth = 4 * dpr;
       ctx.strokeText('N', nx, ny);
       ctx.fillStyle = MARCADOR;
@@ -365,6 +461,7 @@ export class Minimap {
 
     // Lugar sugerido: aro rojo con su dibujo, encima de los demás y anclado al borde si está lejos.
     if (suggested) {
+      const [sugeridoX, sugeridoY] = marca;
       ctx.beginPath();
       ctx.arc(sugeridoX, sugeridoY, 11 * dpr, 0, Math.PI * 2);
       ctx.fillStyle = cara;
@@ -380,7 +477,7 @@ export class Minimap {
     }
 
     // Destino del GPS: si no cabe, se queda en el borde mirando hacia allá.
-    if (destino) xRoja(ctx, destino[0], destino[1], 6.8 * dpr);
+    if (gps?.waypoint) xRoja(ctx, marca[0], marca[1], 6.8 * dpr);
     flechaJugador(ctx, cx, cy, 9 * dpr);
 
     if (this.infoEl) {
@@ -406,6 +503,11 @@ export class Minimap {
     const sector = (x, z) => this._sector(playerPos, yaw, x, z);
     if (gps?.waypoint) {
       const { name, icon } = gps.waypoint;
+      if (gps.driving) {
+        const ahead = gps.lookAhead(playerPos, 12);
+        const mostrarRumbo = ahead && !cercaDeLaBajada(gps, gps.remainingDistance(playerPos));
+        return `${icon} ${name}\n${resumenDeRuta(gps, playerPos)}${mostrarRumbo ? ', ' + sector(ahead.x, ahead.z) : ''}`;
+      }
       if (!gps.route.length) return `${icon} ${name}\nSin ruta a pie`;
       const ahead = gps.lookAhead(playerPos, 12);
       return `${icon} ${name}\n${formatDistance(gps.remainingDistance(playerPos))}, ${sector(ahead.x, ahead.z)}`;
@@ -423,7 +525,7 @@ export class Minimap {
   /** Lo que se lee en el cartón: flecha, nombre y distancia. Cada celda se escribe solo cuando cambia. */
   _pintarDestino(playerPos, yaw, gps, nearestPoi, nearestDist, suggestion, pois = []) {
     if (!this.nombreEl) return;
-    let flecha = '', nombre = '', metros = '';
+    let flecha = '', nombre = '', metros = '', bajada;
     const haciaLugar = (poi, dist) => {
       flecha = dist < 2 ? dibujo('bandera') : this._sector(playerPos, yaw, poi.x, poi.z).split(' ')[0];
       nombre = poi.name;
@@ -433,8 +535,15 @@ export class Minimap {
       nombre = gps.waypoint.name;
       if (gps.route.length) {
         const ahead = gps.lookAhead(playerPos, 12);
-        flecha = this._sector(playerPos, yaw, ahead.x, ahead.z).split(' ')[0];
-        metros = metrosALaVista(gps.remainingDistance(playerPos));
+        const distancia = gps.remainingDistance(playerPos), cerca = cercaDeLaBajada(gps, distancia);
+        flecha = cerca ? dibujo('bandera') : this._sector(playerPos, yaw, ahead.x, ahead.z).split(' ')[0];
+        metros = cerca ? 'Aquí' : metrosALaVista(distancia);
+        if (gps.toWorkshop) {
+          bajada = { precio: '', hacer: entradaAlTaller(gps, distancia) };
+        } else if (gps.driving) {
+          const pie = gps.walkingDistance >= 2 ? metrosALaVista(gps.walkingDistance) + ' a pie' : '';
+          if (cerca || pie) bajada = { precio: '', hacer: cerca ? 'Bajarse (Y)' : 'Luego ' + pie };
+        }
       } else {
         flecha = pasarTexto(gps.waypoint.icon);
         metros = 'sin ruta';
@@ -457,16 +566,16 @@ export class Minimap {
       metros = metrosALaVista(nearestDist);
     }
     nombre = NOMBRE_A_LA_VISTA[nombre] ?? nombre;
-    this._pintarOrden(suggestion);
+    this._pintarOrden(suggestion, bajada);
     if (this._flechaVista !== flecha) { this._flechaVista = flecha; this.flechaEl.textContent = flecha; }
     if (this._nombreVisto !== nombre) { this._nombreVisto = nombre; this.nombreEl.textContent = nombre; }
     if (this._metrosVistos !== metros) { this._metrosVistos = metros; this.metrosEl.textContent = metros; }
   }
 
   /** La segunda línea del destino: el precio y qué hacer. La tecla es un dibujo de tecla, y con el dedo no existe. */
-  _pintarOrden(suggestion) {
+  _pintarOrden(suggestion, bajada) {
     if (!this.ordenEl) return;
-    const orden = ordenDeSugerencia(suggestion);
+    const orden = bajada ?? ordenDeSugerencia(suggestion);
     const modo = modoEntrada();
     const clave = orden ? `${orden.precio}|${orden.hacer}|${modo}` : '';
     if (clave === this._ordenVista) return;

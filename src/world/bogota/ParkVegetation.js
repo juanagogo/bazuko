@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { streetWetness } from '../../character/streetMaterials.js';
 import { LAKE_PARK, lakeRadius, lakeWaterInfo, onLakeBridge } from './LakePark.js';
 import { chainSunField } from './SunFieldShader.js';
 
@@ -32,17 +33,31 @@ function random(seed) {
 
 const sectorAt = (x, z) => `${Math.floor(x / PARK_VEGETATION.sectorSize)},${Math.floor(z / PARK_VEGETATION.sectorSize)}`;
 const distanceToGrid = (value, origin, spacing) => Math.abs(value - origin - Math.round((value - origin) / spacing) * spacing);
+const footprintRadius = radius => radius + PARK_VEGETATION.windBounds + PARK_VEGETATION.clearance;
+
+function summarize(clusters) {
+  const kinds = Object.fromEntries(KINDS.map(kind => [kind, 0]));
+  const sectors = new Set();
+  let maxHeight = 0, coveredArea = 0;
+  for (const { kind, sector, height, radius } of clusters) {
+    kinds[kind]++;
+    sectors.add(sector);
+    maxHeight = Math.max(maxHeight, height);
+    coveredArea += Math.PI * radius * radius;
+  }
+  return { clusters, metrics: { clusters: clusters.length, sectors: sectors.size, kinds, maxHeight, coveredArea } };
+}
 
 /**
  * Solo planifica sobre césped existente. Cada huella incluye follaje, viento y
  * margen; ni caminos, reservas ni agua reciben geometría decorativa.
  * isReserved(x, z, radius) puede proteger mobiliario u otros puntos del distrito.
+ * excludeFootprint(x, z, radius) retira grupos seleccionados sin ocupar su cupo con nuevas plantas.
  */
 export function planParkVegetation({ map, tileSize = 2, groundHeight = () => .06,
-  getWaterInfo = lakeWaterInfo, isReserved = () => false } = {}) {
-  const clusters = [], counts = Object.fromEntries(KINDS.map(kind => [kind, 0]));
-  const result = { clusters, metrics: { clusters: 0, sectors: 0, kinds: counts, maxHeight: 0, coveredArea: 0 } };
-  if (!map?.length || !(tileSize > 0) || !Number.isFinite(tileSize)) return result;
+  getWaterInfo = lakeWaterInfo, isReserved = () => false, excludeFootprint = null } = {}) {
+  const clusters = [];
+  if (!map?.length || !(tileSize > 0) || !Number.isFinite(tileSize)) return summarize(clusters);
   const tileAt = (x, z) => map[Math.round(z / tileSize)]?.[Math.round(x / tileSize)];
   const reserved = (x, z, radius = 0) => {
     const shelter = PARK_VEGETATION.shelter;
@@ -52,7 +67,7 @@ export function planParkVegetation({ map, tileSize = 2, groundHeight = () => .06
   // ni de un tile cuyo centro quede fuera del tablero curvo.
   const safePoint = (x, z) => tileAt(x, z) === 'grass' && !onLakeBridge(x, z) && !getWaterInfo(x, z) && !reserved(x, z);
   const footprint = (x, z, radius) => {
-    const margin = radius + PARK_VEGETATION.windBounds + PARK_VEGETATION.clearance;
+    const margin = footprintRadius(radius);
     if (reserved(x, z, margin)) return null;
     const y = groundHeight(x, z);
     if (!Number.isFinite(y) || y > 1.2 || y < LAKE_PARK.surfaceY) return null;
@@ -87,9 +102,11 @@ export function planParkVegetation({ map, tileSize = 2, groundHeight = () => .06
       if (!safePoint(x, z)) continue;
       const y = groundHeight(x, z);
       if (!Number.isFinite(y) || y > 1.2) continue;
-      let edge = false;
+      let edge = false, besideWalk = false;
       for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
-        if (map[row + dz]?.[col + dx] !== 'grass') edge = true;
+        const neighbor = map[row + dz]?.[col + dx];
+        if (neighbor !== 'grass') edge = true;
+        if (neighbor === 'plaza') besideWalk = true;
       }
       const nearLake = z >= LAKE_PARK.z0 && lakeRadius(x, z) < 1.1;
       const spacing = z >= LAKE_PARK.z0 ? 12 : 8;
@@ -97,7 +114,7 @@ export function planParkVegetation({ map, tileSize = 2, groundHeight = () => .06
       if (!edge && !nearLake && treeDistance > 3 && rng() > .12) continue;
       const key = sectorAt(x, z);
       if (!bins.has(key)) bins.set(key, []);
-      bins.get(key).push({ x, z, seed, score: rng() + (nearLake ? 2 : edge ? 1 : .35) });
+      bins.get(key).push({ x, z, seed, besideWalk, score: rng() + (nearLake ? 2 : edge ? 1 : .35) });
     }
   }
   const sectors = [...bins].map(([key, anchors]) => ({ key, anchors: anchors.sort((a, b) => b.score - a.score), count: 0 }));
@@ -119,31 +136,34 @@ export function planParkVegetation({ map, tileSize = 2, groundHeight = () => .06
         if (sectorAt(x, z) !== sector.key) continue;
         const shore = z >= LAKE_PARK.z0 && lakeRadius(x, z) > 1 && lakeRadius(x, z) < 1.095;
         const roll = rng();
-        const kind = shore && roll < .82 ? 'reeds' : roll < .22 ? 'shrub' : roll < .29 ? 'flowers' : 'grass';
+        // Las flores señalan el paseo. El prado abierto conserva pastos y arbustos,
+        // y en la franja húmeda tienen prioridad los juncos.
+        const kind = shore && roll < .82 ? 'reeds' : anchor.besideWalk && roll < .105 ? 'flowers' :
+          roll < .22 ? 'shrub' : 'grass';
         const radius = kind === 'shrub' ? .44 + rng() * .12 : .25 + rng() * .12;
         if (clusters.some(other => Math.hypot(other.x - x, other.z - z) < (other.radius + radius) * .92)) continue;
         const support = footprint(x, z, radius);
         if (!support) continue;
         const height = kind === 'reeds' ? .5 + rng() * .1 : kind === 'shrub' ? .4 + rng() * .14 : .27 + rng() * .15;
         clusters.push({ kind, x, z, ...support, radius, height, seed: hash(anchor.seed, n, 81), sector: sector.key });
-        sector.count++; counts[kind]++;
-        result.metrics.maxHeight = Math.max(result.metrics.maxHeight, height);
-        result.metrics.coveredArea += Math.PI * radius * radius;
+        sector.count++;
       }
     }
   }
-  result.metrics.clusters = clusters.length;
-  result.metrics.sectors = sectors.filter(sector => sector.count > 0).length;
-  return result;
+  return summarize(excludeFootprint
+    ? clusters.filter(({ x, z, radius }) => !excludeFootprint(x, z, footprintRadius(radius)))
+    : clusters);
 }
 
 const PALETTE = {
   grass: ['#607b45', '#7b8950', '#4b6941', '#8b8c56'],
   shrub: ['#496646', '#648056', '#77905c', '#526f53'],
   reeds: ['#7a8959', '#939362', '#627b50'],
-  flowers: ['#d0cdb2', '#c2bb83', '#b3bfa1'],
+  flowers: ['#eadcc8', '#c190a6', '#e3b667'],
   seed: ['#77735a', '#96866b']
 };
+const colors = Object.fromEntries(Object.entries(PALETTE).map(([key, values]) => [key, values.map(value => new THREE.Color(value))]));
+const pollen = new THREE.Color('#c9872d');
 
 function createMaterial(windTime) {
   const material = new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true,
@@ -152,11 +172,18 @@ function createMaterial(windTime) {
   material.userData.windTime = windTime;
   material.onBeforeCompile = shader => {
     shader.uniforms.parkWindTime = windTime;
-    shader.vertexShader = `uniform float parkWindTime;\nattribute vec3 treeWind;\n${shader.vertexShader}`
+    shader.uniforms.parkWet = streetWetness;
+    shader.vertexShader = `uniform float parkWindTime;\nuniform float parkWet;\nattribute vec3 treeWind;\n${shader.vertexShader}`
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-        transformed.x += sin(parkWindTime * treeWind.y + treeWind.x) * treeWind.z;
-        transformed.z += cos(parkWindTime * treeWind.y * .73 + treeWind.x) * treeWind.z * .72;
+        float bend = treeWind.z * (.78 + .22 * parkWet);
+        transformed.x += sin(parkWindTime * treeWind.y + treeWind.x) * bend;
+        transformed.z += cos(parkWindTime * treeWind.y * .73 + treeWind.x) * bend * .72;
+        transformed.y -= treeWind.z * parkWet * .28;
       `);
+    shader.fragmentShader = 'uniform float parkWet;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor *= 1. - .24 * parkWet;
+        diffuseColor.rgb *= 1. - .19 * parkWet;`);
   };
   material.customProgramCacheKey = () => 'park-vegetation-v1';
   return chainSunField(material);
@@ -165,7 +192,6 @@ function createMaterial(windTime) {
 // Geometría directa por sector: no se crean cientos de Mesh ni texturas alpha.
 function addCluster(batch, plant) {
   const rng = random(plant.seed), phase = rng() * TAU, frequency = .7 + rng() * .45;
-  const colors = Object.fromEntries(Object.entries(PALETTE).map(([key, values]) => [key, values.map(value => new THREE.Color(value))]));
   const choose = kind => colors[kind][Math.floor(rng() * colors[kind].length)];
   const vertex = (x, y, z, color, shade = 1) => {
     const i = batch.positions.length / 3;
@@ -178,9 +204,20 @@ function addCluster(batch, plant) {
   };
   const blade = (x, z, y, length, width, yaw, lean, color) => {
     const dx = Math.cos(yaw), dz = Math.sin(yaw), sx = -dz * width / 2, sz = dx * width / 2;
-    const a = vertex(x - sx, y, z - sz, color, .68), b = vertex(x + sx, y, z + sz, color, .68);
-    const c = vertex(x + dx * lean * .35 - sx * .6, y + length * .55, z + dz * lean * .35 - sz * .6, color, .96);
-    const d = vertex(x + dx * lean * .35 + sx * .6, y + length * .55, z + dz * lean * .35 + sz * .6, color, 1);
+    if (plant.kind === 'shrub') {
+      // Hojas anchas y algo dobladas por el nervio central.
+      const mx = x + dx * lean * .44, mz = z + dz * lean * .44;
+      const base = vertex(x, y, z, color, .51);
+      const left = vertex(mx - sx, y + length * .69, mz - sz, color, .82);
+      const right = vertex(mx + sx, y + length * .72, mz + sz, color, .97);
+      const ridge = vertex(mx, y + length * .83, mz, color, 1.14);
+      const end = vertex(x + dx * lean, y + length * .89, z + dz * lean, color, 1.05);
+      batch.indices.push(base, right, ridge, ridge, right, end, ridge, end, left, ridge, left, base);
+      return;
+    }
+    const a = vertex(x - sx, y, z - sz, color, .48), b = vertex(x + sx, y, z + sz, color, .55);
+    const c = vertex(x + dx * lean * .25 - sx * .67, y + length * .62, z + dz * lean * .25 - sz * .67, color, .87);
+    const d = vertex(x + dx * lean * .25 + sx * .67, y + length * .62, z + dz * lean * .25 + sz * .67, color, 1);
     const tip = vertex(x + dx * lean, y + length, z + dz * lean, color, 1.08);
     batch.indices.push(a, b, c, b, d, c, c, d, tip);
   };
@@ -206,12 +243,14 @@ function addCluster(batch, plant) {
       const h = plant.height * (.7 + rng() * .3);
       stem(x, z, h, choose('grass'), .006);
       blade(x, z, h * .27, h * .35, .032, angle, .08, choose('grass'));
-      const color = choose('flowers'), center = vertex(x, h, z, color, .88);
+      const color = choose('flowers'), center = vertex(x, h + .005, z, pollen);
       for (let petal = 0; petal < 5; petal++) {
-        const yaw = petal / 5 * TAU;
-        const a = vertex(x + Math.cos(yaw - .4) * .032, h + .008, z + Math.sin(yaw - .4) * .032, color);
-        const b = vertex(x + Math.cos(yaw + .4) * .032, h + .008, z + Math.sin(yaw + .4) * .032, color);
-        batch.indices.push(center, a, b);
+        const yaw = angle + petal / 5 * TAU;
+        const at = (offset, radius, lift, shade) => vertex(x + Math.cos(yaw + offset) * radius,
+          h + lift, z + Math.sin(yaw + offset) * radius, color, shade);
+        const a = at(.52, .029, .011, .87), b = at(-.52, .029, .011, .92);
+        const c = at(.22, .046, .016, 1), d = at(-.22, .046, .016, 1.04);
+        batch.indices.push(center, a, b, a, c, d, a, d, b);
       }
     }
   } else {
