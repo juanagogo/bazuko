@@ -166,7 +166,9 @@ export class Sala {
     this.player.polvoGolpes?.update(dt);
     this.sangre?.update(dt);
     if (this.animationPreview.name) this.animationPreview.update(dt);
-    else this.player.update(dt, this.cameraRig.camera, null, alturaDelPiso, this.npcs);
+    else if (this.player.root.visible && !this.carjack?.driving) {
+      this.player.update(dt, this.cameraRig.camera, this.collisions ?? null, alturaDelPiso, this.npcs);
+    }
     for (const update of this.updaters) update(dt);
   }
 
@@ -175,6 +177,7 @@ export class Sala {
     const now = performance.now();
     const real = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
+    this.leerAtajos?.(this.input);
     const dt = this.paused ? (this.stepRequested ? 1 / 60 : 0) : real * this.timeScale;
     this.stepRequested = false;
 
@@ -182,7 +185,9 @@ export class Sala {
     this.cameraRig.prepareMovement();
     // Las caladas, el combo y los efectos corren con `timeScale`; con x30 un cigarrillo dura 20 s.
     this.updateSimulation(dt);
-    this.cameraRig.follow(this.player.position, real, null, this.player.speed, this.input.isRunning, this.player.movement);
+    const manejo = this.carjack?.driving ? this.carjack : null;
+    this.cameraRig.follow(manejo?.posicionVisual ?? this.player.position, real, manejo ? null : this.collisions,
+      this.player.speed, this.input.isRunning, this.player.movement, manejo);
     this.psychosis.update(dt, this.cameraRig);
     this.effects.update(dt);
     this.sceneMgr.followTarget?.(this.player.position, this.hour);

@@ -89,6 +89,7 @@ const NO_GAZE = new Set(['dormido', 'acurrucado', 'celular', 'telefono']);
 export const STAND_PHRASES = ['¡Quieto ahí! ¿Usted qué se cree?', '¡A mí no me venga con eso!', '¡Respete, que lo estoy viendo!', '¡Váyase de aquí o llamo a la policía!'];
 export const REPORT_PHRASES = ['¡Policía! ¡Por aquí están robando!', '¡Llamen a la policía!', '¡Ese de ahí! ¡Que alguien avise a la patrulla!'];
 export const WATCH_PHRASES = ['¡Uy, se armó la pelea!', '¿Qué pasó allá?', 'Eso se puso feo.', 'Mire, mire, allá.'];
+export const CRASH_PHRASES = ['¡Uy, qué totazo!', '¿Está bien el conductor?', '¡Cuidado con los vidrios!', '¿Todos bien ahí?'];
 
 const NONE = 0, BACK = 1, STAND = 2, FLINCH = 3;
 const EXITS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -213,6 +214,7 @@ export class Awareness {
       if (!bus.alive(id, now)) continue;
       const i = bus.slot(id);
       if (bus.origin[i] === npc) continue; // su propio grito
+      if ((bus.kind[i] === 'choque' || bus.kind[i] === 'pito') && Math.abs(bus.y[i] - npc.position.y) > 1.5) continue;
       const x = bus.x[i], z = bus.z[i], d = hypot(x - px, z - pz);
       if (d > bus.radius[i] && d > range) continue;
       let seen = canSee(px, pz, yaw, x, z, range), source = bus.origin[i];
@@ -236,6 +238,10 @@ export class Awareness {
     }
     const before = this.level;
     if (best > .02) {
+      if (kind === 'choque' && best > .32) {
+        this.mind.leaveTalk();
+        this.mind.startledUntil = now + .52;
+      }
       this.alarm = Math.min(1, this.alarm + best * this.mind.temper.gain);
       this.lastStimulus = now;
       const source = origin?.position ? origin : null;
@@ -332,7 +338,7 @@ export class Awareness {
   _watchFar(now, d, tx, tz) {
     const npc = this.npc, mind = this.mind;
     if (!(mind.temper.far > 0) || npc.fijo || LOW_STANCES.has(npc.stance) || npc._riseLeft > 0) return false;
-    const scene = this.system.bus.sceneNear(tx, tz, 4, now);
+    const scene = this.system.bus.sceneNear(tx, tz, 4, now, this.npc.position.y);
     if (!scene) return false;
     if (this._farScene !== scene.id) { this._farScene = scene.id; this._farChoice = mind.random() < mind.temper.far; }
     const ds = hypot(npc.position.x - scene.x, npc.position.z - scene.z);
@@ -614,7 +620,7 @@ export class Awareness {
     // Para ir hasta allá hay que haberse enterado; a quien le pasa a menos de `passBy` no le hace falta más.
     const passer = temper.watch <= 0 && temper.glance;
     if (temper.watch <= 0 && !passer || this.level < 1 && !passer) return this._tellNow();
-    const near = sys.bus.sceneNear(npc.position.x, npc.position.z, passer ? REACT.passBy : REACT.watchReach, now);
+    const near = sys.bus.sceneNear(npc.position.x, npc.position.z, passer ? REACT.passBy : REACT.watchReach, now, npc.position.y);
     if (!near) return this._tellNow();
     // El indiferente que pasa cerca afloja el paso y voltea a mirar, se detenga o no, mientras no la haya dejado atrás.
     if (passer && Math.abs(wrap(Math.atan2(near.x - npc.position.x, near.z - npc.position.z) - (npc.root?.rotation.y ?? 0))) < REACT.gazeBehind) {
@@ -746,7 +752,8 @@ export class Awareness {
     scene.watchers++;
     this._tellAt = Infinity;
     this.mind.leaveTalk();
-    if (this.mind.random() < .3 && !(npc._bubbleTimer > 0)) npc.say(WATCH_PHRASES[Math.floor(this.mind.random() * WATCH_PHRASES.length)]);
+    const phrases = scene.kind === 'choque' ? CRASH_PHRASES : WATCH_PHRASES;
+    if (this.mind.random() < .3 && !(npc._bubbleTimer > 0)) npc.say(phrases[Math.floor(this.mind.random() * phrases.length)]);
   }
 
   /** ¿Tiene a alguien encima (a menos de `room`) en (x, z)? */

@@ -1,5 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import { CARJACK } from './CarjackSystem.js';
+import { contactoCarro, MIN_ABOLLADURA } from './impactoCarro.js';
 import { alturaPorTrayecto, apoyarCarroAlBajar, huellaRuedas, poseDeApoyo } from './apoyoCarro.js';
 import { EntornoCarroFisico, GRUPO_CHASIS, GRUPO_SOLIDO, RAYO_RUEDA } from './EntornoCarroFisico.js';
 
@@ -136,6 +137,7 @@ class CarroFisico {
   }
 
   _mandos({ acelerador, direccion, frenoMano }, velocidad) {
+    frenoMano ||= this.sistema.pasoPeatones.frenando > 0;
     const mando = this.mandos.actualizar(PASO_FISICO, velocidad, acelerador, direccion, frenoMano);
     const fuerzaPorRueda = mando.motor * (mando.motor < 0 ? CARJACK.acceleration * .7 : CARJACK.acceleration) * MASA / 4;
     const freno = mando.freno ? CARJACK.braking * mando.freno : acelerador ? 0 : CARJACK.drag;
@@ -158,7 +160,9 @@ class CarroFisico {
     }
     // El controlador por rayos carece de fricción estática longitudinal en una pendiente.
     // El freno de estacionamiento retiene X/Z únicamente al detenerse; los muelles siguen libres.
-    const reposar = !mando.motor && Math.hypot(this.lineal.x, this.lineal.z) < .16 &&
+    // Soltar el bloqueo X/Z antes de un impacto. Si solo queda Y libre,
+    // un choque lateral puede lanzar el carro verticalmente.
+    const reposar = !mando.motor && !this.entorno.puedeRecibirGolpe && Math.hypot(this.lineal.x, this.lineal.z) < .16 &&
       this.vehiculo.wheelIsInContact(0) && this.vehiculo.wheelIsInContact(3);
     if (reposar !== this.inmovil) {
       this.inmovil = reposar;
@@ -191,20 +195,61 @@ class CarroFisico {
     this._leerPose();
   }
 
-  _paso(mandos) {
+  // Rapier expresa la normal en el orden interno del par. Se escoge la cara que
+  // sostuvo el mayor impulso, no la última que visitó el índice de colisiones.
+  _contacto(perdida, rumboEntrada, vx, vz) {
+    let mayor = -1;
+    this.mundo.contactPairsWith(this.caja, otro => {
+      if (otro.collisionGroups() !== GRUPO_SOLIDO) return;
+      this.mundo.contactPair(this.caja, otro, (cara, invertida) => {
+        let fuerza = 0;
+        for (let i = 0; i < cara.numContacts(); i++) fuerza += cara.contactImpulse(i);
+        if (fuerza <= 0 || fuerza <= mayor) return;
+        const n = cara.normal(), horizontal = Math.hypot(n.x, n.z);
+        if (horizontal < .5) return;
+        const k = (invertida ? 1 : -1) / horizontal;
+        const entrada = this.entorno.porCollider.get(otro.handle);
+        const v = entrada?.vehicle && this.sistema.traficoCercano.enPaso(entrada, this.entorno.instante, PASO_FISICO);
+        const impacto = v ? ((v.x - vx) * n.x + (v.z - vz) * n.z) * k : perdida;
+        if (impacto <= this.estado.golpe) return;
+        mayor = fuerza;
+        this.estado.golpe = impacto;
+        if (impacto < MIN_ABOLLADURA) return;
+        const { x, y, z } = this.pie;
+        this.estado.contacto = contactoCarro(this.carro, v?.ahora ?? entrada,
+          x, y, z, rumboEntrada, n.x * k, n.z * k);
+      });
+    });
+  }
+
+  _paso(mandos, instante) {
     this._leerPose();
     this.centroAnterior.copy(this.centro);
     this.rotacionAnterior.copy(this.rotacion);
     const { x, z } = this.pie;
     this.nivel = this.suelo(x, z, this.nivel);
-    this.entorno.actualizar(x, z, this.nivel);
+    this.entorno.actualizar(x, z, this.nivel, instante);
     this._mandos(mandos, this._limitarVelocidad());
     this.entorno.actualizarRuedas(this.ruedas, this.centro, this.rotacion, this.mandos.giro);
     if (!this.chasis.isSleeping()) this.vehiculo.updateVehicle(PASO_FISICO, undefined, RAYO_RUEDA);
     this._limitarVelocidad();
-    const rapidez = Math.hypot(this.lineal.x, this.lineal.z);
+    const vx = this.lineal.x, vz = this.lineal.z;
+    const rapidez = Math.hypot(vx, vz);
+    // La normal de Rapier corresponde a la orientación al entrar en el contacto.
+    // Usar el giro del rebote desplazaría una marca de esquina hacia el centro.
+    const fx = this.frente.x, fz = this.frente.z;
     this.mundo.step();
     this._leerPose();
+    const peatones = this.sistema.pasoPeatones;
+    const parte = peatones.cerca.length ? peatones.limite(x, z, fx, -fz,
+      this.pie.x, this.pie.z, this.frente.x, -this.frente.z, PASO_FISICO) : 1;
+    if (parte < 1) {
+      this.chasis.setTranslation(this.centro.lerp(this.centroAnterior, 1 - parte), true);
+      this.chasis.setRotation(this.rotacion.slerp(this.rotacionAnterior, 1 - parte), true);
+      this.chasis.setLinvel({ x: 0, y: this.lineal.y, z: 0 }, true);
+      this.chasis.setAngvel(CERO, true);
+      this._leerPose();
+    }
     let velocidad = this._limitarVelocidad();
     const dx = this.pie.x - x, dz = this.pie.z - z;
     const distancia = dx * this.frente.x + dz * this.frente.z;
@@ -220,10 +265,12 @@ class CarroFisico {
     } else {
       this.estado.distancia += distancia;
       const perdida = rapidez - Math.hypot(this.lineal.x, this.lineal.z);
-      if (perdida > this.estado.golpe && perdida > .1) {
-        this.mundo.contactPairsWith(this.caja, otro => {
-          if (otro.collisionGroups() === GRUPO_SOLIDO) this.estado.golpe = perdida;
-        });
+      // Un carro que viene de frente puede incluso aumentar la rapidez
+      // absoluta al empujarnos. También hay que mirar el cambio de dirección.
+      const empuje = this.sistema.traficoCercano.porCarro.size &&
+        (Math.abs(this.lineal.x - vx) > .3 || Math.abs(this.lineal.z - vz) > .3);
+      if (parte === 1 && (empuje || perdida > this.estado.golpe && perdida > .1)) {
+        this._contacto(perdida, Math.atan2(-fz, fx), vx, vz);
       }
     }
     const vertical = 1 - 2 * (this.rotacion.x ** 2 + this.rotacion.z ** 2);
@@ -254,13 +301,16 @@ class CarroFisico {
 
   avanzar(dt, mandos) {
     const estado = this.estado;
-    estado.distancia = 0; estado.golpe = 0; estado.agua = false;
+    estado.distancia = 0; estado.golpe = 0; estado.agua = false; estado.contacto = null;
     if (!(dt > 0) || !this.mundo) return estado;
-    this.acumulado = Math.min(this.acumulado + dt, PASO_FISICO * MAX_PASOS);
+    // Un cuadro de 100 ms puede seguir a otro que dejó una fracción de paso.
+    // Limitar solo el tiempo nuevo conserva el mismo origen para ambos carros.
+    dt = Math.min(dt, PASO_FISICO * MAX_PASOS);
+    this.acumulado += dt;
     let pasos = 0;
     while (this.acumulado + 1e-10 >= PASO_FISICO && pasos < MAX_PASOS) {
+      this._paso(mandos, dt - this.acumulado);
       this.acumulado = Math.max(0, this.acumulado - PASO_FISICO);
-      this._paso(mandos);
       pasos++;
     }
     if (pasos) this._mostrar();

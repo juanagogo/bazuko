@@ -60,12 +60,13 @@ const TIMBRES_GOLPE = {
 function stopBlockedVoice(id) { this.stop(id); }
 
 export class AudioSystem {
-  constructor({ HowlClass = Howl, howler = Howler, eventTarget = globalThis.window } = {}) {
+  constructor({ HowlClass = Howl, howler = Howler, eventTarget = globalThis.window, precargar = null } = {}) {
     this.howler = howler;
     this.loadErrors = new Map();
     this._baseVolume = new Map();
     const sound = (file, options = {}) => this._track(options.volume ?? 1, new HowlClass({
       src: [`${AUDIO_BASE}${encodeURIComponent(file)}`],
+      preload: precargar === null,
       onplayerror(id) { this.once('unlock', () => this.play(id)); },
       ...options,
       onload: () => this.loadErrors.delete(file),
@@ -198,7 +199,11 @@ export class AudioSystem {
     this._carAlarms = new Map();
 
     // El audio es opcional: un archivo ausente o bloqueado no impide jugar.
-    this.ready = Promise.all([...Object.values(this.sounds), ...Object.values(this.vehicleSounds), ...this.driverSounds, ...this.theftSounds, ...Object.values(this.streetVoiceSounds)].map(sound => new Promise(resolve => {
+    // La ciudad carga su banco completo. Las prácticas solo piden sus muestras
+    // (una lista vacía permite usar exclusivamente los efectos sintetizados).
+    const iniciales = precargar === null ? [...this._baseVolume.keys()]
+      : precargar.map(nombre => this.sounds[nombre] ?? this.vehicleSounds[nombre]);
+    this.ready = Promise.all(iniciales.map(sound => new Promise(resolve => {
       if (sound.state() === 'loaded') { resolve(); return; }
       const done = () => {
         clearTimeout(timer);
@@ -209,6 +214,7 @@ export class AudioSystem {
       const timer = setTimeout(done, 5000);
       sound.once('load', done);
       sound.once('loaderror', done);
+      if (precargar !== null) sound.load();
     })));
 
     this._stepsPlaying = false;
@@ -221,7 +227,8 @@ export class AudioSystem {
     this._lastRunning = false;
     // Las pitadas entre carros solo se oyen cerca del jugador y comparten el límite de claxones.
     this._carHonk = (event) => {
-      const { x, z } = event.detail ?? {};
+      const { x, z, driver } = event.detail ?? {};
+      if (driver) return this.vehicles.playerHonk(driver);
       if (Number.isFinite(x) && Number.isFinite(z)) this.vehicles.ambientHonk(x, z, this._listenerPosition);
     };
     eventTarget?.addEventListener('car-honk', this._carHonk);
@@ -244,6 +251,7 @@ export class AudioSystem {
       }
     };
     globalThis.document?.addEventListener?.('visibilitychange', this._visibilityChanged);
+    if (precargar !== null) this._applyLevels();
     this._dogBark = () => this.barkDog();
     eventTarget?.addEventListener('dog-bark', this._dogBark);
   }
@@ -253,7 +261,7 @@ export class AudioSystem {
     this._masterVolume = Math.max(0, Math.min(1, Number(value) || 0));
     this._applySettings(); return this.volume;
   }
-  setMuted(value) { this.muted = !!value; this._applySettings(); return this.muted; }
+  setMuted(value, { guardar = true } = {}) { this.muted = !!value; this._applySettings(guardar); return this.muted; }
   toggleMute() { return this.setMuted(!this.muted); }
   isMuted() { return this.muted; }
 
@@ -302,8 +310,9 @@ export class AudioSystem {
     if (this._ambientId !== undefined) this.sounds.ambient.volume(this._baseVolume.get(this.sounds.ambient) * ambient, this._ambientId);
     if (this._rainId !== undefined) this.sounds.rain.volume(this._baseVolume.get(this.sounds.rain) * ambient, this._rainId);
   }
-  _applySettings() {
+  _applySettings(guardar = true) {
     this.howler.volume(this.muted ? 0 : this.volume);
+    if (!guardar) return;
     try {
       globalThis.localStorage?.setItem('bazuko.audio_volume', String(this.volume));
       globalThis.localStorage?.setItem('bazuko.audio_muted', String(this.muted));
@@ -529,6 +538,7 @@ export class AudioSystem {
     }
     if (paused) {
       this.updateSteps(false, false); this.updateBoost(false);
+      this.actualizarDerrape(0);
       if (this._ambientId !== undefined) this.sounds.ambient.pause(this._ambientId);
     } else if (this._ambientStarted) this.sounds.ambient.play(this._ambientId);
   }
@@ -576,6 +586,9 @@ export class AudioSystem {
   }
 
   dispose() {
+    this.actualizarDerrape(0);
+    this._effectsBus?.disconnect?.();
+    this._effectsBus = this._ruidoChoque = null;
     this._stopTheftVoices();
     this._carAlarms.clear();
     this.streetVoices.clear();
@@ -888,6 +901,91 @@ export class AudioSystem {
       osc.start(t);
       osc.stop(t + 0.13);
     } catch {}
+  }
+
+  _ruidoDeCarro(ctx) {
+    if (this._ruidoChoque?.sampleRate !== ctx.sampleRate) {
+      this._ruidoChoque = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * .64), ctx.sampleRate);
+      const muestras = this._ruidoChoque.getChannelData(0);
+      let s = 3521;
+      for (let i = 0; i < muestras.length; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        muestras[i] = s / 2147483648 - 1;
+      }
+    }
+    return this._ruidoChoque;
+  }
+
+  // Una sola voz desde el primer deslizamiento hasta que la llanta se agarra.
+  // La frecuencia y el volumen siguen la intensidad, incluso al soltar el freno.
+  actualizarDerrape(fuerza) {
+    const k = Math.min(1, fuerza);
+    let voz = this._derrape;
+    const fx = k > .025 ? this._fx() : null;
+    if (voz && voz.ctx !== fx?.ctx) {
+      const ahora = voz.ctx.currentTime;
+      voz.nivel.gain.setTargetAtTime(0, ahora, .018);
+      voz.fuente.stop(ahora + .1);
+      voz = this._derrape = null;
+    }
+    if (!fx?.ctx?.createBuffer || !fx.ctx.createBufferSource || !fx.ctx.createBiquadFilter) return;
+    const { ctx, out } = fx, t = ctx.currentTime;
+    if (!voz) {
+      const fuente = ctx.createBufferSource(), banda = ctx.createBiquadFilter(), nivel = ctx.createGain();
+      fuente.buffer = this._ruidoDeCarro(ctx);
+      fuente.loop = true;
+      banda.type = 'bandpass';
+      banda.frequency.value = 930;
+      banda.Q.value = 9;
+      nivel.gain.value = 0;
+      fuente.connect(banda);
+      banda.connect(nivel);
+      nivel.connect(out);
+      fuente.onended = () => { fuente.disconnect(); banda.disconnect(); nivel.disconnect(); };
+      fuente.start(t);
+      this._derrape = voz = { ctx, fuente, banda, nivel };
+    }
+    voz.banda.frequency.setTargetAtTime(720 + 680 * k + 48 * Math.sin(t * 40), t, .026);
+    voz.nivel.gain.setTargetAtTime(.66 * k, t, .028);
+  }
+
+  /** Golpe grave del chasis, lámina y rebotes cortos del material suelto.
+   * La envolvente es más breve en un roce. Se reutiliza el ruido en todos los choques. */
+  playCarImpact(fuerza, entreCarros = false) {
+    const fx = this._fx();
+    if (!fx?.ctx?.createBuffer || !fx.ctx.createBufferSource || !fx.ctx.createBiquadFilter || !(fuerza > 0)) return;
+    const { ctx, out } = fx, t = ctx.currentTime;
+    const k = Math.min(1, fuerza);
+    const ruido = this._ruidoDeCarro(ctx);
+    const capa = (frecuencia, fin, duracion, volumen, demora = 0, resonancia = 0) => {
+      const inicio = t + demora;
+      const fuente = resonancia ? ctx.createBufferSource() : ctx.createOscillator();
+      const filtro = resonancia ? ctx.createBiquadFilter() : null;
+      const gain = ctx.createGain();
+      if (filtro) {
+        fuente.buffer = ruido;
+        filtro.type = 'bandpass';
+        filtro.Q.value = resonancia;
+        fuente.connect(filtro);
+      }
+      const tono = (filtro ?? fuente).frequency;
+      tono.setValueAtTime(frecuencia, inicio);
+      tono.exponentialRampToValueAtTime(fin, inicio + duracion);
+      gain.gain.setValueAtTime(.0001, inicio);
+      gain.gain.linearRampToValueAtTime(volumen * k, inicio + .003);
+      gain.gain.exponentialRampToValueAtTime(.0001, inicio + duracion);
+      (filtro ?? fuente).connect(gain);
+      gain.connect(out);
+      fuente.onended = () => { fuente.disconnect(); filtro?.disconnect(); gain.disconnect(); };
+      fuente.start(inicio);
+      fuente.stop(inicio + duracion);
+    };
+    capa(114, 32, .1 + .23 * k, .48);
+    capa(entreCarros ? 980 : 630, 124, .13 + .4 * k, .95, 0, .72);
+    capa(entreCarros ? 1830 : 1250, 470, .18 + .17 * k, .52, .036, 2);
+    if (k > .6) {
+      for (const delay of [.055, .127, .22, .37]) capa(4800, 2400, .17, .33 - delay * .6, delay, 1.2);
+    }
   }
 
   playPunchHit(arma, remate = false) {

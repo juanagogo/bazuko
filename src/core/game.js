@@ -90,6 +90,8 @@ import { PerformanceHUD } from '../ui/PerformanceHUD.js';
 import { PhotoMode } from '../ui/PhotoMode.js';
 import { WaterEffects } from '../systems/WaterEffects.js';
 import { EstelasLlantas } from '../systems/EstelasLlantas.js';
+import { RastrosChoque } from '../systems/RastrosChoque.js';
+import { HuellasFrenada } from '../systems/HuellasFrenada.js';
 import { PolvoGolpes } from '../systems/PolvoGolpes.js';
 import { SangreGolpes } from '../systems/SangreGolpes.js';
 import { LocalLights } from './LocalLights.js';
@@ -159,6 +161,8 @@ export class Game {
     this.sangre = new SangreGolpes(this.sceneMgr.scene, this.world, this.player);
     this.waterEffects = new WaterEffects(this.sceneMgr.scene);
     this.estelasLlantas = new EstelasLlantas(this.sceneMgr.scene);
+    this.rastrosChoque = new RastrosChoque(this.sceneMgr.scene);
+    this.huellasFrenada = new HuellasFrenada(this.sceneMgr.scene);
     this.contactShadows = new ContactShadows(this.sceneMgr.scene);
     this._contactShadowFrame = {
       player: this.player,
@@ -378,6 +382,7 @@ export class Game {
     streetWetness.value = this.weather?.wetness ?? 0;
 
     if (!this.look) {
+      await loading.intro?.fin;
       await this._createCharacter(loading);
     }
     await loading.stage('Cargando personajes, vehículos y ciudad…', 2);
@@ -446,6 +451,7 @@ export class Game {
     }
     await this.renderer.waitForGPU();
     await loading.stage('Todo listo', 5);
+    await loading.intro?.fin;
     this.performanceHUD.metrics.reset();
     this.performanceHUD.nextPaint = 0;
     this.renderer.resolution.resetWindow();
@@ -648,7 +654,8 @@ export class Game {
 
   seguirConCamara(dt, speed, isRunning, motion) {
     const foco = this.carjack?.posicionVisual ?? this.player.position;
-    this.cameraRig.follow(foco, dt, this.collisions, speed, isRunning, motion);
+    const manejo = this.carjack?.driving && !this.carjack.transition && !this.photoMode?.active ? this.carjack : null;
+    this.cameraRig.follow(foco, dt, this.collisions, speed, isRunning, motion, manejo);
   }
 
   /** El mundo se congela mientras hay un menú o el creador abierto */
@@ -659,6 +666,9 @@ export class Game {
   _spawnEntities() {
     this.dog?.destroy();
     this.estelasLlantas?.reset();
+    this.rastrosChoque?.reset();
+    this.huellasFrenada?.reset();
+    this.audio?.actualizarDerrape?.(0);
     this.audio.vehicles?.clear();
     this.traffic?.dispose();
     this.traffic = null;
@@ -1300,6 +1310,8 @@ export class Game {
     const lost = (this._saludVista ?? salud) - salud;
     this._saludVista = salud;
     if (lost < 2) return 0;
+    // El mismo choque ya inclinó la cámara en la dirección de la colisión.
+    if (this.carjack?.impulsoVista && this.cameraRig?.mode === 'third-person') return 0;
     // Un puño (~10) da ~0,4° y un atropello (~20), ~1°; el tope (~1,1°) sacude sin marear.
     const amount = Math.min(.5, .15 + lost / 60);
     this.cameraRig?.addTrauma?.(amount);
@@ -1317,6 +1329,8 @@ export class Game {
     // Un atropello mortal corta el bucle antes del paso de temblor: se aplica aquí mismo.
     this._shakeOnDamage();
     this._syncVehicleColliders();
+    const p = this.player.position;
+    if (p) this.world?.active?.minds?.emit('choque', p.x, p.z, 20, Math.min(1, .45 + speed / 16), null, p.y);
     this.player.receiveVehicleImpact(direction, speed, { collisions: this.collisions });
     if (this.stats.salud === 0) this._deathCause = 'atropello';
     window.dispatchEvent(new CustomEvent('toast', {
@@ -1471,6 +1485,9 @@ export class Game {
     this.player.actionTimer = this.player.actionProgress = 0;
     this.waterEffects?.reset();
     this.estelasLlantas?.reset();
+    this.rastrosChoque?.reset();
+    this.huellasFrenada?.reset();
+    this.audio?.actualizarDerrape?.(0);
     this._swimSoundTimer = 0;
     this.traffic?.endPursuit?.();
     this.carjack?.reset();
@@ -1591,6 +1608,8 @@ export class Game {
 
   _pasoDeSimulacion(intervalo) {
     const dt = Math.min(intervalo, .1);
+    const taller = this.carjack?.taller;
+    if (taller?.tecla && (this.input?.focusLostThisFrame || this.isSleeping || globalThis.document?.hidden || this.paused)) taller.cancelar();
     const combate = this.player?.melee;
     if (combate?.active && (this.isSleeping || globalThis.document?.hidden || this.paused)) {
       combate.terminarPausaImpacto();
@@ -1653,6 +1672,9 @@ export class Game {
       this.input.endFrame();
       return;
     }
+    // Los mandos del primer cuadro tras cerrar un panel ya pueden producir
+    // sonido. Esperar al final del cuadro se comía el primer pito o golpe.
+    if (!this.audio.vocesMundo?.jibaroAbierto) this.audio.setPaused?.(false);
     this.momentos?.update(dt, this.player, this.stats, this.clock);
     this._actualizarZona(dt);
     // Deja ver el lanzamiento y la caída antes de abrir la recuperación fatal.
@@ -1792,7 +1814,7 @@ export class Game {
     this.profiler?.mark('sistemas');
     // Los peatones se tapan la nariz si el jugador huele mal.
     if (this.world.active) this.world.active.playerHygiene = this.stats.higiene;
-    this.world.update(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? []);
+    this.world.update(dt, this.player.position, this.cameraRig.camera, this.traffic?.vehicles ?? [], this.carjack);
     actualizarFrases(this.cameraRig.camera, this.player.position, now);
     this.profiler?.mark('mundoNPC');
     this.traffic?.update(dt, { player: this.player.position, pedestrians: this.world.active?.trafficPedestrians ?? this.world.active?.npcs ?? [], onPlayerHit: this._onVehicleImpact, camera: this.cameraRig.camera, hour: this.clock.hour });
@@ -1810,6 +1832,9 @@ export class Game {
 
     this.weather?.update(dt, this.player.position, this.world.active, this.clock);
     this.estelasLlantas?.update(dt, this);
+    this.rastrosChoque?.update(dt, this.world.active);
+    const derrape = this.huellasFrenada?.update(dt, this.carjack) ?? 0;
+    this.audio.actualizarDerrape?.(derrape);
     this.world.active?.streetPuddles?.updateFootfalls(this.player, wasOnFoot && !driving);
     streetWetness.value = this.weather?.wetness ?? 0;
     mojarCarton(streetWetness.value);
@@ -2044,7 +2069,10 @@ export class Game {
   _updateCarjack(dt) {
     const inCar = !!(this.carjack?.car || this.carjack?.transition);
     if (this.player.isSwimming || (!inCar && this.player.isStunned)) return false;
-    return this.carjack?.update(dt, this.input) ?? false;
+    const manejando = this.carjack?.update(dt, this.input);
+    // Al iniciar la bajada ya no hay conductor, pero el cuerpo todavía es
+    // de la transición. El freno de mano no debe convertirse en un salto.
+    return !!(manejando || this.carjack?.transition);
   }
 
   _updatePlayerMovement(dt) {
@@ -2082,6 +2110,8 @@ export class Game {
   }
 
   stop() {
+    if (this._stopped) return;
+    this._stopped = true;
     this._running = false;
     this._antenasJugador?.liberar();
     this._eventosCombate?.abort();
@@ -2089,12 +2119,15 @@ export class Game {
       this._guardadoCombatePendiente = false;
       this._save();
     }
-    if (this.carjack?.fisica && (this.carjack.driving || this.carjack.transition)) this.carjack.reset();
+    this.carjack?.dispose?.();
+    this.world?.active?.minds?.dispose?.();
     this.player?.melee?.cancel();
     this.player?.polvoGolpes?.dispose();
     this.sangre?.dispose();
     this.waterEffects?.dispose();
     this.estelasLlantas?.dispose();
+    this.rastrosChoque?.dispose();
+    this.huellasFrenada?.dispose();
     this.renderer?.disposeEnvironment?.();
     this.contactShadows?.dispose();
     this.gpsBeacon?.dispose();
@@ -2112,5 +2145,6 @@ export class Game {
     this.policeFoot?.dispose?.();
     this.radio?.destroy?.();
     this.witnesses?.dispose();
+    this.audio?.dispose?.();
   }
 }

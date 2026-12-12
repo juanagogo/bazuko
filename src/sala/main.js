@@ -53,6 +53,7 @@ function showToasts() {
 
 const params = new URLSearchParams(location.search);
 const prueba = PRUEBAS.find((p) => p.id === params.get('prueba')) ?? PRUEBAS[0];
+document.title = prueba.nombre + ' · Bazuko';
 const animaciones = params.get('animaciones') === 'mixamo-preview' ? 'mixamo-preview' : 'default';
 const modeloRealista = params.get('aspecto') === 'realista';
 function navigateParam(name, value) {
@@ -95,7 +96,10 @@ function setPanelVisible(visible) {
   $('sala-panel-toggle').setAttribute('aria-expanded', String(visible));
   $('sala-panel-toggle').textContent = visible ? 'Ocultar controles' : 'Mostrar controles';
 }
-$('sala-panel-toggle').addEventListener('click', () => setPanelVisible($('sala-panel').hidden));
+$('sala-panel-toggle').addEventListener('click', e => {
+  setPanelVisible($('sala-panel').hidden);
+  if (e.detail > 0) e.currentTarget.blur();
+});
 function inspectCharacter(detail) {
   sala.frameCharacter(detail);
   if (window.matchMedia('(max-width: 650px)').matches) {
@@ -111,6 +115,7 @@ const CLIP_BY_LABEL = Object.fromEntries(Object.entries(CLIP_LABELS).map(([key, 
 const PREVIEW_CLIPS = { reposo: 'idle', caminar: 'walk', correr: 'run' };
 const actionButtons = [];
 function updateAnimationStatus() {
+  if (prueba.sinPersonaje) return;
   const character = sala.player.character;
   const status = character.animationStatus;
   const imported = status?.profile === 'mixamo-preview';
@@ -134,14 +139,26 @@ function updateAnimationStatus() {
 }
 
 async function boot() {
-  await sala.loadSavedLook();
-  await sala.setModel(modelo);
+  // El conductor tiene su propia malla. Para ver los carros no hace falta cargar
+  // ni cambiar el modelo a pie que se usa en el resto de la sala.
+  if (!prueba.sinPersonaje) {
+    await sala.loadSavedLook();
+    await sala.setModel(modelo);
+  }
+  if (prueba.sonidos) {
+    const { AudioSystem } = await import('../systems/AudioSystem.js');
+    sala.audio = new AudioSystem({ precargar: prueba.sonidos });
+    if (!prueba.sinPersonaje) sala.player.audio = sala.audio;
+    window.addEventListener('pagehide', e => { if (!e.persisted) sala.audio.dispose(); });
+  }
   const montada = await prueba.montar(sala, params) ?? {};
+  const practica = !!(montada.repetir || montada.atajos);
   sala.start();
 
   const acciones = $('sala-acciones');
   const row = document.createElement('div');
   row.className = 'sala-fila';
+  if (montada.repetir) row.append(button('Repetir con N', montada.repetir));
   for (const a of montada.acciones ?? []) {
     const b = button(a.texto, async () => { await a.hacer(); updateAnimationStatus(); });
     if (prueba.id === 'personaje' && CLIP_BY_LABEL[a.texto]) b.dataset.clip = CLIP_BY_LABEL[a.texto];
@@ -167,31 +184,66 @@ async function boot() {
   }
 
   const generales = $('sala-generales');
-  choice(generales, [['realista', 'Realista'], ['procedural', 'Liviano']], modelo, async kind => {
+  if (prueba.sinPersonaje) {
+    $('sala-personaje').hidden = true;
+    if (prueba.id === 'frenada') setPanelVisible(false);
+  } else choice(generales, [['realista', 'Realista'], ['procedural', 'Liviano']], modelo, async kind => {
     await sala.setModel(kind);
     $('sala-error').hidden = true;
     updateAnimationStatus();
   });
-  choice(generales, [[.25, '0,25×'], [.5, '0,5×'], [1, '1×'], [5, '5×'], [30, '30×']], 1, (k) => { sala.timeScale = k; });
-  choice(generales, [[13, '☀ Día'], [22, '🌙 Noche']], sala.hour, (h) => sala.setHour(h));
+  const ritmos = [[.25, '0,25×'], [.5, '0,5×'], [1, '1×']];
+  if (!practica) ritmos.push([5, '5×'], [30, '30×']);
+  choice(generales, ritmos, 1, (k) => { sala.timeScale = k; });
+  // La hora de la escena y los faros comparten un solo control, incluso en pausa.
+  const dia = sala.hour >= 6 && sala.hour < 20 ? sala.hour : 13;
+  choice(montada.alCambiarHora ? acciones : generales, [[dia, '☀ Día'], [22, '🌙 Noche']], sala.hour, h => {
+    sala.setHour(h);
+    montada.alCambiarHora?.(h);
+  });
   const extra = document.createElement('div');
   extra.className = 'sala-fila';
-  const pause = button('Pausar', () => {
-    sala.paused = !sala.paused;
-    pause.textContent = sala.paused ? 'Continuar' : 'Pausar';
-    pause.setAttribute('aria-pressed', String(sala.paused));
-  });
+  const pause = button('Pausar', () => setPausa(!sala.paused));
+  function setPausa(pausada) {
+    sala.paused = pausada;
+    pause.textContent = pausada ? 'Continuar' : 'Pausar';
+    pause.setAttribute('aria-pressed', String(pausada));
+    $('sala-pausa').hidden = !pausada || !practica;
+    if (prueba.sonidos) sala.audio.setPaused(pausada);
+  }
   pause.setAttribute('aria-pressed', 'false');
   extra.append(pause, button('Un fotograma', () => {
-    sala.paused = true; sala.stepRequested = true;
-    pause.textContent = 'Continuar'; pause.setAttribute('aria-pressed', 'true');
+    setPausa(true);
+    sala.stepRequested = true;
   }));
-  extra.append(button('Volver al centro', () => sala.resetPlayer()));
+  if (prueba.sonidos) {
+    const audio = sala.audio;
+    const botonAudio = button('', () => {
+      audio.setMuted(!audio.isMuted(), { guardar: false });
+      rotularAudio();
+    });
+    function rotularAudio() {
+      botonAudio.textContent = audio.isMuted() ? 'Activar sonido' : 'Silenciar';
+      botonAudio.title = 'Solo en esta práctica';
+    }
+    rotularAudio();
+    extra.append(botonAudio);
+  }
+  if (practica) {
+    sala.leerAtajos = input => {
+      if (input.consumePress('Escape')) setPausa(!sala.paused);
+      if (prueba.sonidos) sala.audio.setPaused(sala.paused || document.hidden);
+      if (montada.repetir && input.consumePress('KeyN')) montada.repetir();
+      montada.atajos?.(input);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) setPausa(true);
+    });
+  } else extra.append(button('Volver al centro', () => sala.resetPlayer()));
   generales.append(extra);
 
-  const estado = $('sala-estado');
   updateAnimationStatus();
-  setInterval(() => { estado.textContent = montada.estado?.() ?? ''; updateAnimationStatus(); }, 200);
+  setInterval(() => { setText('sala-estado', montada.estado?.() ?? ''); updateAnimationStatus(); }, 200);
 }
 
 try {

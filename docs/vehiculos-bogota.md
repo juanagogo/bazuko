@@ -1,5 +1,7 @@
 # Vehículos de Bogotá
 
+[Choques y taller](choques-peleas-peatones.md) explica cómo reproducir las abolladuras, probar las luces y reparar el carro en la gasolinera.
+
 La flota conserva los recorridos y las reglas de circulación del juego. Cada carro se reconoce por su silueta, sus proporciones y sus luces; ningún modelo lleva nombre, logo ni emblema de una marca real, y los identificadores del código describen el tipo de carro.
 
 ## Carros, taxis y patrullas

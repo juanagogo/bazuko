@@ -332,6 +332,7 @@ test('el alcance al conectar andando conserva los contactos del cuadro de impact
 
 test('al empujar a un peatón hasta el borde del alcance, el combo de cuchillo conserva los contactos de la base', async t => {
   for (const fps of [30, 60, 144]) {
+    prepararVentana();
     for (const [distancia, golpes] of [[.32, 3], [.35, 2], [1.015, 2], [1.025, 1]]) {
       const { jugador, peaton, avanzar } = preparar(t, 'cuchillo');
       const victima = await peaton(0, distancia, { speed: 0 });
@@ -596,4 +597,266 @@ test('la cámara acusa cada arma y cada remate y con movimiento reducido quedan 
   assert.equal(audio.golpes.length, 1);
   cerca(jugador.melee.pausaImpacto, WEAPONS.punos.pausaImpacto, 1e-8, 'el movimiento reducido conserva la pausa');
   assert.equal(victima.pausaImpacto, jugador.melee.pausaImpacto);
+});
+
+test('U a tiempo cubre un puño de frente y habilita la respuesta, sin dolor, sangre ni dinero', async t => {
+  for (const hz of [30, 60, 144]) {
+    const { jugador, input, peaton, avanzar, audio } = preparar(t);
+    const rival = await peaton(0, 1, { defenseResolve: 1 });
+    const hurt = [];
+    window.addEventListener('npc-player-hit', e => hurt.push(e.detail));
+    jugador.melee.cooldownRemaining = .6;
+    input.keys.KeyU = true;
+    for (let i = 0; i < Math.ceil(hz * .12); i++) avanzar(1 / hz);
+    assert.ok(jugador.guardia.active);
+    rival._counterContact({ attacker: jugador, weapon: 'punos', damage: 14 });
+    assert.equal(jugador.stats.salud, 100);
+    assert.equal(jugador.stats.energia, 96);
+    assert.equal(jugador.stats.dinero, 0);
+    assert.equal(hurt.length, 0);
+    assert.equal(audio.golpes.length, 0);
+    assert.ok(!jugador.isStunned && jugador.hitLean.active);
+    input.pressedThisFrame.add('KeyG');
+    avanzar(1 / hz);
+    assert.ok(jugador.attack);
+    assert.equal(jugador.guardia.active, false);
+    assert.equal(jugador.stats.energia, 92);
+  }
+});
+
+test('una guardia sostenida recibe parte del golpe y permite retroceder sin dar la espalda', async t => {
+  const { jugador, input, peaton, avanzar } = preparar(t);
+  const rival = await peaton();
+  const recibidos = [];
+  window.addEventListener('npc-player-hit', e => recibidos.push(e.detail));
+  input.keys.KeyU = true;
+  for (let i = 0; i < 20; i++) avanzar(1 / 60);
+  const rumbo = jugador.root.rotation.y;
+  input.keys.KeyW = true;
+  avanzar(.03);
+  assert.ok(jugador.position.z < 0);
+  assert.equal(jugador.root.rotation.y, rumbo);
+  assert.equal(jugador.movement.guardBacking, true);
+  assert.ok(Math.abs(jugador.movement.guardSide) < .001);
+  rival._counterContact({ attacker: jugador, weapon: 'punos', damage: 14 });
+  assert.equal(jugador.stats.salud, 95);
+  assert.equal(jugador.stats.energia, 94);
+  assert.equal(recibidos.length, 1);
+  assert.equal(recibidos[0].blocked, true);
+  assert.equal(recibidos[0].damage, 5);
+  assert.equal(jugador.isStunned, false);
+  input.keys.KeyU = false;
+  avanzar(1 / 60);
+  assert.equal(jugador.guardia.active, false);
+  assert.equal(jugador.movement.guardBacking, false);
+});
+
+test('la salida en guardia dirige la pisada a los dos costados y suelta la postura al dejar de cubrirse', t => {
+  const { jugador, input, avanzar } = preparar(t);
+  input.keys.KeyU = true;
+  for (const tecla of ['KeyD', 'KeyA']) {
+    input.keys[tecla] = true;
+    for (let i = 0; i < 20; i++) avanzar(1 / 60);
+    assert.ok(jugador.movement.guardSide * (tecla === 'KeyD' ? 1 : -1) > .9);
+    assert.equal(jugador.movement.guardWeight, 1);
+    assert.equal(jugador.movement.guardBacking, false);
+    assert.equal(jugador.root.rotation.y, 0);
+    input.keys[tecla] = false;
+  }
+  input.keys.KeyU = false;
+  for (let i = 0; i < 20; i++) avanzar(1 / 60);
+  assert.equal(jugador.movement.guardWeight, 0);
+  assert.equal(jugador.movement.guardSide, 0);
+});
+
+test('al interrumpir la guardia no se hereda el paso de espaldas en otra acción', t => {
+  for (const [caso, interrumpir] of [
+    ['carro', p => { p.atWheel = true; p.animateScripted(.02, { speed: 2 }); }],
+    ['dormir', p => { p.settleForSleep(); p.playAction('dormir', 1.6); p.updateSleepPose(.02); }],
+    ['traslado', p => p.resetGrounding()],
+    ['fumar', p => p.startSmoking()],
+    ['manos ocupadas', p => p.equipWeapon('botella_picada')],
+    ['caída', p => p.update(.03, null, null, () => -3)],
+    ['agua', p => {
+      p.position.y = -.9;
+      p.update(.03, null, null, () => -3, [], () => ({ surfaceY: 0, bottomY: -3, depth: 3 }));
+    }],
+    ['golpe', p => p.punch()]
+  ]) {
+    const { jugador, input, avanzar } = preparar(t);
+    input.keys.KeyU = input.keys.KeyW = input.keys.KeyD = true;
+    for (let i = 0; i < 12; i++) avanzar(1 / 60);
+    const m = jugador.movement;
+    assert.ok(jugador.guardia.active && m.guardBacking && Math.abs(m.guardSide) > .5);
+    interrumpir(jugador);
+    assert.equal(jugador.guardia.active, false, caso);
+    assert.deepEqual([m.guardBacking, m.guardWeight, m.guardSide], [false, 0, 0], caso);
+  }
+});
+
+test('subir y bajar del carro descarta el golpe pendiente y deja U y G para cuando se recupera el control', t => {
+  const { jugador, juego, input, avanzar } = preparar(t);
+  jugador.receiveHit(new THREE.Vector3(1, 0, 0), .2);
+  jugador.melee.cooldownRemaining = .4;
+  input.pressedThisFrame.add('KeyG');
+  for (let i = 0; i < 12; i++) avanzar(1 / 60);
+  assert.ok(!jugador.isStunned && jugador._punchBuffered);
+  jugador.atWheel = true;
+  jugador.animateScripted(.02, { speed: 2 });
+  assert.equal(jugador._punchBuffered, false);
+  jugador.atWheel = false;
+  juego.carjack = { transition: { kind: 'exit' } };
+  jugador.melee.cooldownRemaining = 0;
+  input.keys.KeyU = true;
+  input.pressedThisFrame.add('KeyG');
+  avanzar(.03);
+  assert.equal(jugador.guardia.active, false);
+  assert.equal(jugador.attack, null);
+  juego.carjack.transition = null;
+  avanzar(.1);
+  assert.equal(jugador.guardia.active, true);
+  assert.equal(jugador.attack, null);
+  assert.equal(jugador.stats.energia, 100);
+});
+
+test('al agotar la guardia el aviso solo ofrece responder si alcanza para otro puño', async t => {
+  for (const energia of [6, 7, 8, 10]) {
+    const { jugador, input, avanzar, peaton } = preparar(t);
+    const rival = await peaton();
+    jugador.stats.energia = energia;
+    input.keys.KeyU = true;
+    avanzar(.1);
+    const avisos = [];
+    const escuchar = e => avisos.push(e.detail.text);
+    window.addEventListener('toast', escuchar);
+    rival._counterContact({ attacker: jugador, weapon: 'punos', damage: 14 });
+    window.removeEventListener('toast', escuchar);
+    assert.equal(jugador.stats.energia, energia - 4);
+    assert.equal(jugador.guardia.active, energia >= 10);
+    assert.equal(avisos.length, 1);
+    assert.match(avisos[0], /bloqueé/);
+    assert.equal(avisos[0].includes('con G'), jugador.punch());
+  }
+});
+
+test('un bloqueo parcial que agota la salud se oye una vez y se atribuye a la pelea', async t => {
+  const { jugador, input, avanzar, peaton, audio } = preparar(t);
+  const rival = await peaton();
+  jugador.stats.salud = 1;
+  audio.playThud = t.mock.fn();
+  input.keys.KeyU = true;
+  for (let i = 0; i < 18; i++) avanzar(1 / 60);
+  rival._counterContact({ attacker: jugador, weapon: 'punos', damage: 14 });
+  assert.equal(jugador.stats.salud, 0);
+  assert.equal(jugador.stats.danoPor, 'pelea');
+  assert.equal(jugador.guardia.active, false);
+  assert.equal(audio.playThud.mock.callCount(), 1);
+  assert.equal(audio.golpes.length, 0);
+});
+
+test('la guardia exige energía, dirección y tiempo para levantar los brazos, y no se queda al perder el foco', async t => {
+  for (const caso of ['espalda', 'agotado', 'tarde', 'desenfoque', 'ataque', 'en combo', 'bloqueado']) {
+    const { jugador, input, peaton, avanzar } = preparar(t);
+    const rival = await peaton();
+    input.keys.KeyU = caso !== 'en combo';
+    if (caso === 'agotado') jugador.stats.energia = 5;
+    if (caso === 'ataque') jugador.punch();
+    if (caso === 'en combo') jugador.melee.comboTimer = .35;
+    if (caso === 'espalda') jugador.root.rotation.y = Math.PI;
+    if (caso === 'bloqueado') input.locked = true;
+    avanzar(caso === 'tarde' ? .02 : .09);
+    if (caso === 'desenfoque') {
+      window.dispatchEvent(new Event('blur'));
+      assert.equal(jugador.guardia.cubre(jugador, rival.position), false, 'se soltó U antes de la siguiente actualización');
+      avanzar(.01);
+    }
+    const energia = jugador.stats.energia;
+    rival._counterContact({ attacker: jugador, weapon: 'punos', damage: 10 });
+    assert.equal(jugador.stats.salud, 90, caso);
+    assert.equal(jugador.stats.energia, energia, caso);
+    assert.equal(jugador.isStunned, true, caso);
+  }
+});
+
+test('en calle abierta se encadenan los tres puños avanzando, sin arrastrar al jugador que se queda quieto', async t => {
+  for (const hz of [30, 60, 144]) for (const avanzarHaciaRival of [true, false]) {
+    const { jugador, input, peaton, avanzar } = preparar(t);
+    const rival = await peaton(0, 1.02, { speed: 0, defenseResolve: 0 });
+    jugador.punch();
+    let pulsos = 1, salud = 100;
+    const distancias = [];
+    for (let i = 0; i < hz * 1.2; i++) {
+      avanzar(1 / hz);
+      if (rival.health !== salud) {
+        salud = rival.health;
+        distancias.push(jugador.position.distanceTo(rival.position));
+        input.keys.KeyS = avanzarHaciaRival;
+      }
+      if (jugador.attack && jugador.attack.step + 1 === pulsos && jugador.attack.phase === 'active' && pulsos < 3) {
+        assert.equal(jugador.punch(), true);
+        pulsos++;
+      }
+    }
+    assert.equal(pulsos, 3);
+    if (avanzarHaciaRival) {
+      assert.equal(rival.health, 58, JSON.stringify({ hz, distancias }));
+      assert.ok(distancias.every(d => d <= 1.3 && d >= .67), JSON.stringify(distancias));
+    } else {
+      assert.equal(rival.health, 88);
+      assert.equal(jugador.position.z, 0);
+    }
+  }
+});
+
+test('con W y clic en tercera persona la mano sigue el retroceso antes del contacto y el rival puede esquivar', async t => {
+  for (const hz of [30, 60, 144]) for (const esquiva of [false, true]) {
+    prepararVentana();
+    const { juego, escena, jugador, input, avanzar, peaton } = preparar(t);
+    const rival = await peaton(0, -1.4, { facing: 0, speed: 0, defenseResolve: 0 });
+    rival.fullChar.pecho = punto => punto.copy(rival.position).setY(1.2);
+    jugador.root.rotation.y = Math.PI;
+    juego.cameraRig = new CameraRig(escena, new EventTarget());
+    juego.cameraRig.yaw = 0;
+    juego.cameraRig.prepareMovement();
+    const clic = () => window.dispatchEvent(Object.assign(new Event('mousedown'), { button: 0 }));
+    clic();
+    let previa = null, esquivo = false;
+    const salud = [], preparados = new Set();
+    for (let i = 0; i < hz * 1.3; i++) {
+      const antes = rival.health;
+      avanzar(1 / hz);
+      const a = jugador.attack;
+      if (a?.step && a.phase === 'windup' && a.progress >= .2 && !esquivo) {
+        assert.ok(a.contact, `faltó preparar el puño ${a.step + 1} a ${hz} Hz`);
+        preparados.add(a.step);
+        previa = a.contact.clone();
+        if (esquiva && a.progress >= .55) {
+          rival.position.x = 2;
+          esquivo = true;
+        }
+      }
+      if (rival.health === antes) continue;
+      salud.push(rival.health);
+      if (a.step) assert.ok(previa.distanceTo(a.contact) < .03, 'la mano no corrige todo el empujón en un cuadro');
+      if (salud.length < 3) {
+        input.keys.KeyW = true;
+        clic();
+      }
+    }
+    assert.deepEqual(salud, esquiva ? [88] : [88, 76, 58]);
+    assert.deepEqual([...preparados], esquiva ? [1] : [1, 2]);
+    assert.equal(jugador.stats.energia, esquiva ? 92 : 88);
+  }
+});
+
+test('en coordenadas de la ciudad los 1,60 m de alcance incluyen el límite exacto', async t => {
+  for (const extra of [0, .001]) {
+    const { jugador, avanzar, peaton } = preparar(t);
+    jugador.position.z = 97.84;
+    jugador.root.rotation.y = Math.PI;
+    const rival = await peaton(0, 96.24 - extra, { speed: 0, defenseResolve: 0 });
+    jugador.punch();
+    avanzar(WEAPONS.punos.windup);
+    assert.equal(rival.health, extra === 0 ? 88 : 100);
+  }
 });

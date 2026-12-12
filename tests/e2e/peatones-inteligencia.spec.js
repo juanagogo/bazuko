@@ -558,13 +558,17 @@ test('quien lo vio robar se acuerda: un rato después le saca el cuerpo y no le 
       for (let x = x0 + 2; x <= x1; x += 2) route.push(new npc.position.constructor(x, city.getMovementGroundHeight(x, z, 0), z));
       npc.route = route; npc.routeIndex = 0; npc.target = route[0]; npc.wait = 0;
       npc.stance = null; npc.action = null; npc.fleeTimer = 0; npc.person.pausa = 0; npc.mind.side = 0; npc.mind.pace = 1;
-      // 25 s de juego (no de reloj: con la máquina cargada el juego avanza menos por segundo), con un tope de reloj.
+      // Son 15 m hasta pasar. A 0,581 m/s ni en línea recta se llega en 25 s.
+      // Permitir el trayecto a su paso más el tiempo de abrirse, sin acelerar al peatón.
+      const limite = Math.max(25, (mid + 4 - x0) / npc.walkSpeed + 6);
       const sim0 = city.minds.time, wall0 = performance.now();
       let closest = Infinity;
       const tick = () => {
         closest = Math.min(closest, Math.hypot(npc.position.x - player.position.x, npc.position.z - player.position.z));
-        if (npc.position.x > mid + 4 || city.minds.time - sim0 > 25 || performance.now() - wall0 > 90_000) {
-          resolve({ closest, passed: npc.position.x > mid + 4, refuses: npc.mind.refusesAlms(), level: npc.mind.aware.level, room: npc.mind.playerRoom });
+        const segundos = city.minds.time - sim0;
+        if (npc.position.x > mid + 4 || segundos > limite || performance.now() - wall0 > 90_000) {
+          resolve({ closest, passed: npc.position.x > mid + 4, refuses: npc.mind.refusesAlms(), level: npc.mind.aware.level,
+            room: npc.mind.playerRoom, velocidad: npc.walkSpeed, avance: npc.position.x - x0, segundos });
           return;
         }
         requestAnimationFrame(tick);

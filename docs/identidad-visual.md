@@ -201,7 +201,9 @@ Bajo la lluvia el círculo de elegir sale a marcador: el rojo sobre cartón moja
 
 ## Entrada
 
-Carga, creador de personaje, modo foto y panel de rendimiento, en `entrada.css` y `foto.css`.
+Intro, carga, creador de personaje, modo foto y panel de rendimiento, en `entrada.css` y `foto.css`.
+
+**Intro.** Amanece entre los cerros. La cámara acompaña al metro y a TransMilenio hasta el lago, entra a la plaza de mercado y sube con las palomas de La Candelaria. Pasa la E25 frente al puesto de tinto y El Chato cruza una mirada con el protagonista. Los ocho planos se grabaron en el motor del juego. El marcador traza una ruta debajo de cada nombre y escribe BAZUKO en el espacio libre a la izquierda del último plano. Los controles se retiran durante la reproducción y en pausa aparecen los ocho destinos. La película conserva el encuadre 16:9 y respeta la preferencia de movimiento reducido al iniciar.
 
 **Carga.** Un afiche sobre cartón: una de las parejas de `public/images/pantalla-carga/` impresa en semitono, con una sola tinta y a 45°, en una sola pasada de lienzo, con el mismo `src/ui/impresion.js` de la primera plana. Los niveles salen de cada imagen. El personaje queda debajo de la palabra, nunca con la cara detrás de una letra. Se imprime una vez por carga y solo se reimprime si cambia el tamaño de la pantalla: no hay cambio de pareja ni movimiento. Las imágenes se piden con prioridad baja y si no llegan queda el cartón con la palabra; el juego no las espera.
 

@@ -13,6 +13,8 @@ import { SUBSTANCE_EFFECTS } from '../data/substanceEffects.js';
 import { SMOKABLES } from '../character/smoking.js';
 import { LimpiezaSocialSystem, straightRoute } from '../systems/LimpiezaSocialSystem.js';
 import { PolvoGolpes } from '../systems/PolvoGolpes.js';
+import { RastrosChoque } from '../systems/RastrosChoque.js';
+import { practicaGuardia } from './practicaGuardia.js';
 import { SangreGolpes } from '../systems/SangreGolpes.js';
 import { createRealisticCharacter } from '../character/RealisticCharacter.js';
 import { STANCE_NAMES } from '../character/stances.js';
@@ -276,9 +278,16 @@ export const PRUEBAS = [
     montar: fumar
   },
   {
+    id: 'guardia',
+    sonidos: ['steps'],
+    nombre: 'Práctica de defensa',
+    descripcion: 'Inicie el intercambio con G. Cuando aparezca la U, levante la guardia. Con N puede repetir sin gastar recursos de su partida. Para ir más despacio, elija 0,5×.',
+    montar: practicaGuardia
+  },
+  {
     id: 'pelea',
     nombre: 'Pelea',
-    descripcion: 'Acércate con W a los peatones y golpea con G o clic izquierdo. Puedes repetir el combo con otra arma.',
+    descripcion: 'Acérquese con W y golpee con G o clic izquierdo. Use U para cubrirse cuando le devuelvan un puño.',
     async montar(sala) {
       prepararCombate(sala);
       await ringOfNpcs(sala, 5, 3);
@@ -343,9 +352,22 @@ export const PRUEBAS = [
     }
   },
   {
+    id: 'frenada',
+    sinPersonaje: true,
+    sonidos: ['carIdle', 'carDrive', 'horn1', 'horn2', 'horn3'],
+    nombre: 'Frenada de precisión',
+    descripcion: 'Pase la doble raya blanca a 40 km/h o más. Con Espacio, detenga el frente del carro en la línea amarilla. Hay 1,25 m de margen a cada lado. Cada piso tiene su propia marca.',
+    async montar(sala) {
+      const { practicaFrenada } = await import('./practicaFrenada.js');
+      return practicaFrenada(sala);
+    }
+  },
+  {
     id: 'vehiculos',
+    sinPersonaje: true,
+    sonidos: [],
     nombre: 'Flota',
-    descripcion: 'Todos los modelos en fila, de día, con la cámara a la altura de los ojos. Pasa de modelo y elige una vista.',
+    descripcion: 'Elija un carro y pruebe un choque. De noche se ve qué faro quedó encendido. Reparar devuelve el modelo a su estado inicial.',
     async montar(sala, params) {
       const { crearMT09 } = await import('../world/bogota/mt09.js');
       const filas = [...CAR_MODEL_IDS.map(id => ({ id, kind: id === 'buseta' ? 'buseta' : 'carro' })), { id: 'citadino', kind: 'taxi' }, { id: 'sedanPopular', kind: 'taxi' }, { id: 'sedanPopular', kind: 'police' }, { id: 'todoterrenoPatrulla', kind: 'police' }];
@@ -369,6 +391,9 @@ export const PRUEBAS = [
       sala.ground.material.color.set('#55565a');
       for (const objeto of sala.scene.children) if (objeto.isGridHelper) objeto.visible = false;
       if (sala.player?.root) sala.player.root.visible = false;
+      if (sala.cameraRig) sala.cameraRig.canControl = () => false;
+      const ayuda = globalThis.document?.getElementById?.('sala-ayuda');
+      if (ayuda) ayuda.textContent = '← y → modelo · 1 frente · 2 esquina · 3 costado · 4 atrás · N reparar · Esc pausa';
       // Con el HUD oculto la cámara queda en manos de la prueba: fijarla justo antes de dibujar evita pelear con la del jugador.
       const camara = { activa: false, pos: new THREE.Vector3(), mira: new THREE.Vector3() };
       let indiceEncuadrado = -1, vistaEncuadrada, aspectoEncuadrado;
@@ -394,22 +419,65 @@ export const PRUEBAS = [
       window.__flota = { cars, ver, verMotos, camara, filas, mt09 };
       // Como un carro detenido del tráfico: barre si llueve, sin moverse del sitio.
       sala.updaters.add((dt) => { for (const { car } of cars) { car.update(dt); car.animateDrive(0, false, { dt, speed: 0 }); } });
-      let noche = false, lluvia = false, actual = 0, vista = 'frente';
+      let lluvia = false, actual = 0, vista = 'frente';
       const mostrar = () => ver(actual, vista);
+      const rastros = new RastrosChoque(sala.scene);
+      sala.updaters.add(dt => rastros.update(dt));
+      const pruebaChoque = (zona, fuerza) => {
+        const car = cars[actual]?.car;
+        if (!car) return toast('Elija un carro para probar el choque.');
+        if (!zona) {
+          if (car.reparar()) rastros.reset();
+          return;
+        }
+        const lado = zona === 'lado', esquina = zona === 'esquina';
+        const u = lado ? 0 : (zona === 'cola' ? -1 : 1) * car.length / 2;
+        const v = lado ? car.width / 2 : esquina ? car.width * .37 : 0;
+        const a = -Math.sign(u), b = lado ? -1 : 0;
+        const punto = { u, v, a, b, ancho: esquina ? .12 : lado ? .58 : car.width,
+          x: car.position.x + u, y: car.position.y, z: car.position.z + v, nx: a, nz: b };
+        car.recibirChoque(punto, fuerza);
+        rastros.emitir(car, punto, fuerza);
+        sala.audio?.playCarImpact?.(fuerza);
+        vista = esquina ? 'frente' : zona;
+        mostrar();
+      };
       const verMT09 = () => { actual = indiceMT09; mostrar(); };
+      const cambiarModelo = paso => {
+        actual = (actual + modelos.length + paso) % modelos.length;
+        mostrar();
+      };
+      const golpes = [
+        ['Choque frontal', 'frente', 1], ['Poste en la esquina', 'esquina', .97],
+        ['Golpe de lado', 'lado', .77], ['Golpe atrás', 'cola', .82]
+      ].map(([texto, zona, fuerza]) => ({ texto, hacer: () => pruebaChoque(zona, fuerza) }));
       const modeloPedido = params?.get('vehiculo'), tipoPedido = params?.get('tipo');
       const inicial = modeloPedido === 'mt09' ? indiceMT09
         : filas.findIndex(({ id, kind }) => id === modeloPedido && (!tipoPedido || kind === tipoPedido));
-      if (inicial >= 0) { actual = inicial; mostrar(); }
-      const clima = () => { sala.setHour(noche ? 22 : 11); for (const { car } of cars) car.setNight(noche, lluvia); };
+      if (inicial >= 0) actual = inicial;
+      mostrar();
+      const clima = () => {
+        const noche = sala.hour >= 20 || sala.hour < 6;
+        for (const { car } of cars) car.setNight(noche, lluvia);
+      };
       return {
+        alCambiarHora: clima,
+        atajos(teclas) {
+          if (teclas.consumePress('ArrowLeft')) cambiarModelo(-1);
+          if (teclas.consumePress('ArrowRight')) cambiarModelo(1);
+          for (let i = 0; i < golpes.length; i++) {
+            if (teclas.consumePress('Digit' + (i + 1))) golpes[i].hacer();
+          }
+          if (teclas.consumePress('KeyN')) pruebaChoque(null);
+        },
         acciones: [
-          { texto: '💡 Noche', hacer: () => { noche = !noche; clima(); } },
           { texto: '🌧 Lluvia', hacer: () => { lluvia = !lluvia; clima(); } },
           { texto: 'MT-09 V2', hacer: verMT09 },
-          { texto: 'Modelo anterior', hacer: () => { actual = (actual + modelos.length - 1) % modelos.length; mostrar(); } },
-          { texto: 'Modelo siguiente', hacer: () => { actual = (actual + 1) % modelos.length; mostrar(); } },
+          { texto: 'Modelo anterior', hacer: () => cambiarModelo(-1) },
+          { texto: 'Modelo siguiente', hacer: () => cambiarModelo(1) },
           ...['frente', 'cola', 'lado'].map(nombre => ({ texto: nombre, hacer: () => { vista = nombre; mostrar(); } })),
+          ...golpes,
+          { texto: 'Reparar', hacer: () => pruebaChoque(null) },
         ],
         estado: () => `${modelos[actual].titulo}\nvista: ${vista}`,
       };

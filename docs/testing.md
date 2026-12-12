@@ -42,11 +42,28 @@ Las regresiones de jugabilidad comprueban el salto y el recorrido de ambas rampa
 
 En C++, `bazuko_playerstate_test` comprueba que la carga conserve los objetos permitidos por el costal grande y los talentos, y que la regeneración no reviva al jugador durante una caída mortal. Se ejecuta con `ctest --test-dir cpp/build --output-on-failure` después de configurar y compilar los objetivos nativos. Estas pruebas de lógica no requieren abrir la ventana del juego.
 
+## Intro de Bogotá
+
+El juego usa `public/intro/bazuko.webm` ya preparado, sin instalar herramientas de video. La prueba de [entrada animada](../tests/e2e/intro.spec.js) verifica que el WebM se decodifica y termina, que el sonido responde al clic y que `Esc` devuelve el foco a la pausa al repetir. Comprueba también la recarga con partida guardada, el movimiento reducido, los accesos `?intro=0` y `?intro=1` y la caída del recurso.
+
+El servidor de Playwright usa `VITE_INTRO_INICIAL=0` para que cada prueba de jugabilidad llegue directamente al juego. La prueba de la película usa `?intro=auto` para recorrer el inicio normal, incluida la decisión por pestaña. También prueba elegir un lugar y pasar del metro al articulado con las flechas mientras la película está en pausa.
+
+Para volver a grabar, instala Chromium de Playwright, Python 3 con NumPy y FFmpeg con VP9, Opus, H.264 y AAC. Desde la raíz, en el equipo de captura con Metal, ejecuta `sh tools/intro/crear.sh`. Se abren ocho sesiones locales aisladas, una por plano. La cámara avanza a 30 cuadros por segundo con pasos fijos y una semilla de escena. El generador escribe el máster de audio, los 792 cuadros y una copia MP4 en `work/intro/`. Solo el WebM llega a la compilación.
+
+Para previsualizar un plano suelto usa `node tools/intro/fotos.mjs metro --tinta`. Los nombres y cortes están en [planosIntro.js](../src/ui/planosIntro.js). Con `--todas` se graba ese plano a 1920 × 1080. Si ya están los ocho planos en `work/intro/recorrido/` y el archivo `work/intro/musica.wav`, `sh tools/intro/crear.sh --codificar` permite exportar de nuevo sin repetir la captura.
+
 ## Sala de pruebas
 
 En la sala de flota, `sala.html?prueba=vehiculos&vehiculo=cajaSetentera` abre el clásico frente a la cámara. Usa `vehiculo=hatchPopular` para el compacto, `vehiculo=citadino&tipo=taxi` para el taxi y `vehiculo=buseta` para la buseta. Los botones de frente, lado y cola permiten comparar los acabados de cada uno.
 
-`sala.html` (solo en `npm run dev`) prueba piezas sueltas sin cargar la ciudad: el jugador sobre un piso plano con la misma cámara, controles y render del juego. Las pruebas viven en `src/sala/pruebas.js`; cada una es `{ id, nombre, descripcion, montar(sala) }` y `montar` devuelve sus botones (`acciones`) y, si quiere, un texto de `estado` que se refresca en el panel. Se abre una en concreto con `sala.html?prueba=<id>`. `sala.timeScale` acelera la simulación para lo que tarda (un cigarrillo dura 10 minutos) y `sala.updaters`, `beforeRender` y `afterRender` permiten colgar sistemas como los efectos de consumo. No reemplaza las pruebas de navegador ni comprueba la ciudad, el tráfico o el guardado.
+La sala está disponible en `/sala.html` tanto con `npm run dev` como con `npm run preview` después de `npm run build`. Usa la cámara, el dibujo y los controles del juego. Las pruebas de ciudad, tráfico y guardado se hacen en la partida principal.
+
+En PC, **Esc → Controles** abre las prácticas en una pestaña nueva. [La prueba de navegación](../tests/e2e/game.spec.js) comprueba que el reloj, la posición del jugador, el dinero y la salud se conserven al volver. La [guía de conducción y pelea](choques-peleas-peatones.md) muestra cómo repetirlas a mano.
+
+- `sala.html?prueba=frenada` comparte el manejo habitual de la ciudad. [La prueba de simulación](../tests/frenada-precision.test.js) mide el cruce, la primera parada, la reversa y el impacto a distintas frecuencias. [La prueba de teclado](../tests/e2e/frenada-precision.spec.js) compara el mismo punto de frenado en seco y en mojado, la cámara, los faros, las marcas y el reinicio tras chocar.
+- `sala.html?prueba=guardia&aspecto=realista` usa el rival y el cálculo de contacto del juego. [La prueba de defensa](../tests/e2e/practica-guardia.spec.js) compara un bloqueo a tiempo con una defensa anticipada y con un golpe sin cubrir.
+
+Agrega cada escena en `src/sala/pruebas.js` con `{ id, nombre, descripcion, montar(sala) }` y ábrela mediante `sala.html?prueba=<id>`. La función `montar` puede devolver botones en `acciones`, texto en `estado` y un método `repetir`. Las escenas con `sinPersonaje` omiten la carga del personaje realista a pie. La lista `sonidos` elige qué grabaciones cargar en una práctica. Una lista vacía permite usar solo efectos sintetizados. Desde la consola, `__sala.timeScale` ajusta la velocidad. Usa `sala.updaters` para la simulación y `beforeRender` y `afterRender` para cambios que solo deban afectar al dibujo.
 
 El perfil `sala.html?prueba=personaje&animaciones=mixamo-preview` permite comparar el banco Mixamo preparado en Blender. `tests/e2e/mixamo-room.spec.js` recorre sus nueve clips, verifica poses finitas, apoyos de geometría sobre el piso, raíz fija, pausa, avance por fotograma y errores de carga. También comprueba que la selección de la sala conserve la preferencia de modelo del juego. Las capturas sirven para revisar la calidad visual además de las aserciones numéricas.
 

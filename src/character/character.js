@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PALETTES, DEFAULT_LOOK, normalizeLook } from './look.js';
 import { animationDamping } from './SecondaryMotion.js';
 import { ActionPose } from './ActionPose.js';
+import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { BicyclePose } from './bicyclePose.js';
 import { airborneStride, hardLanding } from './jumpMotion.js';
 import { criticalSpring, spring } from './springs.js';
@@ -491,7 +492,7 @@ export function createCharacter(initial = DEFAULT_LOOK) {
         stepFoot = left <= right ? 1 : -1;
         step = Math.min(step * 1.8, airborneStride(Math.min(left, right), toGround, dt, movement.verticalVelocity, movement.launchSpeed > 0) * dt);
       }
-      phase = movement.cartBacking ? THREE.MathUtils.euclideanModulo(phase - step, Math.PI * 2) : (phase + step) % (Math.PI * 2);
+      phase = movement.cartBacking || movement.guardBacking ? THREE.MathUtils.euclideanModulo(phase - step, Math.PI * 2) : (phase + step) % (Math.PI * 2);
       const s = Math.sin(phase);
       // La rodilla se recoge durante el paso de recuperación y cede al apoyar.
       const leftSwing = Math.max(0, -Math.cos(phase));
@@ -688,7 +689,9 @@ export function createCharacter(initial = DEFAULT_LOOK) {
     body.position.y = pose.lie * 0.3;
     body.position.z = -pose.lie * 0.55;
     const stepSupport = actionPose.apply(dt, { speed, running, action, actionProgress, movement, attack, point, combatGuard, troncoDirigido, step: stepFoot });
+    const contact = attack?.weapon === 'punos' && attack.contact && apoyarPuno(actionPose, attack, speed, hands);
     if (stepSupport) actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
+    if (contact) ajustarNudillos(actionPose, attack, contact, hands);
 
     // parpadeo
     blink -= dt;
@@ -703,6 +706,8 @@ export function createCharacter(initial = DEFAULT_LOOK) {
 
   return {
     group: root,
+    pecho(destino) { return torso.getWorldPosition(destino); },
+    eyePosition(destino) { return head.getWorldPosition(destino); },
     anclaGolpe(lado, arma) {
       if (arma === weaponId && weapon?.object.visible) return weapon.object;
       return hands[lado === 'L' ? 'left' : 'right'];

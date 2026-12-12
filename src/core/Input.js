@@ -8,6 +8,7 @@ export class Input {
     this.keys = {};
     this._gamepadKeys = {};
     this.pressedThisFrame = new Set();
+    this.focusLostThisFrame = false;
     this.gamepad = new GamepadInput();
     this.touch = { move: { x: 0, y: 0 }, running: false }; // lo escribe TouchControls
     this._ultimoToque = -Infinity;
@@ -52,6 +53,8 @@ export class Input {
       });
 
       const soltarControles = () => {
+        // Si el navegador suspendió los cuadros, al volver puede llegar una repetición antes de simular.
+        this.focusLostThisFrame = true;
         this.keys = {};
         this._gamepadKeys = {};
         this.pressedThisFrame.clear();
@@ -85,6 +88,7 @@ export class Input {
   /** Llamar al FINAL del frame en Game.js */
   endFrame() {
     this.pressedThisFrame.clear();
+    this.focusLostThisFrame = false;
   }
 
   get axis() {

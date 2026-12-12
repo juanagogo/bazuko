@@ -402,3 +402,65 @@ test('al pillarlo robando huye y grita por el robo, sin mancha ni quejas de pop�
   assert.ok(npc.isSplatted && npc.splatMesh, 'El popó sigue dejando su mancha');
   assert.equal(toasts.length, 1);
 });
+
+test('tras el empujón, la defensa de puños recupera un paso y apoya los pies antes del contacto a 30 y 144 Hz', async () => {
+  for (const hz of [30, 144]) {
+    const { npc, attacker } = await fixture({ carriesKnife: false });
+    attacker.stats = { salud: 100 };
+    npc.takeHit({ damage: 12, knockback: .9, attacker });
+    npc.update(NPC_HIT_REACTION_DURATION);
+    const inicio = npc.position.z;
+    assert.ok(Math.abs(inicio - 1.9) < 1e-6);
+    let anterior = inicio, mayor = 0;
+    for (let i = 1; i <= Math.ceil(.55 * hz); i++) {
+      npc.update(1 / hz);
+      if (i / hz < .53) assert.equal(attacker.stats.salud, 100);
+      if (i / hz > .37) assert.equal(npc.position.z, anterior);
+      mayor = Math.max(mayor, Math.abs(npc.position.z - anterior) * hz);
+      anterior = npc.position.z;
+    }
+    assert.ok(mayor > 2 && mayor < 3);
+    assert.ok(Math.abs(inicio - anterior - NPC_COMBAT.counterStep) < 1e-6);
+    assert.ok(attacker.stats.salud < 100);
+    npc.dispose();
+  }
+});
+
+test('al límite del paso defensivo el alcance del puño es el mismo a cualquier frecuencia', async () => {
+  for (const hz of [30, 60, 90, 144, 200]) for (const extra of [0, .001]) {
+    const { npc, attacker } = await fixture({ carriesKnife: false });
+    attacker.stats = { salud: 100 };
+    // El empujón deja al rival a 2,18 m y su paso de 58 cm lo devuelve al límite de 1,60 m.
+    npc.position.z = 1.28 + extra;
+    npc.takeHit({ damage: 12, knockback: .9, attacker });
+    npc.update(NPC_HIT_REACTION_DURATION);
+    for (let i = 0; i < Math.ceil(.56 * hz); i++) npc.update(1 / hz);
+    assert.equal(attacker.stats.salud < 100, extra === 0, `${hz} Hz, distancia final ${npc.position.z}`);
+    npc.dispose();
+  }
+});
+
+test('el paso de defensa no atraviesa muros, la orilla ni a otro peatón, y se puede esquivar', async () => {
+  for (const impedir of [
+    (n, a) => { a._lastCollisions = { colliders: [{ box: new THREE.Box3(new THREE.Vector3(-1, 0, 1.3), new THREE.Vector3(1, 3, 1.4)) }] }; },
+    n => { n.isWalkable = (x, z) => z >= 1.75; },
+    n => { n.getWaterInfo = (x, z) => z < 1.75 ? { surfaceY: 0 } : null; },
+    n => {
+      const vecino = { position: n.position.clone() };
+      vecino.position.z -= .36;
+      const grid = { agents: [vecino], speed: [0], query(x, z, r, out) { out[0] = 0; return 1; } };
+      n.mind = { system: { grid }, gaze: () => 0 };
+    },
+    (n, a) => { a.position.z = -1.5; }
+  ]) {
+    const { npc, attacker } = await fixture({ carriesKnife: false });
+    attacker.stats = { salud: 100 };
+    npc.takeHit({ damage: 12, knockback: .9, attacker });
+    npc.update(NPC_HIT_REACTION_DURATION);
+    impedir(npc, attacker);
+    tick(npc, .56);
+    assert.equal(attacker.stats.salud, 100);
+    assert.ok(npc.position.z >= 1.75);
+    npc.dispose();
+  }
+});

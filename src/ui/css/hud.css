@@ -319,7 +319,7 @@ body.mojado #quickbar .qb-slot.elegido::after { border-image-source: var(--m-cir
 .is-photo-mode #steal-minigame { visibility: hidden !important; }
 
 /* ---------- cuando no toca ---------- */
-body:has(#menu:not([hidden]), #inv-overlay.open, #craft-panel.open, #talent-panel.open, #dealer-panel.open, #creator-modal:not([hidden]), #cerrado:not([hidden])) :is(#topbar, #hud-dock, #panel-dock, #quickbar, #game-settings, #camera-controls, #controls-help, #controls-help-toggle, #interaction-prompt, #movement-status, #poop-hud-ammo, #mision, #tarea, #boost-indicator, #cart-indicator, #zona-cartel) {
+body:has(#menu:not([hidden]), #inv-overlay.open, #craft-panel.open, #talent-panel.open, #dealer-panel.open, #creator-modal:not([hidden]), #cerrado:not([hidden])) :is(#topbar, #hud-dock, #carjack-hud, #panel-dock, #quickbar, #game-settings, #camera-controls, #controls-help, #controls-help-toggle, #interaction-prompt, #movement-status, #poop-hud-ammo, #mision, #tarea, #boost-indicator, #cart-indicator, #zona-cartel) {
   visibility: hidden; pointer-events: none;
 }
 body.is-loading :is(#performance-panel, #quickbar, #hud-dock, #panel-dock) { visibility: hidden; }
@@ -573,7 +573,13 @@ body.mando kbd:not([data-k], .cx kbd, #steal-ayuda kbd) { display: none; }
   display: grid; gap: 2px; padding: 6px 12px 7px; text-align: right; pointer-events: none;
 }
 #carjack-hud[hidden] { display: none; }
-#carjack-speed { font-weight: 800; font-size: 30px; line-height: 1; }
+.carjack-fila { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#carjack-panel:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; padding: 2px 5px; font-size: var(--letra-juego); }
+#carjack-panel .picto { --picto: 20px; }
+#carjack-distancia { margin-left: auto; font-size: var(--letra-juego); }
+#carjack-hud #carjack-taller { padding: 3px 1px 6px; font-size: var(--letra-juego); text-align: center;
+  background: linear-gradient(to right, var(--marcador) var(--reparado, 0%), var(--cinta) 0) bottom left / 100% 3px no-repeat; }
+#carjack-speed { margin-left: auto; font-weight: 800; font-size: 30px; line-height: 1; }
 #carjack-hud p { margin: 0; font-weight: 800; font-size: 15px; line-height: 1.2; }
 #carjack-hud kbd { font-size: 13px; }
 .is-photo-mode #carjack-hud { visibility: hidden !important; }

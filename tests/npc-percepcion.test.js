@@ -9,6 +9,7 @@ import { FLIGHT, FlightPlanner } from '../src/entities/npc/flight.js';
 import { REACT, REPORT_PHRASES, STAND_PHRASES } from '../src/entities/npc/awareness.js';
 import { MIND, StreetMinds, seededRandom } from '../src/entities/npc/mind.js';
 import { NpcConversations } from '../src/systems/NpcConversations.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { npcSexo } from '../src/systems/StreetVoices.js';
 import { sightClear, solidAt } from '../src/entities/npc/room.js';
 import { AVOID } from '../src/entities/npc/steering.js';
@@ -1344,4 +1345,244 @@ test('escondido (fuera de district.npcs) no piensa ni ocupa un puesto del corril
   s.district.npcs.push(b);
   run(s, 1, fight);
   assert.ok(b.mind.nextTick > nextTick, 'de vuelta en la calle, piensa');
+});
+
+test('el golpe de carro crea una escena en su piso, el roce no y una pelea al lado sigue siendo independiente', async () => {
+  const npc = await walker([20, 0, 20], plaza());
+  const s = scene([npc]), sys = s.minds, player = new THREE.Vector3(38, 0, 20);
+  run(s, .2, player);
+  stand(npc); temper(npc, 'curioso');
+  const crash = (severity, y) => window.dispatchEvent(new CustomEvent('vehicle-impact', { detail: { x: 20, y, z: 26, severity } }));
+  const start = sys.bus.count;
+  crash(.19, 0); crash(NaN, 0);
+  assert.equal(sys.bus.count, start);
+  crash(.28, 0);
+  assert.equal(sys.bus.sceneNear(20, 26, 4, sys.time), null);
+  sys.bus.clear();
+  npc.mind.aware.seen = 0;
+  crash(1, 5);
+  run(s, .32, player);
+  assert.equal(npc.mind.aware.level, 0);
+  assert.equal(sys.bus.sceneNear(20, 26, 4, sys.time, 0), null);
+  crash(1, 0);
+  run(s, .32, player);
+  assert.ok(npc.mind.aware.level >= 1);
+  assert.equal(npc.mind.aware.threatKind, 'choque');
+  assert.equal(npc.mind.aware.threat, null);
+  assert.ok(npc.mind.startledUntil > sys.time);
+  const accident = sys.bus.sceneNear(20, 26, 4, sys.time, 0);
+  assert.equal(accident.kind, 'choque');
+  sys.emit('pelea', 21, 26, 12, .8, sys._playerAgent, 0);
+  assert.equal(sys.bus.sceneNear(21, 26, 4, sys.time, 0).kind, 'pelea');
+  assert.equal(accident.hits, 1);
+  assert.equal(accident.origin, null);
+  const n = sys.bus.count;
+  sys.dispose();
+  crash(1, 0);
+  assert.equal(sys.bus.count, 0);
+  assert.ok(n > 0);
+});
+
+test('esquiva el frente sin teletransportarse, mira el carro y retoma su ruta cuando pasa el baúl a 30 y 144 Hz', async () => {
+  for (const hz of [30, 144]) {
+    const npc = await walker([20, 0, 20], plaza());
+    const { minds } = scene([npc]), dt = 1 / hz;
+    const player = new THREE.Vector3(8, 0, 20);
+    const driver = { car: { position: player }, speed: 13 };
+    const target = new THREE.Vector3(20, 0, 30);
+    npc.target = target; npc.route = [target]; npc.wait = 0;
+    let active = false, cleared = false, maxStep = 0;
+    for (let i = 0; i < hz * 2; i++) {
+      minds.beginFrame(dt, player, [], driver);
+      const old = npc.position.clone();
+      npc.update(dt, { player });
+      if (npc.mind.escapeSide) {
+        active = true;
+        assert.equal(npc.target, target);
+        maxStep = Math.max(maxStep, old.distanceTo(npc.position));
+      }
+      if (Math.abs(player.x - 20) < 2.2) {
+        assert.ok(npc.position.z > 21.3);
+        cleared = true;
+      }
+      player.x += dt * driver.speed;
+    }
+    assert.ok(active && cleared);
+    assert.ok(maxStep > 2 * dt && maxStep <= 3.8 * dt + 1e-6);
+    assert.equal(npc.mind.escapeSide, 0);
+    assert.ok(npc.position.z > 22, 'sigue andando hacia su destino');
+    minds.dispose();
+  }
+});
+
+test('esquiva por el lado libre y no sale corriendo ante un carro que se aleja, está parado, oculto o en el viaducto', async () => {
+  const npc = await walker([20, 0, 20], plaza()), { minds } = scene([npc]);
+  const pos = new THREE.Vector3(10, 0, 20);
+  const driver = { car: { position: pos }, speed: 0 };
+  function step() { minds.beginFrame(1 / 60, pos, [], driver); return npc.mind.dodgeCar(1 / 60); }
+  stand(npc);
+  assert.equal(step(), false);
+  driver.speed = -13;
+  assert.equal(step(), false);
+  driver.speed = 13; pos.y = 5;
+  assert.equal(step(), false);
+  pos.y = 0;
+  npc.collisions = solids([box(14, 19, 15, 21)]);
+  assert.equal(step(), false);
+  npc.collisions = solids([box(19, 20.6, 21, 21)]);
+  assert.equal(step(), true);
+  assert.ok(npc.position.z < 20);
+  npc.mind.reset();
+  assert.equal(npc.mind.escapeSpeed, 0);
+  assert.equal(npc.mind.escapeSide, 0);
+  minds.dispose();
+});
+
+test('con el pito del conductor el peatón en la trayectoria se aparta antes, sin cambiar de andén', async () => {
+  const npc = await walker([20, 0, 20], plaza()), { minds } = scene([npc]), pos = new THREE.Vector3(5, 0, 20);
+  const driver = { car: { position: pos }, speed: 10, avisoPito: 0 };
+  stand(npc);
+  minds.beginFrame(1 / 60, pos, [], driver);
+  assert.equal(npc.mind.dodgeCar(1 / 60), false);
+  driver.avisoPito = .85;
+  minds.beginFrame(1 / 60, pos, [], driver);
+  assert.equal(npc.mind.dodgeCar(1 / 60), true);
+  assert.ok(npc.navigation.isSidewalkAt(npc.position));
+  minds.dispose();
+});
+
+test('antes de correr comprueba todo el trayecto hasta salir del carril, incluso los obstáculos a más de un paso', async () => {
+  for (const obstaculo of ['peatón', 'peatón sin cajas', 'carro', 'desnivel', 'otro piso']) {
+    const nav = plaza(), npc = await walker([20, 0, 20], nav);
+    const vecinos = [npc];
+    const collisions = npc.collisions = new CollisionSystem();
+    if (obstaculo.startsWith('peatón') || obstaculo === 'otro piso') {
+      const otro = await walker([20, 0, 21.6], nav);
+      stand(otro);
+      if (obstaculo === 'peatón sin cajas') npc.collisions = null;
+      if (obstaculo === 'otro piso') otro.position.y = 5;
+      vecinos.push(otro);
+    } else if (obstaculo === 'carro') {
+      collisions.setVehicles([{ position: new THREE.Vector3(20, 0, 22.1), length: 4.4, width: 1.9, group: new THREE.Group() }]);
+    } else npc.groundHeight = (_x, z) => z > 20.6 && z < 21.2 ? 2 : 0;
+    const { minds } = scene(vecinos), dt = 1 / 60;
+    const player = new THREE.Vector3(8, 0, 20), driver = { car: { position: player }, speed: 12 };
+    npc.target = new THREE.Vector3(20, 0, 28); npc.route = [npc.target]; npc.wait = 0;
+    for (let i = 0; i < 50; i++) {
+      minds.beginFrame(dt, player, [], driver);
+      for (const n of vecinos) n.update(dt, { player });
+      player.x += driver.speed * dt;
+    }
+    const sentido = obstaculo === 'otro piso' ? 1 : -1;
+    assert.ok((npc.position.z - 20) * sentido > 1.3, `${obstaculo}: quedó en z=${npc.position.z}`);
+    minds.dispose();
+  }
+});
+
+test('si el conductor frena o da reversa a su altura, no vuelve a meterse al lado del carro', async () => {
+  for (const speed of [-2, 1, 0]) {
+    const npc = await walker([20, 0, 20.45], plaza());
+    const { minds } = scene([npc]), dt = 1 / 60;
+    const player = new THREE.Vector3(11, 0, 20), driver = { car: { position: player }, speed: 12 };
+    npc.target = new THREE.Vector3(20, 0, 12); npc.route = [npc.target]; npc.wait = 0;
+    for (let i = 0; i < 260; i++) {
+      if (i === 42) driver.speed = speed;
+      if (i === 102 && speed === 0) driver.speed = -2;
+      minds.beginFrame(dt, player, [], driver);
+      npc.update(dt, { player });
+      if (Math.abs(player.x - 20) < 2.2) assert.ok(npc.position.z >= 21.3, `velocidad ${speed}, z=${npc.position.z}`);
+      player.x += driver.speed * dt;
+    }
+    assert.ok(npc.position.z < 21.3, 'retomó la ruta una vez libre');
+    minds.dispose();
+  }
+});
+
+test('si el carro frena cuando ya intentaba salir por un lado bloqueado, aprovecha el tiempo para tomar el otro', async () => {
+  const { PasoPeatones } = await import('../src/systems/PasoPeatones.js');
+  const npc = await walker([20, 0, 20.45], plaza());
+  const { district, minds } = scene([npc]), car = { position: new THREE.Vector3(17.55, 0, 20), length: 4.2, width: 1.8 };
+  const sistema = { car, speed: 12, game: { world: { active: district } } };
+  const paso = new PasoPeatones(), dt = 1 / 60;
+  stand(npc);
+  npc.collisions = solids([box(19, 20.73, 21, 21)]);
+  minds.beginFrame(dt, car.position, [], sistema);
+  npc.update(dt, { player: car.position });
+  assert.ok(npc.mind.escapeSide);
+  paso.preparar(sistema, dt);
+  car.position.x += .2 * paso.limite(17.55, 20, 1, 0, 17.75, 20, 1, 0, dt);
+  sistema.speed = 0;
+  for (let i = 0; i < 40; i++) {
+    minds.beginFrame(dt, car.position, [], sistema);
+    npc.update(dt, { player: car.position });
+  }
+  assert.ok(npc.position.z <= 18.7, `quedó en z=${npc.position.z}`);
+  minds.dispose();
+});
+
+test('si el conductor queda detenido junto al cruce, el peatón espera un rato y busca otra ruta', async () => {
+  const npc = await walker([20, 0, 20.45], plaza());
+  const { minds } = scene([npc]), dt = 1 / 30;
+  const player = new THREE.Vector3(11, 0, 20), driver = { car: { position: player }, speed: 12 };
+  const target = npc.target = new THREE.Vector3(20, 0, 12);
+  npc.route = [target]; npc.wait = 0;
+  for (let i = 0; i < 21 + (AVOID.deadEnd + .5) * 30; i++) {
+    if (i === 21) driver.speed = 0;
+    minds.beginFrame(dt, player, [], driver);
+    npc.update(dt, { player });
+    if (i >= 21 && i < 21 + (AVOID.deadEnd - .1) * 30) assert.equal(npc.target, target);
+    if (i >= 21) assert.ok(npc.position.z > 21.2);
+    player.x += driver.speed * dt;
+  }
+  assert.notEqual(npc.target, target);
+  assert.equal(npc.mind.escapeSide, 0);
+  minds.dispose();
+});
+
+test('tras una pared oye el pito pero no confunde al conductor con alguien que se le viene corriendo', async () => {
+  const npc = await walker([20, 0, 20], plaza()), { minds } = scene([npc]);
+  const player = new THREE.Vector3(12.8, 0, 20), driver = { car: { position: player }, speed: 7, avisoPito: .85 };
+  stand(npc);
+  npc.collisions = solids([box(17.2, 19, 17.8, 21)]);
+  minds.beginFrame(1 / 60, player, [], driver);
+  window.dispatchEvent(new CustomEvent('car-honk', { detail: { x: player.x, y: 0, z: 20, driver: driver.car } }));
+  for (let i = 0; i < 18; i++) {
+    minds.beginFrame(1 / 60, player, [], driver);
+    npc.update(1 / 60, { player });
+    player.x += driver.speed / 60;
+  }
+  assert.equal(npc.mind.aware.threatKind, 'pito');
+  assert.equal(npc.position.z, 20);
+  assert.equal(npc.mind.asideLeft, 0);
+  minds.dispose();
+});
+
+test('al frenar de golpe el caminante termina de apartarse y si está encerrado no atraviesa la pared', async () => {
+  const { PasoPeatones } = await import('../src/systems/PasoPeatones.js');
+  for (const libre of [true, false]) {
+    const npc = await walker([20, 0, 20], plaza());
+    const { district, minds } = scene([npc]), car = { position: new THREE.Vector3(17.55, 0, 20), length: 4.2, width: 1.8 };
+    const sistema = { car, speed: 0, game: { world: { active: district } } };
+    const paso = new PasoPeatones(), dt = 1 / 60;
+    stand(npc);
+    if (!libre) npc.collisions = solids([box(19, 20.28, 21, 21), box(19, 19, 21, 19.72)]);
+    minds.beginFrame(dt, car.position, [], sistema);
+    paso.preparar(sistema, dt);
+    const k = paso.limite(17.55, 20, 1, 0, 17.75, 20, 1, 0, dt);
+    assert.ok(k > .35 && k < .45);
+    assert.ok(npc.hitLean.active && npc.mind.despejar);
+    car.position.x += k * .2;
+    for (let i = 0; i < 40; i++) {
+      minds.beginFrame(dt, car.position, [], sistema);
+      npc.update(dt, { player: car.position });
+    }
+    const distancia = Math.abs(npc.position.z - 20);
+    if (libre) assert.ok(distancia >= 1.4);
+    else assert.ok(distancia <= .08);
+    assert.equal(npc.health, 100);
+    assert.equal(npc.looted, false);
+    npc.mind.reset();
+    assert.equal(npc.mind.despejar, null);
+    minds.dispose();
+  }
 });

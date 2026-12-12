@@ -1,6 +1,7 @@
 // src/ui/PauseMenu.js
 // Menú de pausa por pestañas: Mapa (GPS), Estado, Ajustes y Controles.
 import { el, button } from './dom.js';
+import { presentarIntro } from './Intro.js';
 import { DEFAULT_GRAPHICS_QUALITY } from '../core/GraphicsQuality.js';
 import { modoEntrada, sinTeclas } from '../core/modoEntrada.js';
 import { CONTROLES_CON_EL_DEDO } from '../core/TouchControls.js';
@@ -27,8 +28,14 @@ export const PAUSE_TABS = [
 ];
 
 export const CONTROL_GROUPS = [
-  ['Movimiento', [['WASD', 'Caminar'], ['Shift', 'Correr'], ['Espacio', 'Brincar'], ['Mouse', 'Clic fija la cámara, la rueda acerca'], ['V', 'Vista tercera persona / isométrica']]],
-  ['Acciones', [['E', 'Hacer lo que dice: basura, tiendas, cambuche, carros, pila, estaciones, hogar de paso'], ['Q', 'Mantener para seleccionar basura. También: el jíbaro, cuidar un carro parqueado, compartir comida en la fogata y llenar la botella en la pila'], ['E / Q', 'Junto a una persona: cosquilleo o robo directo'], ['B', 'Pedir limosna. Con pelotas de malabares, frente a la cola de un semáforo en rojo: hacer el show'], ['L', 'Pedir limosna'], ['F', 'Envión'], ['G / Clic', 'Pegar'], ['X', 'Lanzar / recoger'], ['Z', 'Popó'], ['Y', 'Junto a un carro parqueado: robarlo. Al volante: bajarme']]],
+  ['Movimiento', [
+    ['WASD', 'Caminar'], ['Shift', 'Correr'], ['Espacio', 'Brincar'],
+    ['Mouse', 'Clic fija la cámara, la rueda acerca'], ['V', 'Vista tercera persona / isométrica'],
+    ['W / S', 'Al volante, acelerar o dar reversa'], ['A / D', 'Girar el carro'],
+    ['Espacio', 'Freno de mano'], ['G', 'Pitar para avisar a los peatones'],
+    ['E / Q', 'Frene bajo el techo de la gasolinera. Mantenga E para reparar con una chatarra o Q para pagar.']
+  ]],
+  ['Acciones', [['E', 'Hacer lo que dice: basura, tiendas, cambuche, carros, pila, estaciones, hogar de paso'], ['Q', 'Mantener para seleccionar basura. También: el jíbaro, cuidar un carro parqueado, compartir comida en la fogata y llenar la botella en la pila'], ['E / Q', 'Junto a una persona: cosquilleo o robo directo'], ['B', 'Pedir limosna. Con pelotas de malabares, frente a la cola de un semáforo en rojo: hacer el show'], ['L', 'Pedir limosna'], ['F', 'Envión'], ['G / Clic', 'Pegar. Avance con W entre puños para seguir al rival.'], ['U', 'Mantener para cubrirse de un puño de frente. Justo a tiempo evita todo el daño.'], ['X', 'Lanzar / recoger'], ['Z', 'Popó'], ['Y', 'Junto a un carro parqueado: robarlo. Al volante: bajarme']]],
   ['Paneles', [['I / Tab', 'El costal. 1 a 5: acceso rápido'], ['H', 'Estado y necesidades'], ['J', 'Misiones del día'], ['T', 'Mañas'], ['C', 'Fabricar'], ['P', 'Editar personaje'], ['R', 'Radio'], ['K', 'Personaje realista / liviano'], ['F2', 'Foto'], ['F3', 'Panel de rendimiento'], ['Esc', 'Pausa o cerrar panel']]],
   ['Mapa y GPS', [['M', 'Abrir / cerrar el mapa'], ['M, Enter', 'Ruta a lo que más necesito'], ['N', 'Mostrar / ocultar radar'], ['+ / −', 'Acercar o alejar el radar'], ['Clic', 'Marcar destino en el mapa'], ['Clic der. / Supr', 'Quitar destino'], ['Q / E', 'Cambiar de pestaña en la pausa']]],
 ];
@@ -52,6 +59,7 @@ export function openPauseMenu(game, tab = 'estado') {
   if (!game || game._loading || game._deathPending || game.creator?.isOpen || game.isSleeping || game.player?.isStunned) return;
   if (game.menu?.isOpen || game.inventoryUI?.isOpen || game.hud?._talentOpen || game.hud?._craftOpen || game.hud?._dealerOpen) return;
   game.cameraRig?.releaseControls?.();
+  game.carjack?.taller?.cancelar();
   if (game.input) { game.input.keys = {}; game.input.endFrame(); }
   if (typeof document !== 'undefined' && document.pointerLockElement) {
     try { document.exitPointerLock(); } catch { /* sin pointer lock */ }
@@ -78,6 +86,8 @@ export function openPauseMenu(game, tab = 'estado') {
     else if (e.code === 'KeyE' || e.key === ']') cycle(1);
     else if (e.code === 'KeyM') { if (game._pauseTab === 'mapa') game.menu.close(); else select('mapa'); }
     else return;
+    // Las teclas de pestañas son de la pausa aunque se cierre antes del siguiente cuadro.
+    game.input?.consumePress?.(e.code);
     e.preventDefault?.();
   };
   window.addEventListener('keydown', onKey);
@@ -104,6 +114,9 @@ export function openPauseMenu(game, tab = 'estado') {
       })
     ];
 
+    if (current === 'controles') {
+      foot.push(button('Ver intro', { onClick: () => presentarIntro({ repetir: true }) }));
+    }
     return { body, foot, tabs };
   };
 
@@ -346,10 +359,24 @@ function settingsPanel(game) {
         () => { game.setGpsBeaconVisible?.(game.showGpsBeacon === false); game.menu.refresh(); }))));
 }
 
+function practicasPC() {
+  const acceso = (nombre, prueba) => el('a', {
+    class: 'btn', href: './sala.html?prueba=' + prueba, target: '_blank', rel: 'noopener',
+    'aria-describedby': 'pausa-practicas-aviso', text: nombre
+  });
+  return el('nav', { class: 'pause-practicas', 'aria-label': 'Prácticas de juego' },
+    el('h3', { class: 'pause-section-title', text: 'Practicar' }),
+    acceso('Frenada de precisión', 'frenada'),
+    acceso('Choques', 'vehiculos&vehiculo=sedanNoventero'),
+    acceso('Defensa', 'guardia&aspecto=realista'),
+    el('span', { id: 'pausa-practicas-aviso', text: 'Se abre otra pestaña. La partida queda en pausa.' }));
+}
+
 function controlsPanel() {
   // Con el dedo no hay teclas: en la celda va el nombre del botón.
   const dedo = modoEntrada() === 'tactil', mando = modoEntrada() === 'mando';
-  return el('div', { class: 'pause-controls' }, (dedo ? CONTROLES_CON_EL_DEDO : mando ? CONTROLES_CON_MANDO : CONTROL_GROUPS).map(([title, items]) =>
+  const grupos = dedo ? CONTROLES_CON_EL_DEDO : mando ? CONTROLES_CON_MANDO : CONTROL_GROUPS;
+  return el('div', { class: 'pause-controls' }, dedo || mando ? null : practicasPC(), grupos.map(([title, items]) =>
     el('div', { class: 'pause-section' },
       el('h3', { class: 'pause-section-title', text: title }),
       el('ul', { class: 'pause-controls-list' }, items.map(([key, text]) =>

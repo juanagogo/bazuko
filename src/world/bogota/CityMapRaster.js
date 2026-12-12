@@ -72,7 +72,7 @@ export function streetLabels(tileSize = 2) {
 export function cityLandmarks(tileSize = 2) {
   const center = (o) => ({ x: (o.x0 + o.x1) / 2, z: (o.z0 + o.z1) / 2 });
   return [
-    { name: 'Gasolinera', icon: '⛽', color: '#f25b5b', decor: true, ...center(GAS_STATION) },
+    { name: 'Gasolinera', icon: '⛽', color: '#f25b5b', taller: true, x: GAS_STATION.x, z: GAS_STATION.z },
     { name: 'Portal del Centro', icon: '🚏', color: '#e45960', x: TERMINAL.x, z: TERMINAL.z },
     { name: 'Torre Colpatria', icon: '🏙️', color: '#ffcb45', x: COLPATRIA.x, z: COLPATRIA.z },
     { name: 'Metro de Bogotá · Estación Calle 72', icon: '🚇', color: '#2e7d32', x: 75, z: 115 },

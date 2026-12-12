@@ -90,10 +90,11 @@ test('con mando la Y del aviso se lee LB+B, el botón que roba, y el velocímetr
   assert.equal(CON_LB[1], 'KeyY', 'B con LB sostenido es la Y');
   ponerModo('mando');
   assert.equal(teclaVisible('Y'), 'LB+B');
-  const source = readFileSync(new URL('../src/systems/CarjackSystem.js', import.meta.url), 'utf8');
-  const hud = source.match(/hud\.innerHTML = '([^']*)'/)[1];
+  const source = readFileSync(new URL('../src/ui/TableroCarro.js', import.meta.url), 'utf8');
+  const hud = source.match(/hud\.innerHTML = `([^`]*)`/)[1];
   const kbds = hud.match(/<kbd[^>]*>/g);
-  assert.equal(kbds.length, 6);
+  assert.equal(kbds.length, 9);
+  assert.match(hud, /data-k="G">G<\/kbd> pitar/);
   // Con mando, `body.mando kbd:not([data-k])` se esconde: cada tecla lleva su data-k.
   for (const kbd of kbds) assert.match(kbd, /data-k="/);
 });
@@ -335,6 +336,29 @@ test('a pie, después de bajarse o de soltar el carro a la fuerza, el golpe con 
     assert.equal(player.ragdoll.starts, 0, `tras ${soltar} sigue de pie`);
     assert.equal(player.isKnockedDown, false);
   }
+});
+
+test('empezar a bajar con el freno aún pulsado reserva el cuadro para la transición y no inicia un salto', () => {
+  const { game } = gameFixture();
+  game.input.down.add('Space');
+  game.input.pressed.add('KeyY');
+  game.input.pressed.add('KeySpace');
+  assert.equal(game._updateCarjack(1 / 60), true);
+  assert.equal(game.carjack.transition?.kind, 'exit');
+  assert.equal(game.carjack.car, null);
+});
+
+test('al cerrar el juego en manejo habitual también se sueltan el volante, el tablero, las voces y los testigos', () => {
+  const { game, player, car } = gameFixture(), salidas = [];
+  game.audio = { dispose() { salidas.push('sonido'); } };
+  game.world.active.minds = { dispose() { salidas.push('calle'); } };
+  game.carjack._dom = { hud: { remove() { salidas.push('tablero'); } } };
+  game.stop();
+  game.stop();
+  assert.deepEqual(salidas.sort(), ['calle', 'sonido', 'tablero']);
+  assert.equal(game.carjack.car, null);
+  assert.equal(player.atWheel, false);
+  assert.equal(car.driven, false);
 });
 
 test('un golpe a mitad de bajarse corta el paso y le devuelve el cuerpo al movimiento a pie', () => {

@@ -14,6 +14,7 @@ import { amarilloDe, conRinDeAcero, matizDe } from './carVariantes.js';
 import { chainSunField, fadeGlowInFog } from './SunFieldShader.js';
 import { streetWetness } from '../../character/streetMaterials.js';
 import { followD69Reflections, installD69Projection } from './D69Reflections.js';
+import { Abolladuras } from './abolladuras.js';
 
 export { PUBLIC_PLATES, PRIVATE_PLATES } from './carAtlas.js';
 export { CAR_MODEL_IDS };
@@ -250,7 +251,8 @@ function makeLampMaterial(channels, plateOffset, routeOffset) {
         vLampGlow = uLamps[int(mod(lamp, 10.) + .5)];
         float dayDrop = max(color.a - 2., 0.);
         vDayUv = vMapUv - vec2(0., dayDrop);
-        vDayGlass = step(.001, dayDrop) * (1. - smoothstep(.15, .5, max(vLampGlow.r, uLamps[1].r)));`)
+        // Una óptica rota (canal cero) queda con su dibujo apagado aunque el otro faro siga encendido.
+        vDayGlass = step(.001, dayDrop) * (1. - step(.5, lamp) * smoothstep(.15, .5, max(vLampGlow.r, uLamps[1].r)));`)
       .replace('#include <project_vertex>', `#include <project_vertex>\n${DEPTH_BIAS}`);
     shader.fragmentShader = `varying vec3 vLampGlow;\nvarying vec2 vDayUv;\nvarying float vDayGlass;\n${shader.fragmentShader}`
       .replace('#include <map_fragment>', `vec4 lampTexel = mix(texture2D(map, vMapUv), texture2D(map, vDayUv), vDayGlass);
@@ -371,22 +373,42 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   flareMesh.visible = false;
   bodyVisual.add(flareMesh);
 
-  let beam = null;
+  let beam = null, disposed = false, golpes = null;
   function prepararHaz() {
-    if (beam) return beam;
+    if (beam || disposed) return beam;
     beam = new THREE.Mesh(s.beamGeo, new THREE.MeshBasicMaterial({ map: s.beamTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: .32, color: '#ffe8c8' }));
     fadeGlowInFog(beam.material);
     beam.name = 'Haz sobre el pavimento'; beam.userData.vehicleGlow = true; beam.rotation.x = -Math.PI / 2;
     beam.position.set(L / 2 + 4, .03, 0); beam.renderOrder = 2; beam.visible = false; group.add(beam);
     return beam;
   }
+  function quitarHaz() {
+    if (!beam) return;
+    beam.removeFromParent();
+    if (beam.geometry.userData.tramos) beam.geometry.dispose();
+    beam.material.dispose();
+    beam = null;
+  }
   if (beams) prepararHaz();
 
-  let disposed = false;
+  function abollar(punto, fuerza) {
+    if (disposed || !(fuerza > 0)) return;
+    const base = parked && !wheels.length ? getParkedTrim(geo) : geo.trim;
+    golpes ??= new Abolladuras(geo, bodyVisual, trimMesh, base, lampMesh, glassMesh, flareMesh);
+    return golpes.recibir(punto, Math.min(1, fuerza));
+  }
+  function reparar() {
+    if (disposed || !golpes) return false;
+    golpes.dispose();
+    golpes = null;
+    return true;
+  }
   const dispose = () => {
-    if (disposed) return; disposed = true;
-    lamp.dispose(); beam?.material.dispose();
-    if (beam?.geometry.userData.tramos) beam.geometry.dispose();
+    if (disposed) return;
+    reparar();
+    disposed = true;
+    lamp.dispose();
+    quitarHaz();
     // El esmalte y el vidrio compartidos no se liberan; los propios, sí.
     if (ownMaterials) { paint.dispose(); glass.dispose(); }
   };
@@ -395,16 +417,21 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
   const details = [trimMesh, glassMesh, ...wheels];
 
   function separarRuedas(separar) {
-    if (!parked || separar === (wheels.length > 0)) return;
+    if (disposed || !parked) return;
+    // La proyección del jugador tiene su propia malla. Puede existir desde
+    // antes de sentarse si se cancela la subida de noche.
+    if (!separar && !beams) quitarHaz();
+    if (separar === (wheels.length > 0)) return;
+    const base = separar ? geo.trim : getParkedTrim(geo);
+    if (golpes) golpes.cambiarMoldura(base);
+    else trimMesh.geometry = base;
     if (separar) {
-      trimMesh.geometry = geo.trim;
       montarRuedas();
       for (const rueda of wheels) rueda.visible = trimMesh.visible;
       details.push(...wheels);
       wipers.push(...makeWipers(spec, body, geo.wiper, trim));
       for (const plumilla of wipers) bodyVisual.add(plumilla.parent);
     } else {
-      trimMesh.geometry = getParkedTrim(geo);
       for (const rueda of wheels) rueda.parent.removeFromParent();
       for (const plumilla of wipers) plumilla.parent.removeFromParent();
       details.splice(details.indexOf(wheels[0]), wheels.length);
@@ -416,7 +443,7 @@ export function makeVehicle(kind = 'carro', seedColor = 0, { beams = true, model
     group, length: L, width: W, height: spec.H, model: modelId, wheels, tailMat, get beam() { return beam; }, prepararHaz,
     get clearanceProfile() { return geo.clearanceProfile; },
     flares: [flareMesh], policeLights, acabadoPatrulla: acabado, dispose,
-    separarRuedas, asientosRuedas: () => wheelSeats(spec, body),
+    separarRuedas, abollar, reparar, asientosRuedas: () => wheelSeats(spec, body),
     frontWheelPivots, bodyVisual, trimMesh, signalMaterials, wipers, visualManaged: true, wheelRadius: r, wheelbase: spec.wb,
     perfilRueda: geo.wheelRight.userData.perfilApoyo,
     mirrorAnchors: geo.mirrorAnchors.map(anchor => anchor.clone()), mirrorGeometry: geo.mirror, trimMaterial: trim,

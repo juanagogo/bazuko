@@ -102,6 +102,12 @@ test('un combo de puños conecta tres veces con un peatón de pie y los dos cuer
         instantes.push(await siguienteCuadro());
         empezo ||= !!jugador.attack;
         cedio ||= Math.hypot(peaton.hitLean.pitch, peaton.hitLean.roll) > .01;
+        const golpe = contactos.at(-1);
+        if (golpe && golpe.distancia === undefined) {
+          const mano = jugador.character.anclaGolpe(golpe.paso === 1 ? 'R' : 'L', 'punos');
+          const punto = jugador.attack?.contact;
+          golpe.distancia = punto && mano ? mano.getWorldPosition(jugador.position.clone()).distanceTo(punto) : null;
+        }
         if (contactos.length === pulsaciones && pulsaciones < 3) { pulsar(); pulsaciones++; }
         if (empezo && !jugador.attack) break;
       }
@@ -134,6 +140,7 @@ test('un combo de puños conecta tres veces con un peatón de pie y los dos cuer
   expect(resultado.finCombo).toBe(true);
   expect(resultado.contactos.map(golpe => golpe.paso)).toEqual([0, 1, 2]);
   expect(resultado.contactos.every(golpe => golpe.objetivo)).toBe(true);
+  for (const golpe of resultado.contactos) expect(golpe.distancia).toBeLessThan(.11);
   expect(resultado.contactos.map(golpe => resultado.saludInicial - golpe.salud)).toEqual([12, 24, 42]);
   expect(resultado.gastos).toEqual([4, 4, 4]);
   expect(resultado.saludFinal).toBe(resultado.saludInicial - 42);

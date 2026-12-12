@@ -440,3 +440,41 @@ test('cruzar no cambia el azar del juego: la mente no llama a Math.random', asyn
   assert.ok(waited > 0, 'tenía que esperar al carro');
   assert.equal(calls, 0, `${calls} llamadas a Math.random`);
 });
+
+test('la cebra incluye el carro del jugador, aun en reversa, sin modificar la lista del tráfico', async () => {
+  for (const reverse of [false, true]) {
+    const npc = await walker([20, 0, 2], street());
+    across(npc, 20, 2, 20);
+    const { minds } = scene([npc]), dt = 1 / 60;
+    const traffic = Object.freeze([]);
+    const driver = car(-30, LANE_Z, reverse ? -9 : 9, reverse ? Math.PI : 0);
+    const player = driver.car.position;
+    let waited = 0;
+    for (let i = 0; i < 1200 && npc.position.z < 19.9; i++) {
+      minds.beginFrame(dt, player, traffic, driver);
+      npc.update(dt, { player });
+      if (npc.mind.waiting) waited += dt;
+      if (player.x < 23.5) assert.ok(npc.position.z <= CURB + .6);
+      player.x += 9 * dt;
+    }
+    assert.ok(waited > .5 && waited < 6);
+    assert.ok(npc.position.z >= 19.9);
+    assert.equal(minds.vehicles, traffic);
+    minds.dispose();
+  }
+});
+
+test('si el carro derrapa, se mira la dirección en que se mueve y se descarta el otro piso', async () => {
+  const { minds } = scene([]);
+  const driver = car(0, LANE_Z, 0, Math.PI / 2);
+  driver.velocidadLateral = 10;
+  const span = { ...SPAN };
+  minds.beginFrame(1 / 60, driver.car.position, [], driver);
+  assert.ok(Math.abs(firstArrival(span, [], [], 0, minds.driven) - 1.805) < 1e-5);
+  assert.equal(span.threat, driver.car);
+  assert.equal(firstArrival(span, [], [], 5, minds.driven), Infinity);
+  driver.transition = { kind: 'exit' };
+  minds.beginFrame(1 / 60, driver.car.position, [], driver);
+  assert.equal(firstArrival(span, [], [], 0, minds.driven), Infinity);
+  minds.dispose();
+});

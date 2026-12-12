@@ -25,6 +25,9 @@ export class EntornoCarroFisico {
     this.alturas = new Float32Array(LADO * LADO);
     this.candidatas = [];
     this.obstaculos = new Map();
+    this.porCollider = new Map();
+    this.posicionMovil = new Vector3();
+    this.velocidadMovil = new Vector3();
     this.revision = 0;
     this.pistas = [];
     this.anclaje = new Vector3();
@@ -124,32 +127,62 @@ export class EntornoCarroFisico {
     const q = obb?.quaternion;
     let dato = this.obstaculos.get(entrada);
     if (!dato) {
-      const forma = this.rapier.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, cy, cz)
-        .setCollisionGroups(GRUPO_SOLIDO).setFriction(.26).setRestitution(.16);
+      const forma = entrada.contactRadius > 0 ? this.rapier.ColliderDesc.cylinder(hy, entrada.contactRadius)
+        : this.rapier.ColliderDesc.cuboid(hx, hy, hz);
+      forma.setCollisionGroups(GRUPO_SOLIDO).setFriction(.26).setRestitution(.16);
+      // Un vecino del tráfico se mueve durante el paso. Rapier necesita su
+      // velocidad para no frenar a cero al conductor que lo alcanza despacio.
+      const cuerpo = movil && entrada.vehicle?.traffic && this.sistema.traficoCercano
+        ? this.mundo.createRigidBody(this.rapier.RigidBodyDesc.kinematicVelocityBased()) : null;
+      if (!cuerpo) forma.setTranslation(cx, cy, cz);
       if (q) forma.setRotation(q);
-      dato = { colisionador: this.mundo.createCollider(forma), movil, hx, hy, hz, cx, cy, cz, rotacion: q?.clone() };
+      dato = { colisionador: this.mundo.createCollider(forma, cuerpo ?? undefined), cuerpo, movil,
+        hx, hy, hz, cx, cy, cz, rotacion: q?.clone() };
       this.obstaculos.set(entrada, dato);
+      this.porCollider.set(dato.colisionador.handle, entrada);
     } else {
       if (hx !== dato.hx || hy !== dato.hy || hz !== dato.hz) {
         dato.colisionador.setHalfExtents({ x: hx, y: hy, z: hz });
         dato.hx = hx; dato.hy = hy; dato.hz = hz;
       }
-      if (cx !== dato.cx || cy !== dato.cy || cz !== dato.cz) {
+      if (!dato.cuerpo && (cx !== dato.cx || cy !== dato.cy || cz !== dato.cz)) {
         dato.colisionador.setTranslation({ x: cx, y: cy, z: cz });
         dato.cx = cx; dato.cy = cy; dato.cz = cz;
       }
       if (q && !dato.rotacion?.equals(q)) {
-        dato.colisionador.setRotation(q);
+        if (dato.cuerpo) dato.colisionador.setRotationWrtParent(q);
+        else dato.colisionador.setRotation(q);
         (dato.rotacion ??= new Quaternion()).copy(q);
       } else if (!q && dato.rotacion) {
-        dato.colisionador.setRotation(dato.rotacion.identity());
+        if (dato.cuerpo) dato.colisionador.setRotationWrtParent(dato.rotacion.identity());
+        else dato.colisionador.setRotation(dato.rotacion.identity());
         dato.rotacion = null;
+      }
+    }
+    if (dato.cuerpo) {
+      const v = this.sistema.traficoCercano.porCarro.get(entrada.vehicle);
+      const velocidad = this.velocidadMovil.set(v?.x ?? 0, 0, v?.z ?? 0);
+      this.posicionMovil.set(cx, cy, cz).addScaledVector(velocidad, this.instante);
+      dato.cuerpo.setTranslation(this.posicionMovil, false);
+      dato.cuerpo.setLinvel(velocidad, false);
+      if (v && !this.puedeRecibirGolpe && max.y >= y && min.y <= y + 1.65) {
+        // Barrido de la caja vecina hasta el final del paso. Un carro parado
+        // conserva el freno de pendiente mientras nadie llegue a tocarlo.
+        const propio = this.sistema.car, h = propio.group.rotation.y;
+        const c = Math.abs(Math.cos(h)), s = Math.abs(Math.sin(h));
+        const mitad = this.mundo.timestep / 2;
+        const rx = (c * propio.length + s * propio.width + max.x - min.x) * .5;
+        const rz = (s * propio.length + c * propio.width + max.z - min.z) * .5;
+        this.puedeRecibirGolpe = Math.abs(x - this.posicionMovil.x - v.x * mitad) <= rx + Math.abs(v.x) * mitad + .06 &&
+          Math.abs(z - this.posicionMovil.z - v.z * mitad) <= rz + Math.abs(v.z) * mitad + .06;
       }
     }
     dato.revision = this.revision;
   }
 
-  actualizar(x, z, y) {
+  actualizar(x, z, y, instante = 0) {
+    this.instante = instante;
+    this.puedeRecibirGolpe = false;
     const nuevaZona = Math.abs(x - this.centroX) >= 3 || Math.abs(z - this.centroZ) >= 3 || Math.abs(y - this.cota) >= 1;
     if (nuevaZona) this._muestrearSuelo(x, z, y);
     const colisiones = this.sistema.game.collisions;
@@ -161,11 +194,15 @@ export class EntornoCarroFisico {
       this.candidatas.length = 0;
       const cajas = colisiones?.queryStatic?.(x - ALCANCE, z - ALCANCE, x + ALCANCE, z + ALCANCE, this.candidatas);
       for (const entrada of cajas ?? []) this._registrar(entrada, false, x, z, y);
+      const postes = colisiones?.queryFallObstacles?.(x - ALCANCE, z - ALCANCE, x + ALCANCE, z + ALCANCE, this.candidatas);
+      for (const entrada of postes ?? []) if (entrada.contactRadius > 0) this._registrar(entrada, false, x, z, y);
     }
     for (const entrada of colisiones?.dynamicColliders ?? []) this._registrar(entrada, true, x, z, y);
     for (const [entrada, dato] of this.obstaculos) {
       if ((dato.movil || buscar) && dato.revision !== this.revision) {
-        this.mundo.removeCollider(dato.colisionador, false);
+        this.porCollider.delete(dato.colisionador.handle);
+        if (dato.cuerpo) this.mundo.removeRigidBody(dato.cuerpo);
+        else this.mundo.removeCollider(dato.colisionador, false);
         this.obstaculos.delete(entrada);
       }
     }

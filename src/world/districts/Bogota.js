@@ -1954,7 +1954,7 @@ export class Bogota {
     });
   }
 
-  update(dt, playerPos, camera, trafficVehicles = []) {
+  update(dt, playerPos, camera, trafficVehicles = [], driver = null) {
     this.t += dt;
     lightFacades(this);
     P.foliageWind.value = this.t;
@@ -1981,7 +1981,7 @@ export class Bogota {
       if (startMarketVisits(this._eastMarket, this.pedestrianNavigation, market, playerPos, this.t)) this._marketArrival = null;
     }
     // Quién está cerca de quién, lo que oyen y lo que ven los peatones: entities/npc/mind.js.
-    thinkStreet(this, dt, playerPos, trafficVehicles);
+    thinkStreet(this, dt, playerPos, trafficVehicles, driver);
     // Patrullas en persecución o de regreso: las únicas que no frenan por nadie, y la gente fija las esquiva.
     const chasers = this._chasers ??= [];
     chasers.length = 0;

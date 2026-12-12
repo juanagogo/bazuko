@@ -470,6 +470,29 @@ test('el cruzado coincide con el contacto a 30, 60 y 144 FPS y transfiere la gua
   }
 });
 
+test('en guardia se dobla la rodilla y los pies dejan espacio para dar un paso de lado sin cruzarse', async t => {
+  const figura = await createRealisticCharacter({ real: { sexo: 'hombre', edad: 'adulto' } }, { andar: 'trote' });
+  t.after(() => figura.dispose());
+  const mundo = nombre => joint(figura.group, nombre).getWorldPosition(new THREE.Vector3());
+  const m = { grounded: true, guardWeight: 1, guardSide: 0 };
+  figura.update(.3, { movement: { grounded: true } });
+  const reposo = mundo('Hips').y;
+  figura.update(.2, { combatGuard: true, movement: m });
+  assert.ok(mundo('Hips').y < reposo - .025);
+  for (const lado of [-1, 1]) {
+    m.guardSide = lado;
+    let ancho = 0, estrecho = 1;
+    for (let i = 0; i < 90; i++) {
+      figura.update(1 / 60, { speed: 1.55, combatGuard: true, movement: m });
+      const d = mundo('LeftFoot').sub(mundo('RightFoot'));
+      assert.ok(d.x > .145 && d.x < .66, 'separación de pies ' + d.x);
+      assert.ok(d.z > .06 && d.z < .31, 'un pie adelantado ' + d.z);
+      ancho = Math.max(ancho, d.x); estrecho = Math.min(estrecho, d.x);
+    }
+    assert.ok(ancho - estrecho > .14, 'se abren y se recogen las piernas al avanzar');
+  }
+});
+
 test('solo la mano que golpea sin arma recoge los dedos y el pulgar hasta el contacto', async () => {
   const character = await createRealisticCharacter({ real: { sexo: 'mujer', edad: 'joven' } }, { andar: 'trote' });
   try {

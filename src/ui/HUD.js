@@ -620,12 +620,14 @@ export class HUD {
       this._pintarFila(this.bars.olor, this.barValues?.olor, olor, 100, `${olor}%`, level);
       const filaOlor = this._rows?.olor;
       if (filaOlor) {
-        filaOlor.title = `Medidor de olor: ${olor}% (${olor >= 70 ? '¡Mal olor! Peatones huyen' : 'Aceptable'})`;
+        const title = `Medidor de olor: ${olor}% (${olor >= 70 ? '¡Mal olor! Peatones huyen' : 'Aceptable'})`;
+        if (filaOlor.title !== title) filaOlor.title = title;
       }
     }
     if (stats && this._rows?.higiene && (stats.olor !== undefined || stats.higiene !== undefined)) {
       const olor = Math.max(0, Math.min(100, Math.round(stats.olor ?? (100 - (stats.higiene ?? 100)))));
-      this._rows.higiene.title = `Higiene: ${Math.round(stats.higiene ?? 0)}/100 - Olor: ${olor}% (${olor >= 70 ? '¡Mal olor!' : 'Limpio'})`;
+      const title = `Higiene: ${Math.round(stats.higiene ?? 0)}/100 - Olor: ${olor}% (${olor >= 70 ? '¡Mal olor!' : 'Limpio'})`;
+      if (this._rows.higiene.title !== title) this._rows.higiene.title = title;
     }
     const filaVicio = this.bars?.vicio?.parentElement?.parentElement;
     if (filaVicio && stats?.abstinencia !== undefined) {

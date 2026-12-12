@@ -1,4 +1,5 @@
 import { hasClearCombatLine } from './CombatGeometry.js';
+import { apuntarPuno } from '../character/contactoPuno.js';
 import { WEAPONS, DEFAULT_WEAPON, COMBO_WINDOW, CHAIN_AT, comboStep } from '../data/weapons.js';
 
 export const MELEE_ATTACK = Object.freeze({
@@ -7,10 +8,12 @@ export const MELEE_ATTACK = Object.freeze({
   cooldown: .78, range: WEAPONS.punos.range, maxHeightDifference: .85, minFacingDot: WEAPONS.punos.arc
 });
 export const ATTACK_ENERGY = 4; // coste de la acción básica con la mano vacía
+// Al restar posiciones de la ciudad, 97.84 - 96.24 da 1.6000000000000085.
+export const PUNCH_RANGE_EPSILON = 1e-9;
 const WEAPON_ENERGY = 8;
 let nextAttackId = 1;
 
-const validPosition = (position) => position && ['x', 'y', 'z'].every(axis => Number.isFinite(position[axis]));
+const validPosition = p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z);
 
 /** Una sola máquina de estados controla energía, combos y contacto. Player acredita el resultado. */
 export class MeleeCombat {
@@ -29,6 +32,10 @@ export class MeleeCombat {
   }
 
   get active() { return !!this.attack; }
+  get enPaso() {
+    const a = this.attack;
+    return a?.weapon === 'punos' && (a.phase === 'windup' ? !!a.enlazado : !!a.conecto && this.queued);
+  }
   get enPausaDeImpacto() { return !!this._pausa; }
   get progress() { return Math.min(1, this.elapsed / this.duration); }
   get phase() { return this.attack?.phase ?? 'idle'; }
@@ -37,6 +44,7 @@ export class MeleeCombat {
   _canAttack(attacker) {
     return validPosition(attacker?.position) && Number.isFinite(attacker?.root?.rotation?.y)
       && !attacker.isStunned && !attacker.isSwimming && attacker.isGrounded !== false
+      && !attacker.ridingBike && !attacker.atWheel && !attacker.game?.carjack?.transition
       && !attacker.hasCart && !attacker.sorting && !(attacker.stats?.salud <= 0)
       && !attacker.game?._arrestPending && !attacker.game?._deathPending;
   }
@@ -75,7 +83,8 @@ export class MeleeCombat {
 
   _begin(attacker, weapon, step) {
     const timing = comboStep(weapon, step);
-    this.attack = { id: nextAttackId++, weapon: weapon.id, step, phase: 'windup', t: 0, progress: 0, timing };
+    const enlazado = step > 0 && !!this.attack?.conecto;
+    this.attack = { id: nextAttackId++, weapon: weapon.id, step, phase: 'windup', t: 0, progress: 0, timing, enlazado };
     this.elapsed = 0;
     this.duration = timing.windup + timing.active + timing.recovery;
     this.cooldownRemaining = Math.max(MELEE_ATTACK.cooldown, this.duration);
@@ -130,20 +139,26 @@ export class MeleeCombat {
       collisions: attacker._lastCollisions ?? target.collisions, physicalContact: true });
   }
 
-  _targets(attacker, npcs, attack) {
+  _targets(attacker, npcs, attack, anticipacion = 0) {
     const weapon = WEAPONS[attack.weapon];
     const forwardX = Math.sin(attacker.root.rotation.y), forwardZ = Math.cos(attacker.root.rotation.y);
+    // Solo para preparar el gesto entre puños se cuenta el avance que le queda al paso.
+    // Al conectar se vuelven a comprobar el alcance real, la dirección y los obstáculos.
+    const v = attacker.velocity;
+    const avance = anticipacion && v ? Math.max(0, v.x * forwardX + v.z * forwardZ) * anticipacion : 0;
+    const range = attack.timing.range + (attack.weapon === 'punos' ? PUNCH_RANGE_EPSILON + avance : 0);
     let closest = null, closestDistance = Infinity;
-    const targets = [], seen = new Set();
+    const targets = [], seen = weapon.hitAll ? new Set() : null;
     for (const npc of npcs ?? []) {
-      if (!npc || seen.has(npc) || npc._disposed || npc.isDead || npc.canReceiveMeleeHit === false
+      if (!npc || seen?.has(npc) || npc._disposed || npc.isDead || npc.canReceiveMeleeHit === false
         || npc.isKnockedOut || npc.isSwimming || !validPosition(npc.position)
         || (typeof npc.takeHit !== 'function' && typeof npc.takePunch !== 'function')) continue;
-      seen.add(npc);
+      seen?.add(npc);
       if (Math.abs(npc.position.y - attacker.position.y) > MELEE_ATTACK.maxHeightDifference) continue;
       const dx = npc.position.x - attacker.position.x, dz = npc.position.z - attacker.position.z;
+      if (Math.abs(dx) > range || Math.abs(dz) > range) continue;
       const distance = Math.hypot(dx, dz);
-      if (distance > attack.timing.range) continue;
+      if (distance > range) continue;
       const facing = distance > 1e-6 ? (dx * forwardX + dz * forwardZ) / distance : 1;
       if (facing < weapon.arc || !this._clearLine(attacker, npc)) continue;
       if (weapon.hitAll) targets.push(npc);
@@ -172,12 +187,16 @@ export class MeleeCombat {
       hits.push({ attacker, target, reward, previousHealth, health, wasAggressor, position, attackId: attack.id, weapon: attack.weapon,
         damage: previousHealth === null || health === null ? attack.timing.damage : previousHealth - health });
     }
+    if (attack.weapon === 'punos') apuntarPuno(attack, attacker.position, hits[0]?.target);
     if (!hits.length) return null;
+    attack.conecto = true;
     // El último cuadro detenido puede cubrir parte o toda la siguiente pausa del combo.
     const restante = attack.timing.pausaImpacto - this._redondeoPausa;
     this._redondeoPausa = Math.max(0, -restante);
-    if (attack.timing.pausaImpacto > 0) {
-      this._pausa = { restante: restante > 1e-10 ? restante : 0, detenida: false };
+    if (attack.timing.pausaImpacto > 0 || attack.weapon === 'punos') {
+      // En este mismo cuadro la víctima aún no se ha actualizado. Al pausar un puño espera al nudillo
+      // antes de iniciar el empujón, incluso si la pausa dura cero. El reloj se descuenta a partir del siguiente.
+      this._pausa = { restante: restante > 1e-10 ? restante : 0, detenida: false, contacto: attack.weapon === 'punos' };
     }
     for (const hit of hits) {
       if (this._pausa) hit.target.pausarImpacto?.(this._pausa);
@@ -204,7 +223,14 @@ export class MeleeCombat {
     for (;;) {
       const timing = a.timing;
       if (a.phase === 'windup') {
-        if (a.t + 1e-8 < timing.windup) { a.progress = a.t / timing.windup; break; }
+        if (a.t + 1e-8 < timing.windup) {
+          a.progress = a.t / timing.windup;
+          if (a.weapon === 'punos' && a.progress >= .08) {
+            const anticipacion = a.enlazado ? timing.windup - a.t : 0;
+            apuntarPuno(a, attacker.position, this._targets(attacker, npcs, a, anticipacion)[0]);
+          }
+          break;
+        }
         a.t = Math.max(0, a.t - timing.windup);
         a.phase = 'active';
         contact = this._impact(attacker, npcs, a);

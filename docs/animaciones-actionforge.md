@@ -1,5 +1,7 @@
 # Animaciones del personaje
 
+Consulta [puños y guardia](choques-peleas-peatones.md) para probar el contacto de los nudillos, el apoyo de los pies y las reacciones de los peatones en la calle.
+
 Los gestos proceden de Quaternius, exportados mediante [ActionForge](https://actionforge.app/), que identifica su biblioteca de animaciones como CC0. Andar, correr y estar de pie salen de las familias horneadas que se describen abajo. Se conserva el personaje modular existente: cuerpo, ropa, pelo, barba y zapatos no se sustituyen por la apariencia exportada.
 
 El archivo original contiene 51 clips. El banco `public/models/animaciones-actionforge.glb` incluye solamente ocho clips usados por acciones existentes y un esqueleto de 52 huesos. Pesa aproximadamente 849 KiB, sin mallas ni texturas. Las demás animaciones se mantienen en el archivo original de trabajo. El salto y la natación usan capas articuladas. Los tres clips que complementan las poses de pelea proceden de otro banco del proyecto. [Combate cuerpo a cuerpo](#combate-cuerpo-a-cuerpo).

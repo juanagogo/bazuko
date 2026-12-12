@@ -276,7 +276,7 @@ export class ActionPose {
     return this.smoke.mouth(target);
   }
 
-  apply(dt, { speed = 0, action = null, actionProgress = 0, troncoDirigido = false, movement = {}, attack = null, clipPunch = false, clipHit = false, combatGuard = false, smoke = null, basuco = null, point = 0, look = 0, hipLow = 0, step = 0 } = {}) {
+  apply(dt, { speed = 0, action = null, actionProgress = 0, troncoDirigido = false, movement = {}, attack = null, clipPunch = false, clipHit = false, combatGuard = false, startle = 0, smoke = null, basuco = null, point = 0, look = 0, hipLow = 0, step = 0 } = {}) {
     this.restore();
     const elapsed = Math.max(0, finite(dt));
     const swim = movement.swimming === true;
@@ -349,7 +349,9 @@ export class ActionPose {
     }
     this.glance += (finite(look) - this.glance) * -Math.expm1(-16 * elapsed);
     if (handsBlocked) this.glance = 0;
-    const gestures = attack || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
+    const baseGuardia = !handsBlocked && !action && !attack && !landing && !airborne && !swim
+      && !movement.stunned && hipLow < .05 && movement.guardWeight;
+    const gestures = attack || startle || baseGuardia || this.guardWeight || smoke || basuco != null || point > 0 || this.melee?.active || this.smoke?.active || this.pipe?.active || this.point?.active || Math.abs(this.glance) > .002 || this.rebusqueWeight > 0;
     // El LOD mantiene animación barata salvo una reacción de combate visible.
     if (this.lod && !punch && !hit && !gestures && !this.greetWeight && !this.warmWeight && !footSupport) return;
     const swimTarget = swim ? Math.min(3, Math.max(0, finite(speed))) : 0;
@@ -377,6 +379,7 @@ export class ActionPose {
     }
     if (!swim && (airborne || landing)) this._jump(movement, airborne, landing, speed, step, elapsed);
     else if (this._settle > 0) this._settleFeet(this._settle);
+    if (baseGuardia) this._pasoGuardia(smooth(0, 1, baseGuardia), movement.guardSide || 0);
     if (!handsBlocked) {
       if (attack || this.melee?.active) (this.melee ??= createMeleeOverlay(this.overlayBones, this.frame, this.fists)).apply(elapsed, attack, clipPunch);
       else if (punch) this._punch(clamp(finite(actionProgress)));
@@ -386,6 +389,17 @@ export class ActionPose {
         this._aim('leftForeArm', -.30, .70, .65, w);
         this._aim('rightArm', -.30, -.75, .42, w);
         this._aim('rightForeArm', .20, .95, .28, w);
+      }
+      // El sobresalto recoge la cabeza y levanta los brazos. Deja a las piernas completar la esquiva.
+      if (startle > 0 && !attack && !punch && !this.guardWeight && !action && hipLow < .05) {
+        const w = smooth(0, .74, startle) * (1 - smooth(.78, 1, startle));
+        this._rotate('lowerSpine', .09, 0, 0, w);
+        this._rotate('spine', .14, -.07, .05, w);
+        this._rotate('head', .15, .03, -.08, w);
+        this._aim('leftArm', .58, -.22, .72, w);
+        this._aim('leftForeArm', -.42, .83, .16, w);
+        this._aim('rightArm', -.65, -.42, .64, w);
+        this._aim('rightForeArm', .26, .72, .52, w);
       }
       if (smoke || this.smoke?.active) (this.smoke ??= createSmokeOverlay(this.overlayBones, this.frame)).apply(elapsed, smoke);
       if (basuco != null || this.pipe?.active) {
@@ -1171,6 +1185,26 @@ export class ActionPose {
     bone.updateMatrixWorld(true);
   }
 
+  // Un pie por delante del otro. Al salir de lado se aprovecha el apoyo
+  // alterno de la marcha, desviando la zancada sin cruzar las piernas.
+  _pasoGuardia(w, lateral) {
+    const [izq, der] = this._legs;
+    if (!izq.foot || !der.foot || !this.joints.hips || !w) return;
+    const f = this._forward.set(0, 0, 1).applyQuaternion(this._frameQ);
+    const l = this._side.set(1, 0, 0).applyQuaternion(this._frameQ);
+    izq.foot.getWorldPosition(izq.clip);
+    der.foot.getWorldPosition(der.clip);
+    const mitad = this._direction.subVectors(izq.clip, der.clip).multiplyScalar(.5);
+    const paso = mitad.dot(f), ancho = mitad.dot(l);
+    const avance = paso * (Math.sqrt(Math.max(0, 1 - lateral * lateral)) - 1) + .09;
+    const abrir = Math.max(.095, Math.min(.32, .17 + lateral * paso * .65)) - ancho;
+    this._shiftHips(0, -.054 * w, 0);
+    for (const leg of this._legs) {
+      const pie = leg.clip.addScaledVector(f, avance * leg.side * w).addScaledVector(l, abrir * leg.side * w);
+      this._legTo(leg, pie.y, 1, 0, pie, 1, smooth(0, .3, w));
+    }
+  }
+
   /**
    * IK de dos huesos: lleva el tobillo a la altura `targetY` (mundo) sobre su misma vertical, con la
    * rodilla hacia delante, y conserva la orientación del pie en el mundo (la suela no gira con la pierna)
@@ -1218,17 +1252,17 @@ export class ActionPose {
    * `weight` mezcla los giros resueltos con los del clip: con un peso que tiende a cero el brazo vuelve
    * entero al clip (el codo también), sin un salto al dejar de llamarla.
    */
-  _armTo(leg, target, weight) {
+  _armTo(leg, target, weight, extension = 0, elbowOut = 0, hand = leg.hand) {
     const upper = this.slots.get(leg.arm), lower = this.slots.get(leg.foreArm);
     if (!upper || !lower || weight <= 0) return;
     const shoulder = upper.bone.getWorldPosition(this._hip);
-    if (!leg.hand) {
+    if (!hand) {
       this._aimWorld(leg.arm, this._direction2.copy(target).sub(shoulder), weight);
       this._aimWorld(leg.foreArm, this._direction2.copy(target).sub(lower.bone.getWorldPosition(this._knee)), weight);
       return;
     }
-    const elbow = lower.bone.getWorldPosition(this._knee), wrist = leg.hand.getWorldPosition(this._ankle);
-    const a = shoulder.distanceTo(elbow), b = elbow.distanceTo(wrist);
+    const elbow = lower.bone.getWorldPosition(this._knee), wrist = hand.getWorldPosition(this._ankle);
+    const a = shoulder.distanceTo(elbow), b = elbow.distanceTo(wrist) + extension;
     if (a < 1e-5 || b < 1e-5) return;
     const k = Math.min(1, weight);
     const upperQ = this._armQ.copy(upper.bone.quaternion), lowerQ = this._foreQ.copy(lower.bone.quaternion);
@@ -1237,6 +1271,7 @@ export class ActionPose {
     const length = Math.min(Math.max(reach.length(), Math.abs(a - b) + 1e-3), (a + b) * .995);
     reach.normalize();
     const pole = this._pole.copy(this._forward).multiplyScalar(-1).addScaledVector(this._side, leg.side * .6);
+    if (elbowOut) pole.set(0, -1, 0).addScaledVector(this._side, leg.side * elbowOut);
     pole.addScaledVector(reach, -pole.dot(reach));
     if (pole.lengthSq() < 1e-8) pole.copy(this._side).multiplyScalar(leg.side);
     pole.normalize();

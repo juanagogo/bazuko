@@ -65,9 +65,8 @@ export class CollisionSystem {
 
   queryFallObstacles(minX, minZ, maxX, maxZ, result = []) { return this._fallGrid.query(minX, minZ, maxX, maxZ, result); }
 
-  /** A nivel de calle el GPS necesita tanto el centro libre del tile como el paso entre dos centros. */
-  postBlocksGroundPath(ax, az, bx, bz, groundY) {
-    const r = PLAYER_RADIUS;
+  /** El GPS y El Chato comprueban el espacio entre centros con el radio de cada cuerpo. */
+  postBlocksGroundPath(ax, az, bx, bz, groundY, r = PLAYER_RADIUS) {
     const nearby = this.queryFallObstacles(Math.min(ax, bx) - r, Math.min(az, bz) - r,
       Math.max(ax, bx) + r, Math.max(az, bz) + r, this._postCandidates);
     const start = this._gpsStart.set(ax, groundY, az);

@@ -26,6 +26,7 @@ import { attachCigaretteToHand, emberGlow } from './smoking.js';
 import { attachBasucoProps } from './pipe.js';
 import { addHatClip, hatEdgeProfile } from './hatFit.js';
 import { animationDamping, SecondaryMotion } from './SecondaryMotion.js';
+import { ajustarNudillos, apoyarPuno } from './contactoPuno.js';
 import { ActionPose } from './ActionPose.js';
 import { buildCombatClips, CombatPose } from './CombatClips.js';
 import { createWeaponGrip } from './WeaponGrip.js';
@@ -785,7 +786,7 @@ export async function createRealisticCharacter(look = {}, {
       if (inst.cigarette) inst.cigarette.object.visible = false;
       if (inst.basucoProps) inst.basucoProps.pipe.object.visible = inst.basucoProps.lighter.object.visible = false;
     },
-    update(dt, { speed = 0, running = false, action = null, load = 0, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, bench = null, pedestrianMotion = null } = {}) {
+    update(dt, { speed = 0, running = false, action = null, load = 0, movement = {}, actionProgress, troncoDirigido = false, attack = null, combatGuard = false, startle = 0, smoke = null, basuco: pipeT = null, look: glance = 0, point = 0, stance = null, style = null, stanceWeight = 1, ko = 0, koRising = false, koPlan = 'espalda', koFrom = null, rising = false, poses = null, caneGround = null, caneYaw = 0, conversationEye = null, conversationNod = 0, bench = null, pedestrianMotion = null } = {}) {
       if (!inst) return;
       const a = inst.actions;
       const sourceCadence = isMixamoProfile(profile.id) && movement.previewCadence === 'source';
@@ -864,7 +865,7 @@ export async function createRealisticCharacter(look = {}, {
           if (aligned) stepFoot = nextFootfall(inst.phase);
         }
         const advance = streetGait ? inst.pedestrianPlayback.advance(gaitDt, rate, walking) : rate * gaitDt;
-        inst.phase = movement.cartBacking ? THREE.MathUtils.euclideanModulo(inst.phase - advance, 1) : (inst.phase + advance) % 1;
+        inst.phase = movement.cartBacking || movement.guardBacking ? THREE.MathUtils.euclideanModulo(inst.phase - advance, 1) : (inst.phase + advance) % 1;
         a.walk.time = inst.phase * locomotion.walkDuration;
         if (trot) {
           a.trote.time = inst.phase * trot.walkDuration;
@@ -872,7 +873,7 @@ export async function createRealisticCharacter(look = {}, {
         } else if (a.run) a.run.time = inst.phase * locomotion.runDuration;
       } else {
         inst.runShare += ((running && a.run ? 1 : 0) - inst.runShare) * k;
-        const direction = movement.cartBacking ? -1 : 1;
+        const direction = movement.cartBacking || movement.guardBacking ? -1 : 1;
         if (a.walk) a.walk.timeScale = direction * (sourceCadence ? 1 : THREE.MathUtils.clamp(gaitSpeed / 1.4, 0.6, 1.6));
         if (a.run) a.run.timeScale = direction * (sourceCadence ? 1 : THREE.MathUtils.clamp(gaitSpeed / 3.5, 0.7, 1.4));
       }
@@ -920,16 +921,18 @@ export async function createRealisticCharacter(look = {}, {
       const hipLow = inst.bodyLanguage?.hipWeight ?? 0;
       const clipHit = !!inst.combatPose && poseHit && hipLow < .05;
       const clipPunch = !!inst.combatPose && fists && attack.step === 1;
-      const stepSupport = inst.actionPose.apply(dt, { speed, running, action: overlayAction, actionProgress, troncoDirigido, movement, attack, clipPunch, clipHit, combatGuard: guarding && !inst.combatPose, smoke: smokeAllowed ? smoke : null, basuco: pipeAllowed ? pipeT : null, look: glance, point, hipLow, step: stepFoot });
+      const stepSupport = inst.actionPose.apply(dt, { speed, running, action: overlayAction, actionProgress, troncoDirigido, movement, attack, clipPunch, clipHit, combatGuard: guarding && !inst.combatPose, startle: guardAllowed && !guarding ? startle : 0, smoke: smokeAllowed ? smoke : null, basuco: pipeAllowed ? pipeT : null, look: glance, point, hipLow, step: stepFoot });
       if (inst.combatPose) {
         if (clipHit) inst.combatPose.hit(actionProgress ?? 0);
         else if (fists || guarding || (guardAllowed && inst.combatPose.guardWeight)) inst.combatPose.fight(dt, fists ? attack : null, guarding);
         else inst.combatPose.reset();
       }
+      const contact = fists && attack.contact && hipLow < .05 && apoyarPuno(inst.actionPose, attack, speed);
       const onFoot = (!action || action === 'golpear') && !handsBlocked && !hipLow && !ko && !koRising && !bench && !rising && !inst.actionPose.sleep?.weight
         && weights.idle + weights[LOCOMOTION] >= 1 - 1e-7;
       inst.groundContact?.apply(!detached && (isMixamoProfile(profile.id) || onFoot));
       if (stepSupport) inst.actionPose.fitFeetToSteps(movement.footSupport, movement.footSupportHeight);
+      if (contact) ajustarNudillos(inst.actionPose, attack, contact);
       if (inst.weapon?.object.visible) inst.weaponGrip?.apply();
       inst.conversationGaze?.update(dt, conversationEye, !(ko || rising || running || attack || smoke || pipeAllowed || point || action || handsBlocked), conversationNod);
       inst.cigarette?.setGlow(emberGlow(smokeAllowed ? smoke?.puff : null));

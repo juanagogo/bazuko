@@ -443,8 +443,21 @@ test('la plata se mueve de verdad: vender sube, comprar baja, armar gasta', asyn
 });
 
 test('quieto, en la página casi no se escribe nada: se compara antes de escribir', async ({ page }) => {
+  // Mantener el mismo barrio de partida. Una frase al azar sobre la cabeza
+  // de un vecino que camina actualiza su posición incluso con el HUD quieto.
+  await page.addInitScript(() => {
+    let semilla = 89123;
+    Math.random = () => ((semilla = (Math.imul(semilla, 1664525) + 1013904223) >>> 0) / 4294967296);
+  });
   await page.setViewportSize({ width: 1280, height: 800 });
   await readyGame(page);
+  // La medición dura 11 s. Programar el primer saludo y la primera voz
+  // ambiental para después deja el HUD quieto sin filtrar mutaciones.
+  await page.evaluate(() => {
+    const g = window.__game, ahora = performance.now();
+    for (const n of g.world.active.npcs) n._lastSpokenTime = ahora;
+    g.audio.voces._nextAmbient = g.audio.voces.now() + 14000;
+  });
   const escrituras = () => page.evaluate(async () => {
     let n = 0;
     const quien = {};

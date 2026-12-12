@@ -67,6 +67,64 @@ test('el carro, la cámara, la luz y la sombra avanzan juntos a 75, 144 y 240 Hz
   }
 });
 
+test('al volante la cámara sigue la velocidad sin pisadas ni el empuje de correr con Shift', t => {
+  const pista = montar(t), { juego, sistema } = pista, rig = juego.cameraRig;
+  subir(pista);
+  rig.reducedMotion = false;
+  rig._bobAmount = .03;
+  const altura = rig.lookOffset.y + juego.player.position.y;
+  const seguir = correr => {
+    for (let i = 0; i < 90; i++) {
+      juego.seguirConCamara(1 / 60, sistema.speed, correr, juego.player.movement);
+      assert.ok(Math.abs(rig._look.y - altura) < 1e-7);
+    }
+    return rig.camera.fov;
+  };
+  sistema.speed = 3;
+  assert.equal(seguir(true), rig.baseFov);
+  sistema.speed = 15;
+  assert.equal(seguir(false), rig.baseFov + 4);
+  assert.equal(seguir(true), rig.baseFov + 4);
+  sistema.speed = 0;
+  sistema.velocidadLateral = 8;
+  const deLado = seguir(false);
+  assert.ok(deLado > rig.baseFov && deLado < rig.baseFov + 4);
+  rig.reducedMotion = true;
+  assert.equal(seguir(true), rig.baseFov);
+  rig.reducedMotion = false;
+  rig.mode = 'isometric';
+  assert.equal(seguir(false), rig.baseFov);
+});
+
+test('la cámara distingue el frente y cada costado sin atravesar muros ni dejar deriva', t => {
+  const pista = montar(t), { juego, sistema } = pista, rig = juego.cameraRig;
+  pista.carro.group.rotation.y = Math.PI / 2; // El centrado automático apunta justo al norte.
+  subir(pista);
+  rig.reducedMotion = false;
+  rig.yaw = 0;
+  const mirar = () => {
+    juego.seguirConCamara(1 / 60, 0, false, juego.player.movement);
+    return rig.camera.quaternion.clone();
+  };
+  const base = mirar(), pos = rig.camera.position.clone();
+  const rebote = (nx, nz) => {
+    sistema._golpe(13, { nx, nz, x: 0, y: 0, z: 0, u: 0, v: 0, a: nx, b: nz, ancho: 1 });
+    sistema.impulsoVista.t = .06;
+    const delta = base.clone().invert().multiply(mirar());
+    assert.ok(pos.distanceTo(rig.camera.position) < 1e-8);
+    return delta;
+  };
+  const frente = rebote(0, 1), atras = rebote(0, -1), derecha = rebote(1, 0), izquierda = rebote(-1, 0);
+  assert.ok(frente.x < -.005 && atras.x > .005 && Math.abs(frente.z) < 1e-8);
+  assert.ok(derecha.z > .004 && izquierda.z < -.004 && Math.abs(derecha.x) < 1e-8);
+  rig.reducedMotion = true;
+  assert.ok(mirar().angleTo(base) < 1e-6);
+  rig.reducedMotion = false;
+  for (let i = 0; i < 50; ++i) sistema.update(1 / 60, entrada());
+  assert.equal(sistema.impulsoVista, null);
+  assert.ok(mirar().angleTo(base) < 1e-6);
+});
+
 test('la pose dibujada se detiene en el muro y queda congelada durante la pausa y la foto', t => {
   const pista = montar(t, { estaticas: [caja(3.1, -5, 3.3, 5)] });
   const { sistema, carro, juego, avisos } = pista, mando = entrada(1);

@@ -58,6 +58,7 @@ export class Car {
     this._roadPhase = 0;
     this._roadBob = 0;
     this._settleY = 0; this._settleV = 0; // muelles: alguien sube o baja y la carrocería se hunde y rebota
+    this._emergencia = 0;
     this._wiperPhase = 0;
     this._steering = 0;
     this._motionWeight = 0;
@@ -283,20 +284,25 @@ export class Car {
    * en vez de un carro que avanza solo. Se crea la primera vez y se reutiliza.
    */
   setPlayerDriver(on) {
+    if (this._disposed) return;
     const v = this.vehicle;
-    if (on && !this._playerDriver && !this._disposed) {
-      const seat = createSeatedDriver(v.driverHeight ?? (this.modelKind === 'car2' ? 1.45 : 1.62), v.trimMaterial, PLAYER_LOOK);
+    if (on && !this._playerDriver) {
+      const seat = withVisualRandom(() => createSeatedDriver(
+        v.driverHeight ?? (this.modelKind === 'car2' ? 1.45 : 1.62), v.trimMaterial, PLAYER_LOOK));
       seat.name = 'Jugador al volante';
       if (v.driverAnchor) seat.position.copy(v.driverAnchor);
       (v.bodyVisual ?? this.group).add(seat);
       this._playerDriver = seat;
     }
     if (this._playerDriver) this._playerDriver.visible = !!on && !this.driverHidden;
-    v.separarRuedas?.(on);
+    withVisualRandom(() => v.separarRuedas?.(on));
     this._applyDetail();
     if (!on) {
       this._previousSpeed = null;
       this._steering = this._motionWeight = 0;
+      // Al estacionarse las plumillas vuelven a la moldura en reposo. El próximo
+      // arranque parte de ahí, aunque se hubiera bajado a mitad del barrido.
+      this._wiperPhase = 0;
       this.usarSuspensionFisica(false);
     }
   }
@@ -308,6 +314,50 @@ export class Car {
   settle(strength = 1) {
     if (!Number.isFinite(strength)) return;
     this._settleV -= .32 * Math.max(0, Math.min(1.5, strength));
+  }
+
+  recibirChoque(punto, fuerza) {
+    if (this._disposed || !(fuerza > 0)) return;
+    this.danos = this.vehicle.abollar?.(punto, fuerza);
+    this._ajustarHaz();
+    if (fuerza >= .48) this._emergencia = 4.8;
+    if (this._suspensionFisica) return; // Rapier ya inclina el chasis sobre sus cuatro muelles.
+    this.settle(fuerza * 1.5);
+    this._balanceo = { t: 0, cabeceo: punto.a * fuerza * .088, ladeo: -punto.b * fuerza * .12 };
+  }
+
+  reparar() {
+    if (this._disposed || !this.danos?.ultimo || !this.vehicle.reparar?.()) return false;
+    this.danos = null;
+    this._quitarBalanceo();
+    this._balanceo = null;
+    this._emergencia = 0;
+    const luces = this.vehicle.signalMaterials;
+    if (luces) luces.left.emissiveIntensity = luces.right.emissiveIntensity = .12;
+    this._ajustarHaz();
+    return true;
+  }
+
+  _quitarBalanceo() {
+    const body = this.vehicle.bodyVisual;
+    if (!body || !this._giroAplicado) return;
+    body.rotation.x -= this._giroAplicado.x;
+    body.rotation.z -= this._giroAplicado.z;
+    this._giroAplicado = null;
+  }
+
+  _actualizarBalanceo(dt) {
+    this._quitarBalanceo();
+    const body = this.vehicle.bodyVisual, golpe = this._balanceo;
+    if (!golpe || !body) return;
+    golpe.t += dt;
+    if (golpe.t > .85) { this._balanceo = null; return; }
+    const k = Math.sin(16 * golpe.t) * Math.exp(-6 * golpe.t);
+    golpe.x = golpe.ladeo * k;
+    golpe.z = golpe.cabeceo * k;
+    body.rotation.x += golpe.x;
+    body.rotation.z += golpe.z;
+    this._giroAplicado = golpe;
   }
 
   /** Muelle amortiguado (≈ 2 Hz, casi sin oscilar más de dos veces) que se suma a la carrocería. */
@@ -325,6 +375,15 @@ export class Car {
   update(dt, playerPosition = null) {
     if (!(dt > 0) || this._disposed) return;
     this._updateSettle(dt);
+    if (this._balanceo) this._actualizarBalanceo(dt);
+    if (this._emergencia > 0) {
+      this._emergencia = Math.max(0, this._emergencia - dt);
+      const luces = this.vehicle.signalMaterials;
+      if (luces) {
+        const encendidas = this._emergencia > 0 && (4.8 - this._emergencia) % .8 < .4;
+        luces.left.emissiveIntensity = luces.right.emissiveIntensity = encendidas ? 2.5 : .12;
+      }
+    }
     if (this.cooldown > 0) {
       this.cooldown -= dt;
       if (this.cooldown <= 0) {
@@ -393,6 +452,7 @@ export class Car {
     for (const pivot of v.frontWheelPivots ?? []) pivot.rotation.y = this._steering;
     this._motionWeight += (Math.min(Math.abs(velocity) / 5, 1) - this._motionWeight) * damp;
     if (v.bodyVisual && !this._suspensionFisica) {
+      this._quitarBalanceo();
       const body = v.bodyVisual;
       const pitch = THREE.MathUtils.clamp(accel * .007, -.035, .028);
       const lateral = velocity * velocity * Math.tan(this._steering) / (v.wheelbase ?? this.length * .58);
@@ -409,7 +469,7 @@ export class Car {
     this._signalTime = (this._signalTime ?? 0) + step;
     const blink = (this._signalTime ?? 0) % .8 < .4;
     const signals = v.signalMaterials;
-    if (signals) {
+    if (signals && !this._emergencia) {
       signals.left.emissiveIntensity = blink && (turnSignal === 'left' || turnSignal === 'hazard') ? 2.5 : .12;
       signals.right.emissiveIntensity = blink && (turnSignal === 'right' || turnSignal === 'hazard') ? 2.5 : .12;
     }
@@ -432,6 +492,7 @@ export class Car {
   }
 
   usarSuspensionFisica(activa) {
+    this._balanceo = this._giroAplicado = null;
     this._suspensionFisica = activa;
     this._roadBob = this._settleY = this._settleV = 0;
     const cuerpo = this.vehicle.bodyVisual;
@@ -446,7 +507,18 @@ export class Car {
     this.vehicle.tailMat?.color?.set('#ff120a').multiplyScalar(level);
   }
 
+  _ajustarHaz() {
+    const luces = this.vehicle.beam?.material.userData.lucesActivas;
+    const halos = this.vehicle.flares?.[0]?.geometry.attributes;
+    if (!luces || !halos) return;
+    for (let i = 0; i < halos.position.count; i += 4) {
+      const indice = (halos.facing.getX(i) > 0 ? 0 : 2) + (halos.position.getZ(i) < 0 ? 0 : 1);
+      luces.setComponent(indice, halos.corner.getX(i) || halos.corner.getY(i) ? 1 : 0);
+    }
+  }
+
   setNight(isNight, isRaining = false, isFoggy = false) {
+    if (this._disposed) return;
     this.setWeather({ isRaining });
     // De día los faros van apagados: se encienden con la noche, la lluvia o la neblina. Solo si hay conductor; un parqueado sigue apagado.
     const on = this.traffic && (isNight || isRaining || isFoggy);
@@ -454,10 +526,16 @@ export class Car {
     if (!this.traffic) this._braking = false;
     if (this.vehicle.headlightMaterial) this.vehicle.headlightMaterial.emissiveIntensity = !on ? .02 : isNight ? 1.35 : .8;
     this._applyTail();
-    const beam = this.vehicle.beam ?? (on && this.driven ? this.vehicle.prepararHaz?.() : null);
+    const beam = this.vehicle.beam ?? (on && this.driven ? withVisualRandom(() => this.vehicle.prepararHaz?.()) : null);
     if (beam) {
       // La primera vez el haz se viste con el charco de los faros y el rojo de los stops sobre el piso.
-      if (on && !beam.userData.pavementLight) { layCarLight(beam, this.vehicle.length); beam.userData.pavementLight = true; }
+      if (on && !beam.userData.pavementLight) {
+        const preparar = () => layCarLight(beam, this.vehicle.length);
+        if (this.driven) withVisualRandom(preparar);
+        else preparar();
+        beam.userData.pavementLight = true;
+        this._ajustarHaz();
+      }
       beam.visible = on && !this._simple;
       // El piso mojado devuelve más luz: con lluvia el charco y el rojo de atrás se marcan más.
       beam.material.opacity = isNight ? (isRaining ? .62 : .5) : isRaining ? .34 : .28;

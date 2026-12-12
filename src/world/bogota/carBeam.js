@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { streetWetness } from '../../character/streetMaterials.js';
 import { alturaPorTrayecto } from '../../systems/apoyoCarro.js';
 import { cortarSardineles, prepararCortes } from './carBeamCurb.js';
+import { withVisualRandom } from './VisualRandom.js';
 
 // El haz se cuelga 4 m delante de la trompa (`vehicles.js`); los cuadros se miden desde ahí.
 const AHEAD = 4;
@@ -105,7 +106,7 @@ export function proyectarHazJugador(carro, suelo, nivel, p = carro.position, h =
   const haz = carro.vehicle?.beam;
   if (!haz?.visible) return;
   if (!haz.geometry.userData.tramos) {
-    haz.geometry = geometryFor(carro.length, true);
+    haz.geometry = withVisualRandom(() => geometryFor(carro.length, true));
     carro.group.add(haz);
   }
   const estado = haz.userData;
@@ -139,11 +140,15 @@ const ROJO_DESDE = ((FRONT_END + REAR_START) / 2 / SIZE[0]).toFixed(4);
 function rojoSegunPiso(material) {
   if (material.userData.rojoSegunPiso) return;
   material.userData.rojoSegunPiso = true;
+  material.userData.lucesActivas = new THREE.Vector4(1, 1, 1, 1);
   const previo = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     previo?.call(material, shader, renderer);
     shader.uniforms.uPisoMojado = streetWetness;
-    shader.fragmentShader = `uniform float uPisoMojado;\n${shader.fragmentShader}`.replace('#include <map_fragment>', `#include <map_fragment>
+    shader.uniforms.uLucesActivas = { value: material.userData.lucesActivas };
+    shader.fragmentShader = `uniform vec4 uLucesActivas;\nuniform float uPisoMojado;\n${shader.fragmentShader}`.replace('#include <map_fragment>', `#include <map_fragment>
+      vec2 par = mix(uLucesActivas.xy, uLucesActivas.zw, step(${ROJO_DESDE}, vMapUv.x));
+      diffuseColor.rgb *= mix(par.y, par.x, smoothstep(.28, .72, vMapUv.y));
       diffuseColor.rgb *= mix( 1., mix( .5, 1., uPisoMojado ), step( ${ROJO_DESDE}, vMapUv.x ) );`);
   };
   material.customProgramCacheKey = () => 'luz-aditiva-niebla-stops';

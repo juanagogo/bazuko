@@ -10,13 +10,14 @@ import { Vector3 } from 'three';
 import { CrowdGrid } from './crowd.js';
 import { AVOID, approach, avoid, dropNeck, easeSide, runnerThreat, sideStepRoom } from './steering.js';
 import { CROSS, acceptGap, crossingTemper, firstArrival, signalAllows, signalFor } from './crossing.js';
+import { evitarCarro, proyectarCarro } from './carroCerca.js';
 import { rollTemperament } from './temperament.js';
 import { StimulusBus } from './stimuli.js';
 import { sightRange } from './perception.js';
 import { Awareness, plannerFor } from './awareness.js';
 import { refusalFor } from './memory.js';
 import { pathClear, solidAt } from './room.js';
-import { atBodyHeight, pedestrianHeight } from './bodyContact.js';
+import { atBodyHeight, firstResidentContact, pedestrianHeight } from './bodyContact.js';
 import { DAY_CYCLE_SECONDS } from '../../core/Clock.js';
 import { hypot } from './hypot.js';
 
@@ -60,6 +61,7 @@ const _escape = { x: 0, z: 0, need: 0 };
 const _lane = { x: 0, z: 0 }, _line = { x: 0, z: 0 };
 const _curb = new Int32Array(16), _at = { x: 0, z: 0 };
 const _reactionStep = new Vector3(), _reactionEnd = new Vector3();
+const _reactionContact = {};
 
 /** Corta la frase que tenga en pantalla (la de la conversación): se acaba ya, como al cumplir su tiempo. */
 function hush(npc) {
@@ -116,6 +118,8 @@ export class NpcMind {
     this._steerFrame = -1;
     this.nextTick = system.time + (id % 16) * MIND.tick / 16; // cada uno piensa en su turno
     this.pushCooldown = 0;
+    this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
+    this.escapeHx = 0; this.escapeHz = 0;
     this.lookAtPlayer = 0;
     this.asideLeft = 0; this.asideX = 0; this.asideZ = 0; this.asideRate = AVOID.dodgeRate;
     this._segX = 0; this._segZ = 1;
@@ -150,7 +154,9 @@ export class NpcMind {
    * ¿Anda pendiente de otra cosa (una pelea que mira o a la que va, un susto, salir de la calzada, esperar en el borde
    * para cruzar o ir cruzando)? No conversa.
    */
-  busy() { return !!this.npc.deathResponse || this.aware.busy() || this.crossing.state !== 0; }
+  busy() { return !!this.npc.deathResponse || !!this.escapeSide || this.aware.busy() || this.crossing.state !== 0; }
+
+  dodgeCar(dt) { return evitarCarro(this, dt); }
 
   /** Qué parte de la velocidad de huida lleva (Npc la pide al huir): arranca andando y enseguida corre. */
   fleePace() { return this.aware.fleePace(); }
@@ -196,6 +202,8 @@ export class NpcMind {
     dropNeck(this);
     this.queueAfter = null; this.queueStill = null; this.queueCount = 0;
     this.asideLeft = 0; this.lookAtPlayer = 0;
+    this.escapeSide = 0; this.escapeSpeed = 0; this.warnAfter = 0; this.startledUntil = 0; this.despejar = null;
+    this.escapeHx = 0; this.escapeHz = 0;
     this._legTarget = null; this._legRoute = null;
     const c = this.crossing;
     c.state = 0; c.waited = 0; c.target = null; c.end = null; c.routeRef = null; c.hurry = false; c.threat = null;
@@ -352,25 +360,35 @@ export class NpcMind {
     return true;
   }
 
-  /** Un paso de reacción solo ocupa espacio libre y conserva el piso que está pisando. */
-  _moveAside(dx, dz) {
+  /** Para elegir por dónde salir, prueba el trecho entero sin moverse. Ya andando puede dar un paso parcial. */
+  _moveAside(dx, dz, probe = false) {
     const npc = this.npc, p = npc.position;
     const part = sideStepRoom(this.system.grid, npc, dx, dz);
     if (part <= 0) return false;
-    dx *= part; dz *= part;
+    if (!probe) { dx *= part; dz *= part; }
     if (npc.collisions?.resolveMove) {
       _reactionStep.set(dx, 0, dz);
       const end = npc.collisions.resolveMove(p, _reactionStep, AVOID.body, _reactionEnd, this.system.district.npcs);
+      if (probe && (Math.abs(end.x - p.x - dx) > 1e-5 || Math.abs(end.z - p.z - dz) > 1e-5)) return false;
       dx = end.x - p.x; dz = end.z - p.z;
       // Un carro que ya lo cubre puede tener su propia respuesta. Este gesto solo da el paso pedido.
       if (dx * dx + dz * dz > _reactionStep.lengthSq() + 1e-6) return false;
+    } else if (probe) {
+      _reactionContact.time = Infinity;
+      firstResidentContact(p, dx, dz, AVOID.body, this.system.district.npcs, _reactionContact);
+      if (_reactionContact.time < 1) return false;
     }
     if (dx * dx + dz * dz < 1e-10 || !pathClear(npc, p.x, p.z, dx, dz)) return false;
-    _at.x = p.x + dx; _at.z = p.z + dz;
-    const nav = npc.navigation;
-    if (nav?.isSidewalkAt?.(p) && !nav.isSidewalkAt(_at)) return false;
-    const y = npc.groundHeight?.(_at.x, _at.z, p.y) ?? p.y;
-    if (!Number.isFinite(y) || Math.abs(y - p.y) > .45) return false;
+    const nav = npc.navigation, sidewalk = nav?.isSidewalkAt?.(p);
+    const steps = probe ? Math.ceil(hypot(dx, dz) / .25) : 1;
+    let y = p.y;
+    for (let i = 1; i <= steps; i++) {
+      _at.x = p.x + dx * i / steps; _at.z = p.z + dz * i / steps;
+      const nextY = npc.groundHeight?.(_at.x, _at.z, y) ?? y;
+      if (sidewalk && !nav.isSidewalkAt(_at) || !Number.isFinite(nextY) || Math.abs(nextY - y) > .45) return false;
+      y = nextY;
+    }
+    if (probe) return true;
     p.x = _at.x; p.y = y; p.z = _at.z;
     return true;
   }
@@ -413,6 +431,7 @@ export class NpcMind {
     const n = grid.query(npc.position.x, npc.position.z, AVOID.runnerQuery, out);
     for (let k = 0; k < n; k++) {
       const i = out[k], agent = grid.agents[i];
+      if (agent.isPlayer && this.system.driven.car) continue; // el carro ya comprueba dirección, altura y visibilidad
       if (agent === npc || grid.speed[i] < AVOID.runner || !atBodyHeight(npc, agent.position.y, pedestrianHeight(agent))) continue;
       if (!runnerThreat(npc.position.x, npc.position.z, agent.position.x, agent.position.z, grid.vx[i], grid.vz[i], _escape)) continue;
       this.asideX = _escape.x; this.asideZ = _escape.z; this.asideRate = AVOID.dodgeRate;
@@ -428,7 +447,7 @@ export class NpcMind {
    */
   holdWalk(dt) {
     const npc = this.npc;
-    this._pushed(dt);
+    if (!this.system.driven.car) this._pushed(dt);
     const thinks = this.thinking;
     if (this.aware.hold(dt)) return true;
     // La pareja se abre junta. El cruce conserva su prioridad y la ruta que dejó a medias sigue en su sitio.
@@ -494,7 +513,7 @@ export class NpcMind {
       // Lo que le falta por cruzar contra lo que tarda el primero en llegar.
       const done = (npc.position.x - c.ax) * c.ux + (npc.position.z - c.az) * c.uz;
       const left = Math.max(0, c.length - done) / Math.max(.5, npc.walkSpeed);
-      c.hurry = firstArrival(c, this.system.vehicles, this.system.buses, npc.position.y) < left + 1;
+      c.hurry = firstArrival(c, this.system.vehicles, this.system.buses, npc.position.y, this.system.driven) < left + 1;
     }
     return false;
   }
@@ -581,7 +600,7 @@ export class NpcMind {
   _mayCross() {
     const npc = this.npc, c = this.crossing, sys = this.system;
     const crossTime = c.length / Math.max(.5, npc.walkSpeed) + .4;
-    const arrival = firstArrival(c, sys.vehicles, sys.buses, npc.position.y);
+    const arrival = firstArrival(c, sys.vehicles, sys.buses, npc.position.y, sys.driven);
     if (c.waited >= c.maxWait) return arrival > CROSS.lastChance;
     return signalAllows(sys.signals?.time ?? 0, c.axis, crossTime) && acceptGap(arrival, crossTime, c.margin);
   }
@@ -635,8 +654,8 @@ export class NpcMind {
  * aparte y no escrito en `update`: el `new` dentro de ese método grande le cambia a V8 cómo lo optimiza, y el método
  * entero pasa a reservar unos 5 KB más por cuadro aunque la línea no corra (medido con el muestreador de memoria).
  */
-export function thinkStreet(district, dt, playerPos, vehicles) {
-  (district.minds ??= new StreetMinds(district)).beginFrame(dt, playerPos, vehicles);
+export function thinkStreet(district, dt, playerPos, vehicles, driver) {
+  (district.minds ??= new StreetMinds(district)).beginFrame(dt, playerPos, vehicles, driver);
 }
 
 /** Las mentes de la calle de un distrito: la rejilla, el reloj y lo que ven todos en el mismo cuadro. */
@@ -654,6 +673,7 @@ export class StreetMinds {
     this._cursor = 0; // por dónde empieza a repartir los turnos (ver beginFrame)
     this.minds = [];
     this.vehicles = [];
+    this.driven = { car: null };
     this.buses = null;
     this.signals = null;
     // Lo que pasa en la calle y se ve u oye (stimuli.js), y hasta dónde se ve con esta luz.
@@ -701,7 +721,16 @@ export class StreetMinds {
       if (p) this.emit('robo', p.x, p.z, 0, .8, this._playerAgent);
     });
     on('steal-caught', at(p => this.emit('grito', p.x, p.z, 0, 1, null)));
-    on('car-honk', event => { const d = event.detail; if (Number.isFinite(d?.x)) this.emit('pito', d.x, d.z, 0, 1, null); });
+    on('car-honk', event => {
+      const d = event.detail;
+      if (Number.isFinite(d?.x) && Number.isFinite(d.z)) this.emit('pito', d.x, d.z, 0, 1, null, d.y);
+    });
+    on('vehicle-impact', event => {
+      const d = event.detail;
+      if (!Number.isFinite(d?.x) || !Number.isFinite(d.z) || !Number.isFinite(d.severity) || d.severity < .25) return;
+      const force = Math.min(1, d.severity);
+      this.emit('choque', d.x, d.z, 7 + 18 * force, force, null, d.y);
+    });
     on('police-chase', at(p => this.emit('persecucion', p.x, p.z, 20, .8, this._playerAgent)));
     on('police-arrest', at(p => this.emit('arresto', p.x, p.z, 0, 1, this._playerAgent)));
     // Dormir salta el reloj sin simular (game.js): para la memoria pasó lo que avanzó el reloj del mundo (core/Clock.js).
@@ -732,11 +761,12 @@ export class StreetMinds {
   }
 
   /** Una vez por cuadro, antes de actualizar a los NPC. */
-  beginFrame(dt, playerPos, vehicles = []) {
+  beginFrame(dt, playerPos, vehicles = [], driver = null) {
     this.frame++;
     this.dt = dt;
     this.time += dt;
     this.vehicles = vehicles;
+    proyectarCarro(this.driven, driver);
     this.buses = this.district.busServices ?? null;
     this.signals = this.district.signals ?? null;
     const npcs = this.district.npcs, frame = this.frame;

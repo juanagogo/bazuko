@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { mock, test } from 'node:test';
 import * as THREE from 'three';
 import { AudioSystem } from '../src/systems/AudioSystem.js';
+import { PRUEBAS } from '../src/sala/pruebas.js';
 import { audioMetadata } from './helpers/audio-file.js';
 import { NPC_CONVERSATIONS } from '../src/data/npcConversations.js';
 import { InteractionSystem } from '../src/systems/InteractionSystem.js';
@@ -57,6 +58,85 @@ test('volumen y silencio persistentes controlan el maestro sin reemplazar motore
   assert.equal(audio.vehicleSounds.horn1, horn); assert.equal(changes, 2);
   audio.dispose(); delete globalThis.localStorage;
 });
+
+test('cada práctica pide solo sus muestras y la ciudad sigue precargando el banco completo', async t => {
+  const pedidos = [], creados = [];
+  // Simula la precarga automática de Howler y también las llamadas explícitas a load().
+  class Muestra extends FakeHowl {
+    constructor(options) {
+      super(options);
+      this.loaded = false;
+      this.eventos = new EventTarget();
+      creados.push(this);
+      if (options.preload !== false) this.load();
+    }
+    load() { pedidos.push(this); }
+    once(tipo, fn) { this.eventos.addEventListener(tipo, fn, { once: true }); }
+    off(tipo, fn) { this.eventos.removeEventListener(tipo, fn); }
+    terminar(ok) {
+      this.loaded = ok;
+      this.eventos.dispatchEvent(new Event(ok ? 'load' : 'loaderror'));
+    }
+  }
+  for (const [id, esperados] of [
+    ['guardia', ['steps']],
+    ['frenada', ['carIdle', 'carDrive', 'horn1', 'horn2', 'horn3']],
+    ['vehiculos', []],
+    ['ciudad', null]
+  ]) {
+    pedidos.length = creados.length = 0;
+    const opciones = { HowlClass: Muestra, howler: { volume() {} } };
+    if (id !== 'ciudad') opciones.precargar = PRUEBAS.find(p => p.id === id).sonidos;
+    const audio = new AudioSystem(opciones);
+    t.after(() => audio.dispose());
+    const muestras = esperados === null ? creados : esperados.map(k => audio.sounds[k] ?? audio.vehicleSounds[k]);
+    const rutas = sonidos => sonidos.map(s => s.options.src[0]).sort();
+    assert.deepEqual(rutas(pedidos), rutas(muestras), id);
+    if (id === 'ciudad') assert.ok(pedidos.includes(audio.sounds.ambient) && pedidos.includes(audio.driverSounds[0]));
+    // Listo en este turno si no necesita archivos. Si los hay, debe esperar también al último.
+    let listo = false;
+    audio.ready.then(() => { listo = true; });
+    for (const sonido of pedidos.slice(0, -1)) sonido.terminar(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(listo, pedidos.length === 0, id);
+    pedidos.at(-1)?.terminar(id !== 'frenada'); // Un archivo fallido tampoco bloquea la práctica.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(listo, id);
+  }
+});
+
+test('el silencio de la sala respeta el volumen y la mezcla guardados sin cambiar las preferencias de la ciudad', t => {
+  const anterior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const datos = new Map([['bazuko.audio_volume', '0.46'], ['bazuko.audio_muted', 'true'], ['bazuko.audio_mix', '{"traffic":0.35}']]);
+  const guardar = t.mock.fn((key, value) => datos.set(key, value));
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => datos.get(k) ?? null, setItem: guardar } });
+  t.after(() => {
+    if (anterior) Object.defineProperty(globalThis, 'localStorage', anterior);
+    else delete globalThis.localStorage;
+  });
+  const target = new EventTarget(), cambios = [], niveles = [];
+  target.addEventListener('audio-settings-change', e => cambios.push(e.detail));
+  const opciones = { HowlClass: FakeHowl, eventTarget: target, howler: { volume: v => niveles.push(v) } };
+  const sala = new AudioSystem({ ...opciones, precargar: PRUEBAS.find(p => p.id === 'frenada').sonidos });
+  t.after(() => sala.dispose());
+  assert.equal(sala.vehicles.levels.traffic, .35);
+  assert.ok(sala.isMuted());
+  for (const silencio of [false, true, false]) {
+    sala.setMuted(silencio, { guardar: false });
+    assert.equal(sala.isMuted(), silencio);
+    assert.equal(niveles.at(-1), silencio ? 0 : .46);
+  }
+  assert.equal(guardar.mock.callCount(), 0);
+  assert.deepEqual(cambios, []);
+  const ciudad = new AudioSystem(opciones);
+  t.after(() => ciudad.dispose());
+  assert.ok(ciudad.isMuted());
+  assert.equal(niveles.at(-1), 0);
+  ciudad.setMuted(false);
+  assert.equal(datos.get('bazuko.audio_muted'), 'false');
+  assert.deepEqual(cambios, [{ volume: .46, muted: false }]);
+});
+
 const car = (x, z = 0) => ({ car: { position: new THREE.Vector3(x, 0, z), group: new THREE.Group() }, speed: 0 });
 const origin = new THREE.Vector3();
 
@@ -645,5 +725,24 @@ test('una lluvia que todavía carga no acumula reproducciones pendientes', () =>
   rain.loaded=true;audio.setRaining(true);audio.setRaining(true);
   assert.equal(rain.starts,1);
   audio.setRaining(false);assert.equal(rain.playing(),false);
+  audio.dispose();
+});
+
+test('el pito al volante suena a pedido sin depender del intervalo ambiental, respeta la mezcla y se corta al pausar', () => {
+  const { audio, bank } = fixture();
+  const v = audio.vehicles;
+  v.levels.traffic = .5;
+  v.random = () => { throw new Error('el pito del jugador no sortea voces'); };
+  v._lastAmbientHornAt = v._hornClock;
+  assert.equal(v.playerHonk({ length: 4.2 }), true);
+  assert.equal(bank.horn2.starts, 1);
+  assert.equal([...bank.horn2.voices.values()][0].volume, .2);
+  assert.equal(v.playerHonk({ length: 3.8 }), true);
+  assert.equal(v.playerHonk({ length: 5 }), false);
+  v.setPaused(true);
+  assert.equal(bank.horn2.playing(), false);
+  assert.equal(v.playerHonk({ length: 4.2 }), false);
+  v.setPaused(false);
+  assert.equal(bank.horn2.starts, 1);
   audio.dispose();
 });

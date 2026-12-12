@@ -105,6 +105,17 @@ export class VehicleAudio {
     return true;
   }
 
+  // La tecla del conductor tiene su propio intervalo. Comparte el volumen, la pausa y el
+  // techo de voces, sin depender de cuánto hace que pitó un carro de ambiente.
+  playerHonk(car) {
+    if (this.paused || this._activeHorns() >= MAX_ACTIVE_HORNS) return false;
+    const index = car.length > 4.5 ? 2 : car.length < 4 ? 0 : 1;
+    const voice = this._startHorn(index, HORN_VOLUME * this.levels.traffic, 1);
+    if (!voice) return false;
+    this._ambientHorns.push(voice);
+    return true;
+  }
+
   _stop(state) {
     this._stopRemark(state);
     for (const key of ['idle', 'drive', 'horn']) {

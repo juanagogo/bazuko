@@ -35,7 +35,7 @@ export class World {
     this.activeName = name;
   }
 
-  update(dt, playerPos, camera, trafficVehicles = []) {
-    this.active?.update(dt, playerPos, camera, trafficVehicles);
+  update(dt, playerPos, camera, trafficVehicles = [], driver = null) {
+    this.active?.update(dt, playerPos, camera, trafficVehicles, driver);
   }
 }

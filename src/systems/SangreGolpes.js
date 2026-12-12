@@ -102,7 +102,7 @@ export class SangreGolpes {
       for (const golpe of detail.results) this.contacto(detail.attacker, golpe.target, golpe.weapon, golpe.damage, golpe.attackId);
     };
     this._recibido = ({ detail }) => {
-      if (detail?.victim && detail.victim === this.jugador) this.contacto(detail.attacker, detail.victim, detail.weapon, detail.damage);
+      if (!detail?.blocked && detail?.victim && detail.victim === this.jugador) this.contacto(detail.attacker, detail.victim, detail.weapon, detail.damage);
     };
     this._muerte = ({ detail }) => this.muere(detail?.victim);
     eventos?.addEventListener?.('street-fight', this._pelea);

@@ -413,12 +413,26 @@ export class CameraRig {
     return visible;
   }
 
-  follow(targetPos, dt = 1 / 60, collisions = null, speed = 0, isRunning = false, motion = null) {
-    // 1. FOV dinámico al correr
+  // En tercera persona, proyectar el impulso sobre los ejes de la vista.
+  // Solo gira la cámara al final del cuadro, sin alterar su brazo ni el ratón.
+  _reboteCarro({ nx, nz, t, fuerza }) {
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const rebote = fuerza * Math.sin(20 * t) * Math.exp(-8 * t);
+    this.camera.rotateX(-.026 * (nx * s + nz * c) * rebote);
+    this.camera.rotateZ(.021 * (nx * c - nz * s) * rebote);
+  }
+
+  follow(targetPos, dt = 1 / 60, collisions = null, speed = 0, isRunning = false, motion = null, manejo = null) {
+    // Al volante el encuadre se abre con la velocidad real. Shift y las
+    // pisadas del jugador solo tienen sentido a pie.
+    const vistaDinamica = manejo && this.mode === 'third-person' && !(this.reducedMotion ?? prefiereMovimientoReducido());
+    if (manejo) this._bobAmount = 0;
     if (this.mode === 'third-person' && dt > 0) {
-      const wantFov = (isRunning && speed > 2.5) ? 61 : this.baseFov;
-      if (Math.abs(this.camera.fov - wantFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, wantFov, 1 - Math.exp(-6 * dt));
+      let wantFov = !manejo && isRunning && speed > 2.5 ? 61 : this.baseFov;
+      if (vistaDinamica) wantFov += 4 * smoothstep(4, 15, Math.hypot(manejo.speed ?? speed, manejo.velocidadLateral ?? 0));
+      if (this.camera.fov !== wantFov) {
+        const ajustar = Math.abs(this.camera.fov - wantFov) <= .05 || (manejo && !vistaDinamica);
+        this.camera.fov = ajustar ? wantFov : THREE.MathUtils.lerp(this.camera.fov, wantFov, 1 - Math.exp(-6 * dt));
         this.camera.updateProjectionMatrix();
       }
     } else if (this.camera.fov !== this.baseFov) {
@@ -427,7 +441,7 @@ export class CameraRig {
     }
     this._look.copy(targetPos).add(this.lookOffset);
     this._look.y = this.followHeight(targetPos.y, dt, motion) + this.lookOffset.y;
-    if (this.mode === 'third-person' && dt > 0 && speed > 0.4) {
+    if (!manejo && this.mode === 'third-person' && dt > 0 && speed > 0.4) {
       this._bobTime += dt * (isRunning ? 13 : 8.5);
       const targetBob = isRunning ? 0.038 : 0.018;
       this._bobAmount = THREE.MathUtils.lerp(this._bobAmount, targetBob, 1 - Math.exp(-6 * dt));
@@ -473,6 +487,7 @@ export class CameraRig {
       this.roll = THREE.MathUtils.lerp(this.roll, this._targetRoll, 1 - Math.exp(-12 * dt));
       this.camera.rotation.z = this.roll;
     }
+    if (dt > 0 && vistaDinamica && this.shakeEnabled && manejo.impulsoVista) this._reboteCarro(manejo.impulsoVista);
     if (dt > 0) this._applyShake(dt);
     this.camera.updateMatrixWorld();
     this._snap = false;

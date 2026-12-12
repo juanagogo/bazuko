@@ -272,7 +272,8 @@ test('radar y mapa señalan lo que necesitas: M + Enter traza la ruta a la fogat
   await expect(nearest).toHaveText('Ir al calor más cercano');
   await expect(nearest).toBeFocused();
   await expect(page.locator('.map-view__place', { hasText: 'Fogata de caneca' })).toHaveCount(1);
-  await expect(page.locator('.map-view__place', { hasText: 'Gasolinera' })).toContainText('Solo referencia');
+  await expect(page.locator('.map-view__place', { hasText: 'Mercado Doña Inés' })).toContainText('Solo referencia');
+  await expect(page.locator('.map-view__place', { hasText: 'Gasolinera' })).toContainText('Arregla el carro por 1 chatarra o $ 900');
   const filterRows = await page.locator('.map-view__filter').evaluateAll(list => new Set(list.map(b => Math.round(b.getBoundingClientRect().top))).size);
   expect(filterRows).toBe(1);
   if (process.env.GPS_SHOTS) await page.screenshot({ path: `${process.env.GPS_SHOTS}/mapa-necesidad.png` });
@@ -465,4 +466,38 @@ test('salto en el bucle real, fabricación con costal lleno y llegada a un edifi
   await page.keyboard.press('Escape');
   await expect.poll(() => page.evaluate(() => window.__game.gps.waypoint)).toBeNull();
   await expect.poll(() => page.evaluate(() => window.__game.gpsBeacon.group.visible)).toBe(false);
+});
+
+test('las prácticas de PC se abren aparte y mantienen la partida en pausa', async ({ page }) => {
+  await startNewGame(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: 'Controles' }).click();
+  const grupo = page.getByRole('navigation', { name: 'Prácticas de juego' });
+  await expect(grupo.getByRole('link')).toHaveCount(3);
+  const marcas = () => page.evaluate(() => {
+    const g = window.__game;
+    return [g.paused, g.clock.hour, ...g.player.position.toArray(), g.stats.salud, g.stats.dinero];
+  });
+  await page.waitForFunction(() => window.__game.paused);
+  const antes = await marcas();
+  for (const [nombre, prueba] of [['Frenada de precisión', 'frenada'], ['Choques', 'vehiculos'], ['Defensa', 'guardia']]) {
+    const link = grupo.getByRole('link', { name: nombre });
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener');
+    await expect(link).toHaveAttribute('href', new RegExp('sala[.]html[?]prueba=' + prueba));
+  }
+  const [pista] = await Promise.all([
+    page.context().waitForEvent('page'),
+    grupo.getByRole('link', { name: 'Frenada de precisión' }).click()
+  ]);
+  await expect(pista.locator('#pista')).toHaveAttribute('data-paso', 'salida', { timeout: 90_000 });
+  await pista.keyboard.down('w');
+  await pista.waitForFunction(() => window.__sala.carjack.speed > 1);
+  await pista.keyboard.up('w');
+  await pista.close();
+  expect(await marcas()).toEqual(antes);
+  await expect(grupo).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#menu')).toBeHidden();
+  await page.waitForFunction(() => !window.__game.paused);
 });

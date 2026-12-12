@@ -29,10 +29,10 @@ const fogata = (x, z = 0) => ({ name: 'Fogata de caneca', icon: '🔥', x, z, se
 const dulces = { name: 'Dulces y minutos', icon: '🍬', x: 6, z: 0, service: 'chaza', prices: { comida: 1200, agua: 2000, calor: 1200 } };
 const recicladora = { name: 'Recicladora El Progreso', icon: '♻️', x: 72, z: 0, prices: { vender: 0 } };
 const crafteo = { name: 'Crafteo', icon: '🔨', x: 10, z: 0 };
-const gasolinera = { name: 'Gasolinera', icon: '⛽', x: 200, z: 0, decor: true };
+const mercado = { name: 'Mercado Doña Inés', icon: '🏬', x: 200, z: 0, decor: true };
 
 const FIRES = [fogata(10), fogata(40), fogata(60), fogata(80)];
-const POIS = [...FIRES, dulces, crafteo, recicladora, gasolinera];
+const POIS = [...FIRES, dulces, crafteo, recicladora, mercado];
 
 function makeGame({ pois = POIS, needs = {}, walk = (_, to) => Math.abs(to.x), waypoint = null } = {}) {
   return {
@@ -122,10 +122,10 @@ beforeEach(() => {
 });
 
 test('«Todo» sin necesidad: sin botón, las fogatas en una fila y orden a pie', () => {
-  const map = view({ walk: (_, to) => (to === gasolinera ? 5 : Math.abs(to.x)) });
+  const map = view({ walk: (_, to) => (to === mercado ? 5 : Math.abs(to.x)) });
   assert.equal(cta(map), undefined);
   assert.equal(noOption(map), undefined);
-  assert.deepEqual(rowNames(map), ['Gasolinera', 'Dulces y minutos', 'Fogata de caneca', 'La mesa', 'Recicladora El Progreso']);
+  assert.deepEqual(rowNames(map), ['Mercado Doña Inés', 'Dulces y minutos', 'Fogata de caneca', 'La mesa', 'Recicladora El Progreso']);
   assert.equal(text(byClass(map.sidebar, 'map-view__list-title')[0]), 'Ir a… (más cerca a pie primero)');
   assert.match(text(byClass(map.sidebar, 'map-view__dest')[0]), /Haga clic en el mapa/);
   const metas = byClass(map.sidebar, 'map-view__place-meta').map(text);

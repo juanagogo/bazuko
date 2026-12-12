@@ -59,6 +59,16 @@ test('Controles muestra Y después de Z para robar un carro parqueado y bajarse 
   ]);
 });
 
+test('la ayuda de PC distingue el pito al volante del puño a pie y explica el taller y la guardia', () => {
+  const [, movimiento] = CONTROL_GROUPS.find(([grupo]) => grupo === 'Movimiento');
+  const [, acciones] = CONTROL_GROUPS.find(([grupo]) => grupo === 'Acciones');
+  const texto = (grupo, tecla) => grupo.find(([k]) => k === tecla)[1];
+  assert.match(texto(movimiento, 'G'), /pitar/i);
+  assert.match(texto(movimiento, 'E / Q'), /gasolinera.*chatarra.*pagar/i);
+  assert.match(texto(acciones, 'G / Clic'), /puños/);
+  assert.match(texto(acciones, 'U'), /cubrirse/);
+});
+
 test('Ajustes conserva el botón de Sangre enfocado y solo guarda esa preferencia entre partidas', t => {
   const anterior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const guardado = new Map([['bazuko.graphics_quality', 'alta'], ['bazuko.traffic_density', 'normal']]);

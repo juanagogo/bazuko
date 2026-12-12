@@ -8,6 +8,7 @@ import {
 } from '../utils/constants.js';
 import { createCharacter } from '../character/character.js';
 import { HitLean } from '../character/HitLean.js';
+import { Guardia } from '../systems/Guardia.js';
 import { CollisionSystem } from '../systems/CollisionSystem.js';
 import { BasketHandling } from '../character/BasketHandling.js';
 import { createRealisticCharacter, REALISTIC_SCALE } from '../character/RealisticCharacter.js';
@@ -53,6 +54,7 @@ export class Player {
     this.groundSurface = null;
     this.waterMovement = new WaterMovement();
     this.melee = new MeleeCombat();
+    this.guardia = new Guardia();
     this.isSwimming = false;
     this.inWater = false;
     this.waterDepth = 0;
@@ -251,6 +253,7 @@ export class Player {
    */
   startSmoking(kind = 'cigarrillo') {
     if (this.smoking || this.isSwimming || !this.isGrounded || this.isStunned) return false;
+    this.guardia.bajar(this.movement);
     this.smoking = { kind, left: SMOKE_DURATION, nextPuff: FIRST_PUFF, puff: null };
     this.procedural.setSmoking?.(true, kind);
     this._realistic?.setSmoking?.(true, kind);
@@ -320,6 +323,7 @@ export class Player {
   /** Equipa un arma de la tabla (o puños); false si no existe. */
   equipWeapon(id = DEFAULT_WEAPON) {
     if (!WEAPONS[id]) return false;
+    if (id !== DEFAULT_WEAPON) this.guardia.bajar(this.movement);
     this._punchBuffered = false;
     this.equippedWeapon = id;
     this.melee.cancel();
@@ -461,6 +465,8 @@ export class Player {
   animateScripted(dt, { speed = 0, action = null, actionProgress = 0, yaw = null } = {}) {
     if (!(dt > 0)) return;
     this.time += dt;
+    this.guardia?.reset(this.movement);
+    this._punchBuffered = false;
     this.melee?.cancel();
     const previousYaw = this.root.rotation.y;
     if (Number.isFinite(yaw)) {
@@ -486,6 +492,7 @@ export class Player {
 
   /** Anima una acción breve (segundos) */
   playAction(action, duration = 1) {
+    this.guardia?.bajar(this.movement);
     if (action !== 'golpear') { this._punchBuffered = false; this.melee?.cancel(); }
     this.action = action;
     this.actionTimer = duration;
@@ -495,6 +502,7 @@ export class Player {
 
   /** Dormir congela `update`: la inercia, el empujón de un golpe y el aterrizaje de ese instante volverían al despertar, resbalando y de pie de golpe. */
   settleForSleep(anchor = null) {
+    this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
     this.velocity?.set(0, 0, 0);
@@ -606,6 +614,7 @@ export class Player {
   }
 
   receiveVehicleImpact(direction, speed, { collisions = this._lastCollisions } = {}) {
+    this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
     if (this.ridingBike) {
@@ -624,6 +633,7 @@ export class Player {
 
   /** La pelea interrumpe el ataque y ladea el tronco; la dirección elegida sigue respondiendo. */
   receiveHit(direction, strength = 2, { salud = this.stats?.salud } = {}) {
+    this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     if (this.ragdoll?.active) return;
     this.melee.cancel();
@@ -659,6 +669,7 @@ export class Player {
   }
 
   resetGrounding() {
+    this.guardia?.reset(this.movement);
     this._basket?.interrupt();
     this._punchBuffered = false;
     this.jumpVelocity = 0;
@@ -769,6 +780,7 @@ export class Player {
     }
 
     const beganAttackThisFrame = this._leerGolpe();
+    this.guardia.update(dt, this);
 
     // Desmontar de la bicicleta con E
     if (this.ridingBike && typeof this.input?.consumePress === 'function' && this.input.consumePress('KeyE')) {
@@ -780,7 +792,7 @@ export class Player {
     const { x = 0, z = 0 } = this.basuco && !this.basuco.stowed ? {} : (this.input?.axis ?? {});
     const stunned = this._impactTime > 0;
     const moving = !this._impactHeavy && (x !== 0 || z !== 0);
-    const running = Boolean(this.input?.isRunning && moving);
+    const running = Boolean(!this.guardia.active && this.input?.isRunning && moving);
     let speed = running ? this.speedRun : this.speedWalk;
     if (this.ridingBike) {
       speed = running ? 13.5 : 8.5;
@@ -794,7 +806,7 @@ export class Player {
       speed *= 0.82;
     }
     speed = this.waterMovement.getSpeed({ walkSpeed: speed, runSpeed: speed, moving, running, energy: this.stats?.energia ?? 100 });
-    if (this.melee.active) speed *= .55;
+    if (this.guardia.active) speed *= .56;
     // Movimiento
     const dir = this._direction.set(x, 0, z);
     if (camera?.userData?.cameraMode === 'third-person' || this.input?.palancaManda) {
@@ -807,6 +819,14 @@ export class Player {
     // El teclado diagonal se limita a 1; un stick parcial conserva su intensidad.
     const inputStrength = Math.min(1, Math.hypot(x, z));
     if (moving) dir.normalize().multiplyScalar(inputStrength);
+    if (this.melee.active) {
+      // Solo al insistir hacia delante entre dos puños que se enlazan se recupera
+      // la marcha normal. La misma colisión del paso a pie conserva la separación.
+      const yaw = this.root.rotation.y;
+      const seguir = this.melee.enPaso && !running && moving &&
+        dir.x * Math.sin(yaw) + dir.z * Math.cos(yaw) > .68 * inputStrength;
+      if (!seguir) speed *= .55;
+    }
     let delta;
     if (this.hasInertia && dt > 0) {
       this.velocity ??= new THREE.Vector3();
@@ -1041,7 +1061,8 @@ export class Player {
     // Rotación suave
     if (moving) {
       this._faceYaw = null;
-      const diff = shortestTurn(Math.atan2(dir.x, dir.z) - this.root.rotation.y);
+      // En guardia se puede retroceder o salir de lado sin dar la espalda.
+      const diff = this.guardia.active ? 0 : shortestTurn(Math.atan2(dir.x, dir.z) - this.root.rotation.y);
       // Al levantarse voltea solo lo que ya se enderezó: acostado barrería el piso como una aspa.
       const upright = 1 - (this.character.sleepWeight ?? 0);
       const turnWeight = Math.min(1, 14 * dt) * upright;
@@ -1106,6 +1127,7 @@ export class Player {
     const yaw = this.root.rotation.y;
     m.cartBacking = !!cart?.isAttached && (this.position.x - before.x) * Math.sin(yaw)
       + (this.position.z - before.z) * Math.cos(yaw) < -.0006;
+    this.guardia.apoyos(dt, this, before);
     m.launchSpeed = airborne ? this._launchSpeed : 0; m.groundGap = gap;
     m.groundRate = this._groundRate; m.groundSlope = this._groundSlope;
     m.timeToGround = airborne ? timeToGround(gap, this.jumpVelocity, this._launchSpeed > 0, this._groundRate) : 0;
@@ -1122,7 +1144,7 @@ export class Player {
     const riding = !!this.ridingBike;
     const reacting = stunned && !this._impactHeavy && this.hitLean.active && this.isGrounded && !this.isSwimming && !riding && !this.atWheel;
     const stance = this._updateBodyLanguage(dt, riding || moving || this.speed >= .25 || stunned || !this.isGrounded || this.isSwimming
-      || !!this.action || this.sorting || !!this.attack || !!this.smoking || !!this.basuco);
+      || !!this.action || this.sorting || !!this.attack || this.guardia.active || !!this.smoking || !!this.basuco);
     // El impacto se dibuja incluso cuando un cuadro largo alcanza a entrar en la recuperación.
     const ataqueVisible = hit && ataque ? { ...ataque, phase: 'active', t: 0, progress: 0 } : this.attack;
 
@@ -1139,7 +1161,7 @@ export class Player {
       movement: this.movement,
       attack: riding ? null : ataqueVisible,
       combatGuard: !riding && !stunned && !this.isSwimming && this.isGrounded && !this.hasCart && !this.sorting
-        && !this.action && this.comboTimer > 0 && this.equippedWeapon === DEFAULT_WEAPON,
+        && !this.action && (this.guardia.active || this.comboTimer > 0) && this.equippedWeapon === DEFAULT_WEAPON,
       smoke: !riding && this._holdingCigarette && !this.attack ? this.smoking : null,
       basuco: !riding && this.basuco && !this.basuco.stowed ? this.basuco.t : null,
       look: this._glance,

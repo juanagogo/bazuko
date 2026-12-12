@@ -512,3 +512,33 @@ test('El Chato cuidando o durmiendo al lado espanta al ladrón de la noche: ni p
     assert.deepEqual(noche({ perro: 'cuida', paredes: true }).toasts, []);
   } finally { random.mock.restore(); mock.timers.reset(); }
 });
+
+test('El Chato consulta una vez por tramo, no revisa las cajas lejanas y planea un rodeo antes de llegar al poste', () => {
+  const collisions = new CollisionSystem();
+  const district = {
+    map: Array.from({ length: 12 }, () => Array(12).fill('walkable')),
+    isWalkableAt: () => true,
+    getGroundHeight: () => 0
+  };
+  collisions.addFallObstacle(4.9, 3.9, 5.1, 4.1, 0, 2.4, .1);
+  let far = 0;
+  const box = new THREE.Box3(new THREE.Vector3(120, 0, 100), new THREE.Vector3(130, 6, 103));
+  collisions.colliders.push({ get box() { far++; return box; } });
+  const navigation = new CompanionNavigation(district, collisions);
+  const from = new THREE.Vector3(2, 0, 4), to = new THREE.Vector3(14, 0, 4);
+  const queries = mock.method(collisions, 'queryStatic');
+  far = 0;
+  assert.equal(navigation.clearLine(from, to), false);
+  assert.equal(queries.mock.callCount(), 1);
+  const route = navigation.route(from, to);
+  assert.ok(route.length > 0 && route.some(p => p.z !== 4));
+  assert.equal(far, 0);
+  let prev = from;
+  for (const point of route) { assert.ok(navigation.clearLine(prev, point)); prev = point; }
+  assert.ok(prev.equals(to));
+  assert.equal(navigation.isOpen(Infinity, 4), false);
+  // La consulta incluye la caja al otro lado de la celda, aunque el centro no haya cruzado el borde.
+  collisions.colliders.push({ box: new THREE.Box3(new THREE.Vector3(16.05, 0, 2), new THREE.Vector3(17, 2, 3)) });
+  assert.equal(navigation.isOpen(15.88, 2.5), false);
+  assert.equal(navigation.isOpen(15.75, 2.5), true);
+});

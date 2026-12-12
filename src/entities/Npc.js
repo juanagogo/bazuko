@@ -10,12 +10,14 @@ import * as THREE from 'three';
 import { createRealisticCharacter, loadCatalog, normalizeReal, REALISTIC_SCALE } from '../character/RealisticCharacter.js';
 import { KO_PLANS, RISE_TIME, smooth } from '../character/BodyLanguage.js';
 import { HitLean } from '../character/HitLean.js';
+import { apuntarPuno } from '../character/contactoPuno.js';
 import { LOW_STANCES, SEARCH_ACTION, personLook, pickArchetype, pickStop, pickWalk, rollPerson } from '../character/archetypes.js';
 import { UMBRELLA_REST, createCane, createPhone, createUmbrella } from '../character/props.js';
 import { streetCaneContactY } from '../character/streetCane.js';
 import { BENCH_EXIT, benchPush, HAND_ON_FLOOR } from '../character/stances.js';
 import { WEAPONS } from '../data/weapons.js';
 import { canReachCombatTarget, resolveCombatWalk } from '../systems/CombatGeometry.js';
+import { ATTACK_ENERGY, PUNCH_RANGE_EPSILON } from '../systems/MeleeCombat.js';
 import { canGreet } from '../systems/StreetVoices.js';
 import { acabarFrase, empezarFrase } from '../ui/frases.js';
 import { esElJugador, vocesDelJuego } from '../systems/voces/acceso.js';
@@ -95,10 +97,13 @@ export const NPC_COMBAT = {
   fall: 0.7,       // s en caer: primero ceden las rodillas, después se va de espaldas
   counterWindup: .35,
   counterWarning: .18, // s de guardia visible antes del primer movimiento
+  counterStep: .58, // m de un solo paso de vuelta después de ceder al golpe
+  stepTime: .32, // los pies quedan plantados antes del contacto
   knifeWarning: .35, // s adicionales con el cuchillo a la vista antes de preparar el golpe
   counterActive: .1,
   counterRecovery: .22
 };
+const COUNTER_REACH = WEAPONS.punos.range + PUNCH_RANGE_EPSILON;
 
 // Integral de la velocidad que baja linealmente a cero durante el aturdimiento.
 function avanceEmpujon(restante, dt = restante) {
@@ -401,7 +406,7 @@ export class Npc {
 
   pausarImpacto(pausa) { this._pausaImpacto = pausa; }
 
-  tiempoTrasImpacto(dt) { return this._pausaImpacto?.detenida ? 0 : dt; }
+  tiempoTrasImpacto(dt) { return this._pausaImpacto?.detenida || this._pausaImpacto?.contacto ? 0 : dt; }
 
   limpiarImpacto() {
     this._enderezarGolpe();
@@ -1138,6 +1143,9 @@ export class Npc {
     if (this._disposed) return;
     if (this._pausaImpacto) {
       dt = this.tiempoTrasImpacto(dt);
+      // Solo el puño (un blanco) espera este primer dibujo. Si el atacante sale del encuentro
+      // en el acto, la caída del peatón sigue en el siguiente cuadro sin depender de su reloj.
+      this._pausaImpacto.contacto = false;
       if (!this.pausaImpacto && !this._pausaImpacto.detenida) this._pausaImpacto = null;
       if (dt <= 0) {
         this._measurePlayer(ctx);
@@ -1161,14 +1169,15 @@ export class Npc {
       if (this._riseLeft <= 0) this.root.rotation.y += wrapAngle(this._punchFacing - this.root.rotation.y) * Math.min(1, dt * 12);
     } else if (countering) {
       this.action = this._counterPose ? 'golpear' : null;
-      this.moving = false;
+      this.moving = this._counter.stepSpeed > 0;
       if (this._ownsLocomotionState) this.state = 'defend';
     } else {
       if (this.action === 'recibirGolpe') { this.action = null; this.actionProgress = 0; }
-      if (!this.koState && dt > reactionTime && this._updateWitness(dt - reactionTime)) { /* quieto, grabando o llamando */ }
+      if (!this.koState && dt > reactionTime && this.mind?.dodgeCar?.(dt - reactionTime)) { /* deja pasar el carro */ }
+      else if (!this.koState && dt > reactionTime && this._updateWitness(dt - reactionTime)) { /* quieto, grabando o llamando */ }
       else if (!this.koState && dt > reactionTime) this._walk(dt - reactionTime);
       else this.moving = false;
-      if (this._ownsLocomotionState) this.state = this.isDead ? 'dead' : this.moving ? (this.fleeTimer > 0 ? 'flee' : 'walk') : 'idle';
+      if (this._ownsLocomotionState) this.state = this.isDead ? 'dead' : this.moving ? (this.fleeTimer > 0 || this.mind?.escapeSpeed ? 'flee' : 'walk') : 'idle';
     }
     this.root.position.copy(this.position);
     this._updateBenchPose();
@@ -1245,7 +1254,7 @@ export class Npc {
     // tiene el celular en la oreja (llamando) o al frente (grabando).
     const witness = this._witness && WITNESS_STANCE[this._witness.mode];
     const posture = this.poseParams?.stance ?? (witness || this._stanceNow());
-    const stance = this.fleeTimer > 0 && this.moving && posture !== 'paraguas' ? 'huir' : posture;
+    const stance = !this._counter && this.fleeTimer > 0 && this.moving && posture !== 'paraguas' ? 'huir' : posture;
     this._updateHeld(stance);
 
     this.animAcc += dt;
@@ -1274,8 +1283,9 @@ export class Npc {
     // La velocidad va en metros del modelo: con la talla cambia el largo del paso, no se patina.
     const scale = REALISTIC_SCALE * (this.look?.real?.talla?.alto ?? 1);
     this.character.update(Math.min(this.animAcc, 0.2), {
-      speed: this.moving ? (this.fleeTimer > 0 ? this._fleeSpeed() : this._paceNow()) / scale : 0,
-      running: this.moving && this.fleeTimer > 0,
+      speed: this.moving ? (this._counter?.stepSpeed || this.mind?.escapeSpeed || (this.fleeTimer > 0 ? this._fleeSpeed() : this._paceNow())) / scale : 0,
+      running: this.moving && !this._counter && (this.fleeTimer > 0 || !!this.mind?.escapeSpeed),
+      startle: this.mind?.startledUntil > this.mind?.system?.time ? (this.mind.startledUntil - this.mind.system.time) / .52 : 0,
       caneGround: this.groundHeight,
       caneYaw: this.root.rotation.y,
       bench: this._bench,
@@ -1351,6 +1361,32 @@ export class Npc {
     this._counterPose = null;
   }
 
+  // Se compromete a dar un paso hacia donde estaba el jugador al alzar los brazos.
+  // No lo persigue si retrocede o se aparta. El puño conserva su alcance normal.
+  _pasoDefensa(counter, dt) {
+    counter.stepSpeed = 0;
+    const step = counter.step;
+    if (!step || !(dt > 0) || step.t >= 1) return;
+    const target = counter.attacker, p = this.position, collisions = this.collisions ?? target._lastCollisions;
+    const to = target.position;
+    const distancia = Math.hypot(to.x - p.x, to.z - p.z);
+    if (distancia < 1.08 || !canReachCombatTarget({ from: p, to, collisions, physicalContact: true,
+      maxDistance: COUNTER_REACH + NPC_COMBAT.counterStep, getWaterInfo: this.getWaterInfo })) {
+      counter.step = null;
+      return;
+    }
+    const t = Math.min(1, step.t + dt / NPC_COMBAT.stepTime);
+    const avance = Math.min(distancia - 1.08, step.length * (smooth(t) - smooth(step.t)));
+    step.t = t;
+    const x = p.x, z = p.z, grid = this.mind?.system?.grid;
+    const parte = grid ? sideStepRoom(grid, this, step.x * avance, step.z * avance) : 1;
+    if (!(parte > 0)) return;
+    this._nextPosition.set(x + step.x * avance * parte, p.y, z + step.z * avance * parte);
+    resolveCombatWalk({ from: p, to: this._nextPosition, groundHeight: this.groundHeight, isWalkable: this.isWalkable,
+      getWaterInfo: this.getWaterInfo, collisions }, p);
+    counter.stepSpeed = Math.hypot(p.x - x, p.z - z) / dt;
+  }
+
   _updateCounterAttack(dt) {
     const counter = this._counter;
     if (!counter) return false;
@@ -1363,6 +1399,13 @@ export class Npc {
     if (counter.phase === 'wait') {
       if (counter.weapon === 'cuchillo' && !this.character) return true;
       counter.phase = 'warning';
+      if (counter.weapon === 'punos') {
+        const dx = attacker.position.x - this.position.x, dz = attacker.position.z - this.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1.12 && d <= COUNTER_REACH + NPC_COMBAT.counterStep) {
+          counter.step = { t: 0, x: dx / d, z: dz / d, length: Math.min(d - 1.12, NPC_COMBAT.counterStep) };
+        }
+      }
       if (counter.weapon === 'cuchillo') this.character?.setWeapon?.('cuchillo');
       this.say(counter.weapon === 'cuchillo' ? '¡Atrás, tengo cuchillo!' : any(DEFENSE_PHRASES), 2);
       // El aviso se dibuja al menos un cuadro, también si el golpe entró en un cuadro largo.
@@ -1372,6 +1415,7 @@ export class Npc {
       const yaw = Math.atan2(attacker.position.x - this.position.x, attacker.position.z - this.position.z);
       this.root.rotation.y += wrapAngle(yaw - this.root.rotation.y) * Math.min(1, dt * 12);
     }
+    if (counter.step) this._pasoDefensa(counter, dt);
     counter.elapsed += dt;
     if (counter.phase === 'warning') {
       const duration = counter.weapon === 'cuchillo' ? NPC_COMBAT.knifeWarning : NPC_COMBAT.counterWarning;
@@ -1381,9 +1425,13 @@ export class Npc {
       this._counterPose = { weapon: counter.weapon, step: 0, phase: 'windup', progress: 0,
         timing: { windup: NPC_COMBAT.counterWindup, active: NPC_COMBAT.counterActive, recovery: NPC_COMBAT.counterRecovery } };
     }
+    if (counter.phase === 'windup' && counter.weapon === 'punos' && counter.elapsed < NPC_COMBAT.counterWindup) {
+      // Puede haber levantado los brazos o salido de alcance durante el aviso.
+      apuntarPuno(this._counterPose, this.position, this._canCounterHit(attacker, counter.weapon) ? attacker : null);
+    }
     if (counter.phase === 'windup' && counter.elapsed >= NPC_COMBAT.counterWindup) {
       counter.phase = 'active'; counter.elapsed -= NPC_COMBAT.counterWindup;
-      this._counterContact(counter);
+      counter.resultado = this._counterContact(counter);
     }
     if (counter.phase === 'active' && counter.elapsed >= NPC_COMBAT.counterActive) {
       counter.phase = 'recovery'; counter.elapsed -= NPC_COMBAT.counterActive;
@@ -1398,25 +1446,48 @@ export class Npc {
     return true;
   }
 
-  _counterContact({ attacker: player, weapon, damage }) {
+  _canCounterHit(player, weapon) {
     const dx = player.position.x - this.position.x, dz = player.position.z - this.position.z;
     const distance = Math.hypot(dx, dz), yaw = this.root.rotation.y;
-    if (distance > 1e-6 && (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / distance < WEAPONS[weapon].arc) return;
-    if (!canReachCombatTarget({ from: this.position, to: player.position, physicalContact: true,
+    if (distance > 1e-6 && (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / distance < WEAPONS[weapon].arc) return false;
+    return canReachCombatTarget({ from: this.position, to: player.position, physicalContact: true,
       collisions: this.collisions ?? player._lastCollisions, getWaterInfo: this.getWaterInfo,
-      maxDistance: WEAPONS[weapon].range, toInWater: !!player.isSwimming || !!player.inWater })) return;
+      maxDistance: weapon === 'punos' ? COUNTER_REACH : WEAPONS[weapon].range,
+      toInWater: !!player.isSwimming || !!player.inWater });
+  }
+
+  _counterContact({ attacker: player, weapon, damage }) {
+    const valid = this._canCounterHit(player, weapon);
+    if (weapon === 'punos') apuntarPuno(this._counterPose, this.position, valid ? player : null);
+    if (!valid) return 'fuera';
+    const block = weapon === 'punos' && player.guardia?.intercept(player, this.position, damage);
+    if (block) {
+      player.audio?.playThud?.();
+      damage = block.damage;
+      if (block.perfect) {
+        const text = player.stats.energia >= ATTACK_ENERGY
+          ? '¡Lo bloqueé! Puedo responder con G.' : '¡Lo bloqueé! Tengo que descansar.';
+        globalThis.window?.dispatchEvent?.(new CustomEvent('toast', {
+          detail: { text, type: 'info' }
+        }));
+        return 'justo';
+      }
+    }
     const previousHealth = player.stats.salud;
     const health = player.stats.salud = Math.max(0, previousHealth - damage);
     player.stats.danoPor = 'pelea';
-    player.receiveHit?.(this._direction.set(dx, 0, dz), 1.6, { salud: health });
-    player.audio?.playPunchHit?.(weapon);
+    if (!block || !health) {
+      player.receiveHit?.(this._direction.subVectors(player.position, this.position).setY(0), 1.6, { salud: health });
+    }
+    if (!block) player.audio?.playPunchHit?.(weapon);
     if (globalThis.window?.dispatchEvent) {
       window.dispatchEvent(new CustomEvent('npc-player-hit', { detail: { attacker: this, victim: player, weapon,
-        damage: previousHealth - health, previousHealth, health, position: player.position.clone() } }));
+        damage: previousHealth - health, previousHealth, health, position: player.position.clone(), blocked: !!block } }));
       window.dispatchEvent(new CustomEvent('toast', {
-        detail: { text: `¡Se me defendió! −${previousHealth - health} de salud.`, type: 'warn' }
+        detail: { text: `${block ? 'Me cubrí.' : '¡Se me defendió!'} −${previousHealth - health} de salud.`, type: 'warn' }
       }));
     }
+    return block ? 'cubierto' : 'golpe';
   }
 
   /**
